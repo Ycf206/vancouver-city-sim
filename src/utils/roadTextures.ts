@@ -443,6 +443,147 @@ export function getSpeedLimitSignTexture(limit: number): THREE.CanvasTexture {
   return tex;
 }
 
+/**
+ * Authentic BC/Vancouver Road Signs: MERGE, ONE WAY, SCHOOL ZONE 30, PEDESTRIAN CROSSING, YIELD
+ */
+export function getBCRoadSignTexture(
+  kind: 'merge' | 'one_way' | 'school_zone' | 'pedestrian_crossing' | 'yield'
+): THREE.CanvasTexture {
+  const key = `bc_sign_${kind}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  if (kind === 'merge' || kind === 'pedestrian_crossing') {
+    // Yellow/Lime Diamond Warning Sign
+    ctx.save();
+    ctx.translate(size / 2, size / 2);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = kind === 'pedestrian_crossing' ? '#d9f99d' : '#facc15';
+    ctx.fillRect(-84, -84, 168, 168);
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(-76, -76, 152, 152);
+    ctx.restore();
+
+    ctx.strokeStyle = '#0f172a';
+    ctx.fillStyle = '#0f172a';
+    if (kind === 'merge') {
+      // Classic Merging Traffic Arrows
+      ctx.lineWidth = 16;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(116, 200);
+      ctx.lineTo(116, 76);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(116, 48);
+      ctx.lineTo(90, 92);
+      ctx.lineTo(142, 92);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(164, 184);
+      ctx.quadraticCurveTo(162, 134, 120, 108);
+      ctx.stroke();
+    } else {
+      // Walking Pedestrian Icon
+      ctx.beginPath();
+      ctx.arc(128, 76, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 14;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(128, 94);
+      ctx.lineTo(128, 146);
+      ctx.moveTo(128, 110);
+      ctx.lineTo(100, 132);
+      ctx.moveTo(128, 110);
+      ctx.lineTo(156, 130);
+      ctx.moveTo(128, 144);
+      ctx.lineTo(104, 188);
+      ctx.moveTo(128, 144);
+      ctx.lineTo(152, 188);
+      ctx.stroke();
+    }
+  } else if (kind === 'school_zone') {
+    // BC Fluorescent Yellow-Green Pentagon School Zone + 30 km/h
+    ctx.beginPath();
+    ctx.moveTo(128, 14);
+    ctx.lineTo(234, 88);
+    ctx.lineTo(206, 236);
+    ctx.lineTo(50, 236);
+    ctx.lineTo(22, 88);
+    ctx.closePath();
+    ctx.fillStyle = '#bef264';
+    ctx.fill();
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 10;
+    ctx.stroke();
+
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 30px Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('SCHOOL', 128, 108);
+    ctx.font = 'bold 74px Arial, sans-serif';
+    ctx.fillText('30', 128, 188);
+    ctx.font = 'bold 22px Arial, sans-serif';
+    ctx.fillText('km/h', 128, 220);
+  } else if (kind === 'one_way') {
+    // Black & White ONE WAY Arrow Sign
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(10, 62, 236, 132);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(18, 70, 220, 116);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(36, 112);
+    ctx.lineTo(164, 112);
+    ctx.lineTo(164, 88);
+    ctx.lineTo(224, 128);
+    ctx.lineTo(164, 168);
+    ctx.lineTo(164, 144);
+    ctx.lineTo(36, 144);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 26px Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('ONE WAY', 112, 136);
+  } else {
+    // Inverted Red & White YIELD Triangle
+    ctx.beginPath();
+    ctx.moveTo(16, 26);
+    ctx.lineTo(240, 26);
+    ctx.lineTo(128, 232);
+    ctx.closePath();
+    ctx.fillStyle = '#dc2626';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(52, 48);
+    ctx.lineTo(204, 48);
+    ctx.lineTo(128, 188);
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.fillStyle = '#dc2626';
+    ctx.font = 'bold 34px Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('YIELD', 128, 98);
+  }
+
+  const tex = finalizeTexture(canvas, false, 8);
+  textureCache.set(key, tex);
+  return tex;
+}
+
 export function getBuildingFacadeTexture(
   style: 'glass' | 'brick' | 'concrete' | 'wood_vancouver',
   baseColor: string

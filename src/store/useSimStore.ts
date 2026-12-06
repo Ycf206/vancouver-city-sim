@@ -22,8 +22,53 @@ import {
   VehicleTelemetry,
 } from '../types/vehicle';
 import { computeRoadRoute, RouteResult } from '../utils/pathfinding';
-import { getTerrainHeight } from '../utils/terrain';
+import { getTerrainHeight, setActiveElevationGrid } from '../utils/terrain';
 import { playCollisionThud } from '../utils/soundFx';
+
+/**
+ * Snaps any arbitrary (x, z) coordinate onto the nearest road segment's right-hand travel lane
+ * with proper forward alignment, preventing teleports into buildings or sideways on roads.
+ */
+export function snapToNearestRoadLane(
+  x: number,
+  z: number,
+  mapData: RoadMapData
+): { x: number; z: number; rotationY: number; roadName: string } {
+  let bestX = x;
+  let bestZ = z;
+  let bestRot = 0;
+  let bestRoadName = 'Vancouver Rd';
+  let minD = Infinity;
+
+  for (const road of mapData.roads) {
+    for (let i = 0; i < road.points.length - 1; i++) {
+      const a = road.points[i];
+      const b = road.points[i + 1];
+      const abx = b.x - a.x;
+      const abz = b.z - a.z;
+      const lenSq = abx * abx + abz * abz;
+      if (lenSq < 1) continue;
+      const t = Math.max(0.12, Math.min(0.88, ((x - a.x) * abx + (z - a.z) * abz) / lenSq));
+      const px = a.x + abx * t;
+      const pz = a.z + abz * t;
+      const d = Math.hypot(x - px, z - pz);
+      if (d < minD) {
+        minD = d;
+        const len = Math.sqrt(lenSq);
+        const tx = abx / len;
+        const tz = abz / len;
+        const nx = -tz;
+        const nz = tx;
+        const laneOff = road.oneway ? 0 : 1.75;
+        bestX = px + nx * laneOff;
+        bestZ = pz + nz * laneOff;
+        bestRot = Math.atan2(-tx, -tz);
+        bestRoadName = road.name;
+      }
+    }
+  }
+  return { x: bestX, z: bestZ, rotationY: bestRot, roadName: bestRoadName };
+}
 
 const criteriaByKey = new Map(ICBC_CRITERIA.map((c) => [c.key, c]));
 
@@ -169,6 +214,7 @@ export interface SimStore {
   setActiveParkingBay: (bayId: string) => void;
   setCameraMode: (cam: CameraMode) => void;
   setVancouverMap: (map: RoadMapData, statusText: string) => void;
+  loadPointGreyDefaultMap: () => Promise<void>;
   setOpenDataLoading: (loading: boolean, status?: string) => void;
 
   updateSettings: (patch: Partial<SimSettings>) => void;
@@ -260,6 +306,9 @@ export const useSimStore = create<SimStore>((set, get) => ({
         ? JSON_ROAD_TESTER_MAP
         : state.vancouverMap;
 
+    // Activate real 1m contour elevation grid in Vancouver mode; analytical hills in Tester / Parking
+    setActiveElevationGrid(mode === 'vancouver' ? nextMap.elevationGrid : null);
+
     const spawn = mode === 'parking' ? state.activeParkingBay.spawn : nextMap.spawn;
     const startGear: GearValue = state.telemetry.transmission === 'manual' ? '1' : 'D';
     const slopeMult = state.settings.enableHills ? state.settings.slopeIntensity : 0;
@@ -284,6 +333,7 @@ export const useSimStore = create<SimStore>((set, get) => ({
       collisionCount: 0,
       activeRoute: null,
       showSemanticOverlay: mode === 'tester',
+      icbc: mode === 'tester' ? { ...state.icbc, latestToast: null } : state.icbc,
       telemetry: {
         ...state.telemetry,
         x: spawn.x,
@@ -340,7 +390,14 @@ export const useSimStore = create<SimStore>((set, get) => ({
 
   setVancouverMap: (map, statusText) => {
     const s = get();
+    setActiveElevationGrid(map.elevationGrid ?? null);
     const gear: GearValue = s.telemetry.transmission === 'manual' ? '1' : 'D';
+    const slopeMult = s.settings.enableHills ? s.settings.slopeIntensity : 0;
+    const elev = getTerrainHeight(map.spawn.x, map.spawn.z, 'vancouver', slopeMult);
+    liveWorldRefs.playerPos.x = map.spawn.x;
+    liveWorldRefs.playerPos.y = elev + 0.66;
+    liveWorldRefs.playerPos.z = map.spawn.z;
+    liveWorldRefs.playerRotY = map.spawn.rotationY;
     liveWorldRefs.pendingReset = {
       x: map.spawn.x,
       z: map.spawn.z,
@@ -355,6 +412,22 @@ export const useSimStore = create<SimStore>((set, get) => ({
       openDataStatus: statusText,
       openDataLoading: false,
     });
+  },
+
+  loadPointGreyDefaultMap: async () => {
+    try {
+      const res = await fetch('/maps/point-grey-icbc.json');
+      if (!res.ok) return;
+      const map = (await res.json()) as RoadMapData;
+      if (!map?.roads?.length) return;
+      const rc = map.sourceMeta?.recordCounts;
+      get().setVancouverMap(
+        map,
+        `已載入 1:1 Point Grey ICBC 真實考區（${rc?.streets ?? map.roads.length} 條真實道路 · ${rc?.buildings ?? map.buildings.length} 棟建築 · 1米等高線地形）`
+      );
+    } catch {
+      // Keep Kitsilano preset seamlessly if offline
+    }
   },
 
   setOpenDataLoading: (loading, status) =>
@@ -549,6 +622,9 @@ export const useSimStore = create<SimStore>((set, get) => ({
   setTrafficFlowState: (trafficFlow) => set({ trafficFlow }),
 
   recordICBCIncident: ({ itemKey, titleZh, titleEn, tipZh, severity, location }) => {
+    // Road Tester mode is strictly for testing roads/controls — NEVER deduct ICBC demerits!
+    if (get().mode === 'tester') return;
+
     const now = Date.now();
     const cooldownKey = `${itemKey}_${titleZh}`;
     const last = incidentCooldowns.get(cooldownKey) ?? 0;
@@ -636,6 +712,7 @@ export const useSimStore = create<SimStore>((set, get) => ({
     playCollisionThud(speedImpact, s.settings.soundEnabled);
 
     set({ collisionCount: s.collisionCount + 1 });
+    if (s.mode === 'tester') return; // No ICBC scoring in Road Tester mode!
     get().recordICBCIncident({
       itemKey: s.mode === 'parking' ? 'vh_parking' : 'rp_steering',
       titleZh: `發生碰撞 (${otherLabel})`,

@@ -11,16 +11,16 @@ import { PedestriansCyclists3D } from './world/PedestriansCyclists3D';
 import { ParkingArena3D } from './world/ParkingArena3D';
 import { PlayerVehicle } from './vehicle/PlayerVehicle';
 
-/** Subtle North Shore Mountain range backdrop (Grouse / Crown / Seymour) looking North (-Z) */
+/** Subtle North Shore Mountain range backdrop (Grouse / Crown / Seymour) on the far northern horizon */
 const NorthShoreMountains: React.FC = () => (
-  <group position={[0, 0, -240]}>
+  <group position={[0, -5, -1450]}>
     {[
-      { x: -160, r: 95, h: 68, color: '#58718a' },
-      { x: -60, r: 110, h: 86, color: '#4d6780' },
-      { x: 55, r: 105, h: 78, color: '#56728c' },
-      { x: 165, r: 95, h: 64, color: '#617a94' },
+      { x: -750, r: 340, h: 240, color: '#58718a' },
+      { x: -240, r: 420, h: 310, color: '#4d6780' },
+      { x: 260, r: 390, h: 280, color: '#56728c' },
+      { x: 760, r: 350, h: 225, color: '#617a94' },
     ].map((m, i) => (
-      <mesh key={i} position={[m.x, m.h / 2 - 2, 0]}>
+      <mesh key={i} position={[m.x, m.h / 2, 0]}>
         <coneGeometry args={[m.r, m.h, 6]} />
         <meshStandardMaterial color={m.color} roughness={0.95} flatShading />
       </mesh>
@@ -40,14 +40,14 @@ export const Scene3D: React.FC = () => {
       <Canvas
         shadows
         dpr={[1, 1.5]}
-        camera={{ fov: cameraFov, near: 0.12, far: 480 }}
+        camera={{ fov: cameraFov, near: 0.12, far: 2000 }}
         gl={{ antialias: true, powerPreference: 'high-performance' }}
       >
         <color attach="background" args={['#b8d4ea']} />
-        <fog attach="fog" args={['#c8dff0', 110, 340]} />
+        <fog attach="fog" args={['#c8dff0', 170, 620]} />
 
         <Sky
-          distance={450}
+          distance={1800}
           sunPosition={[110, 68, -85]}
           inclination={0.48}
           azimuth={0.22}

@@ -89,16 +89,14 @@ export const PedestriansCyclists3D: React.FC<PedestriansCyclists3DProps> = ({ ma
     return out;
   }, [mapData]);
 
-  // Spawn cyclists exclusively along Vancouver green bike lanes!
+  // Spawn cyclists along Vancouver green bike lanes (both Kitsilano & Point Grey real bikeways!)
   const cyclists = useMemo<CyclistAgent[]>(() => {
     const out: CyclistAgent[] = [];
     if (mapData.id === 'vancouver-kitsilano-icbc') {
-      // W Broadway Eastbound & Westbound green bike lanes (z = ±7.75)
       out.push(
         { id: 'cyc_bway_e1', axis: 'ew', dir: 1, fixedCoord: 7.75, minRange: -88, maxRange: 88, pos: -36, speedMs: 5.2, jerseyColor: '#22c55e' },
         { id: 'cyc_bway_e2', axis: 'ew', dir: 1, fixedCoord: 7.75, minRange: -88, maxRange: 88, pos: 28, speedMs: 4.8, jerseyColor: '#eab308' },
         { id: 'cyc_bway_w1', axis: 'ew', dir: -1, fixedCoord: -7.75, minRange: -88, maxRange: 88, pos: 45, speedMs: 5.5, jerseyColor: '#38bdf8' },
-        // W 10th Ave Protected Vancouver Bikeway (z = 80 ± 4.25)
         { id: 'cyc_10_e1', axis: 'ew', dir: 1, fixedCoord: 84.25, minRange: -88, maxRange: 88, pos: -50, speedMs: 5.4, jerseyColor: '#f43f5e' },
         { id: 'cyc_10_w1', axis: 'ew', dir: -1, fixedCoord: 75.75, minRange: -88, maxRange: 88, pos: 35, speedMs: 5.0, jerseyColor: '#a855f7' }
       );
@@ -114,6 +112,44 @@ export const PedestriansCyclists3D: React.FC<PedestriansCyclists3DProps> = ({ ma
         speedMs: 4.6,
         jerseyColor: '#22c55e',
       });
+    } else {
+      // Derive cyclists automatically on real Point Grey bikeways!
+      const bikeRoads = mapData.roads.filter((r) => r.cycleway !== 'none' && r.points.length >= 2);
+      const colors = ['#22c55e', '#eab308', '#38bdf8', '#f43f5e', '#a855f7', '#f97316'];
+      for (let i = 0; i < bikeRoads.length && out.length < 8; i++) {
+        const br = bikeRoads[i];
+        const a = br.points[0];
+        const b = br.points[br.points.length - 1];
+        const dx = Math.abs(b.x - a.x);
+        const dz = Math.abs(b.z - a.z);
+        if (dx > dz * 1.8 && dx > 35) {
+          const zMid = (a.z + b.z) / 2;
+          out.push({
+            id: `cyc_pg_${out.length}`,
+            axis: 'ew',
+            dir: out.length % 2 === 0 ? 1 : -1,
+            fixedCoord: zMid + (out.length % 2 === 0 ? 4.1 : -4.1),
+            minRange: Math.min(a.x, b.x),
+            maxRange: Math.max(a.x, b.x),
+            pos: (a.x + b.x) / 2,
+            speedMs: 4.8 + (out.length % 3) * 0.4,
+            jerseyColor: colors[out.length % colors.length],
+          });
+        } else if (dz > dx * 1.8 && dz > 35) {
+          const xMid = (a.x + b.x) / 2;
+          out.push({
+            id: `cyc_pg_${out.length}`,
+            axis: 'ns',
+            dir: out.length % 2 === 0 ? 1 : -1,
+            fixedCoord: xMid + (out.length % 2 === 0 ? -4.1 : 4.1),
+            minRange: Math.min(a.z, b.z),
+            maxRange: Math.max(a.z, b.z),
+            pos: (a.z + b.z) / 2,
+            speedMs: 4.8 + (out.length % 3) * 0.4,
+            jerseyColor: colors[out.length % colors.length],
+          });
+        }
+      }
     }
     return out;
   }, [mapData]);

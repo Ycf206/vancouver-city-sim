@@ -22,6 +22,7 @@ export const VANCOUVER_OPENDATA_ENDPOINTS = {
   buildingFootprints: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/building-footprints-2015/records',
   nonCityStreets: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/non-city-streets/records',
   rightOfWayWidths: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/right-of-way-widths/records',
+  elevationContours: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/elevation-contour-lines-1-metre-contours/records',
   propertyAddresses: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/property-addresses/records',
 } as const;
 
@@ -76,38 +77,52 @@ export const VANCOUVER_SYNC_AREAS: VancouverAreaPreset[] = [
 /** Curated local Vancouver address landmarks for instant autocomplete & offline fallback */
 export const VANCOUVER_LANDMARK_ADDRESSES: AddressSuggestion[] = [
   {
+    id: 'lm_icbc_pg',
+    fullAddress: '4126 Macdonald St (ICBC Point Grey 考場起點)',
+    neighborhood: 'Arbutus Ridge / Point Grey',
+    latLng: { lat: 49.2485, lng: -123.1680 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_pg_kinged_dunbar',
+    fullAddress: '4100 Dunbar St (Dunbar & W King Edward)',
+    neighborhood: 'Dunbar-Southlands',
+    latLng: { lat: 49.2495, lng: -123.1856 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_pg_16th_mac',
+    fullAddress: '3200 Macdonald St (W 16th Ave & Macdonald)',
+    neighborhood: 'Kitsilano / Point Grey',
+    latLng: { lat: 49.2572, lng: -123.1680 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_pg_33rd_mac',
+    fullAddress: '4900 Macdonald St (W 33rd Ave & Macdonald)',
+    neighborhood: 'Mackenzie Heights',
+    latLng: { lat: 49.2422, lng: -123.1680 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_pg_arbutus_kinged',
+    fullAddress: '4100 Arbutus St (Arbutus & King Edward)',
+    neighborhood: 'Arbutus Ridge',
+    latLng: { lat: 49.2491, lng: -123.1534 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_pg_school_pw',
+    fullAddress: '2250 Eddington Dr (Prince of Wales School Zone 30)',
+    neighborhood: 'Arbutus Ridge',
+    latLng: { lat: 49.2454, lng: -123.1575 },
+    source: 'preset_landmark',
+  },
+  {
     id: 'lm_bway_mac',
     fullAddress: '2800 W Broadway (W Broadway & Macdonald St)',
     neighborhood: 'Kitsilano',
     latLng: { lat: 49.2640, lng: -123.1680 },
-    source: 'preset_landmark',
-  },
-  {
-    id: 'lm_10th_bike',
-    fullAddress: '2850 W 10th Ave (Bikeway 單車徑)',
-    neighborhood: 'Kitsilano',
-    latLng: { lat: 49.2633, lng: -123.1680 },
-    source: 'preset_landmark',
-  },
-  {
-    id: 'lm_8th_oneway',
-    fullAddress: '2750 W 8th Ave (One-Way 單行道)',
-    neighborhood: 'Kitsilano',
-    latLng: { lat: 49.2647, lng: -123.1680 },
-    source: 'preset_landmark',
-  },
-  {
-    id: 'lm_12th_res',
-    fullAddress: '2920 W 12th Ave (Residential 內街)',
-    neighborhood: 'Kitsilano',
-    latLng: { lat: 49.2626, lng: -123.1688 },
-    source: 'preset_landmark',
-  },
-  {
-    id: 'lm_icbc_pg',
-    fullAddress: '4126 Macdonald St (ICBC Point Grey Driver Licensing)',
-    neighborhood: 'Arbutus Ridge',
-    latLng: { lat: 49.2485, lng: -123.1680 },
     source: 'preset_landmark',
   },
   {
@@ -122,20 +137,6 @@ export const VANCOUVER_LANDMARK_ADDRESSES: AddressSuggestion[] = [
     fullAddress: '453 W 12th Ave (Vancouver City Hall / Cambie)',
     neighborhood: 'Mount Pleasant',
     latLng: { lat: 49.2608, lng: -123.1139 },
-    source: 'preset_landmark',
-  },
-  {
-    id: 'lm_commercial',
-    fullAddress: '1650 Commercial Dr (East Van)',
-    neighborhood: 'Grandview-Woodland',
-    latLng: { lat: 49.2698, lng: -123.0695 },
-    source: 'preset_landmark',
-  },
-  {
-    id: 'lm_kingsway',
-    fullAddress: '1395 Kingsway (Knight & Kingsway)',
-    neighborhood: 'Kensington-Cedar Cottage',
-    latLng: { lat: 49.2508, lng: -123.0764 },
     source: 'preset_landmark',
   },
 ];

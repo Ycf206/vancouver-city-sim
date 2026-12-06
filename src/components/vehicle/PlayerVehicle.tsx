@@ -5,6 +5,7 @@ import { CuboidCollider, RapierRigidBody, RigidBody } from '@react-three/rapier'
 import { liveWorldRefs, useSimStore } from '../../store/useSimStore';
 import { ICBCRuleEvaluator } from '../../engine/icbcEvaluator';
 import { evaluateParkingBay } from '../../engine/parkingEvaluator';
+import { queryRoadSemantics } from '../../utils/roadGeometry';
 import { AutoGear, ManualGear } from '../../types/vehicle';
 import { degToRad } from '../../utils/geoProjection';
 import { getTerrainSlope } from '../../utils/terrain';
@@ -361,7 +362,7 @@ export const PlayerVehicle: React.FC = () => {
       phys.pitch = THREE.MathUtils.lerp(phys.pitch, targetPitch, Math.min(1, dt * 8));
       phys.roll = THREE.MathUtils.lerp(phys.roll, targetRoll, Math.min(1, dt * 8));
       phys.lastSlopePercent = Math.round(forwardGrade * 1000) / 10;
-      phys.lastElevation = Math.round(terrain.height * 10) / 10;
+      phys.lastElevation = Math.round(terrain.seaLevelMeters * 10) / 10;
 
       // Keep Rapier body smoothly perched at terrain.height + 0.66 (prevents vertical jitter while allowing XZ collisions!)
       const desiredY = terrain.height + 0.66;
@@ -384,19 +385,18 @@ export const PlayerVehicle: React.FC = () => {
       const steerInput = steerLeft - steerRight;
       const speedKmhAbs = Math.abs(phys.speedMs) * 3.6;
 
-      // Progressive speed-sensitive max steer & nonlinear ramp so city driving feels effortless!
+      // Progressive speed-sensitive max steer & smooth keyboard curve for effortless city & hill driving!
       const maxSteerAtSpeed = THREE.MathUtils.lerp(
         MAX_STEER,
-        MAX_STEER * 0.28,
-        Math.min(1, speedKmhAbs / 62)
+        MAX_STEER * 0.26,
+        Math.min(1, speedKmhAbs / 58)
       );
       const baseSteerRate =
-        THREE.MathUtils.lerp(1.65, 0.78, Math.min(1, speedKmhAbs / 55)) * st.steeringSensitivity;
+        THREE.MathUtils.lerp(1.55, 0.72, Math.min(1, speedKmhAbs / 55)) * st.steeringSensitivity;
 
       if (steerInput !== 0) {
         phys.steerHoldTime = Math.min(0.45, phys.steerHoldTime + dt);
-        // Gentle initial response for fine lane centering, ramping up smoothly when held for 90° turns
-        const expoGain = 0.48 + (phys.steerHoldTime / 0.45) * 0.72;
+        const expoGain = 0.42 + (phys.steerHoldTime / 0.45) * 0.76;
         phys.steering = THREE.MathUtils.clamp(
           phys.steering + steerInput * dt * baseSteerRate * expoGain,
           -maxSteerAtSpeed,
@@ -404,8 +404,7 @@ export const PlayerVehicle: React.FC = () => {
         );
       } else {
         phys.steerHoldTime = 0;
-        // Crisp self-centering return (stronger while moving so the car tracks dead straight!)
-        const returnRate = 2.4 + Math.min(5.2, Math.abs(phys.speedMs) * 0.6);
+        const returnRate = 2.8 + Math.min(6.0, Math.abs(phys.speedMs) * 0.7);
         if (Math.abs(phys.steering) <= returnRate * dt) phys.steering = 0;
         else phys.steering -= Math.sign(phys.steering) * returnRate * dt;
       }
@@ -423,9 +422,10 @@ export const PlayerVehicle: React.FC = () => {
 
       const prevSpeed = phys.speedMs;
 
-      if (gear === 'P') {
+      if (gear === 'P' || !phys.userEngaged) {
+        // Hold smoothly stationary on spawn/teleport (even on steep -6% Point Grey hills!) until driver touches W or S
         phys.speedMs = 0;
-        phys.rpm = 800 + phys.throttleSmooth * 1500;
+        phys.rpm = 850 + phys.throttleSmooth * 1500;
       } else if (t.handbrake) {
         const hbDecel = 14 * gripFactor * dt;
         if (Math.abs(phys.speedMs) <= hbDecel) phys.speedMs = 0;
@@ -754,6 +754,18 @@ export const PlayerVehicle: React.FC = () => {
             store.collisionCount > 0
           );
           store.setParkingEval(ev);
+        } else if (store.mode === 'tester') {
+          // Road Tester mode: query road semantics for display ONLY (ZERO ICBC scoring!)
+          const sem = queryRoadSemantics(pos.x, pos.z, phys.rotY, store.activeMap);
+          store.updateTelemetry({
+            currentRoadName: sem.road?.name || 'Test Road',
+            currentSpeedLimitKmh: sem.road?.speedLimitKmh ?? 50,
+            laneOffsetMeters: Math.round(sem.laneDeviationMeters * 100) / 100,
+            isCrossingDoubleYellow: sem.isCrossingDoubleYellow,
+            isOnBikeLane: sem.isOnBikeLane,
+            isWrongWay: sem.isWrongWay,
+            nearestIntersectionName: sem.nearestIntersection?.name ?? null,
+          });
         } else {
           const sem = icbcEvaluator.evaluate(evalDt, store.activeMap, store);
           store.updateTelemetry({

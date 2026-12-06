@@ -76,32 +76,66 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
       ];
     }
 
-    const derived: AILoopTrack[] = [];
-    mapData.roads.forEach((r, idx) => {
-      if (r.points.length !== 2) return;
+    // Group real arterial corridors (e.g. Point Grey Macdonald St, Dunbar St, Arbutus St, King Edward Ave, W 16th Ave, W 33rd Ave!)
+    const corridorGroups = new Map<
+      string,
+      { axis: 'ew' | 'ns'; fixedVals: number[]; minV: number; maxV: number; spd: number }
+    >();
+
+    for (const r of mapData.roads) {
+      if (r.points.length < 2) continue;
+      if (mapData.roads.length > 50 && r.highway === 'residential') continue;
       const a = r.points[0];
-      const b = r.points[1];
+      const b = r.points[r.points.length - 1];
       const dx = Math.abs(b.x - a.x);
       const dz = Math.abs(b.z - a.z);
       const spd = r.speedLimitKmh / 3.6;
-      if (dx > dz * 3 && dx > 30) {
-        const zMid = (a.z + b.z) / 2;
-        const minX = Math.min(a.x, b.x);
-        const maxX = Math.max(a.x, b.x);
-        derived.push({ id: `t_ew_f_${idx}`, axis: 'ew', dir: 1, fixedCoord: zMid + 1.75, minRange: minX, maxRange: maxX, speedLimitMs: spd });
-        if (!r.oneway) {
-          derived.push({ id: `t_ew_b_${idx}`, axis: 'ew', dir: -1, fixedCoord: zMid - 1.75, minRange: minX, maxRange: maxX, speedLimitMs: spd });
-        }
-      } else if (dz > dx * 3 && dz > 30) {
-        const xMid = (a.x + b.x) / 2;
-        const minZ = Math.min(a.z, b.z);
-        const maxZ = Math.max(a.z, b.z);
-        derived.push({ id: `t_ns_f_${idx}`, axis: 'ns', dir: 1, fixedCoord: xMid - 1.75, minRange: minZ, maxRange: maxZ, speedLimitMs: spd });
-        if (!r.oneway) {
-          derived.push({ id: `t_ns_b_${idx}`, axis: 'ns', dir: -1, fixedCoord: xMid + 1.75, minRange: minZ, maxRange: maxZ, speedLimitMs: spd });
-        }
+
+      if (dx > dz * 2.2 && dx > 20) {
+        const key = `ew_${r.name.toLowerCase()}`;
+        const cur = corridorGroups.get(key) || {
+          axis: 'ew' as const,
+          fixedVals: [],
+          minV: Infinity,
+          maxV: -Infinity,
+          spd,
+        };
+        cur.fixedVals.push((a.z + b.z) / 2);
+        cur.minV = Math.min(cur.minV, a.x, b.x);
+        cur.maxV = Math.max(cur.maxV, a.x, b.x);
+        corridorGroups.set(key, cur);
+      } else if (dz > dx * 2.2 && dz > 20) {
+        const key = `ns_${r.name.toLowerCase()}`;
+        const cur = corridorGroups.get(key) || {
+          axis: 'ns' as const,
+          fixedVals: [],
+          minV: Infinity,
+          maxV: -Infinity,
+          spd,
+        };
+        cur.fixedVals.push((a.x + b.x) / 2);
+        cur.minV = Math.min(cur.minV, a.z, b.z);
+        cur.maxV = Math.max(cur.maxV, a.z, b.z);
+        corridorGroups.set(key, cur);
       }
-    });
+    }
+
+    const derived: AILoopTrack[] = [];
+    let idx = 0;
+    for (const grp of corridorGroups.values()) {
+      if (grp.maxV - grp.minV < 65) continue;
+      grp.fixedVals.sort((x, y) => x - y);
+      const medianFixed = grp.fixedVals[Math.floor(grp.fixedVals.length / 2)];
+      if (grp.axis === 'ew') {
+        derived.push({ id: `c_ew_f_${idx}`, axis: 'ew', dir: 1, fixedCoord: medianFixed + 1.75, minRange: grp.minV, maxRange: grp.maxV, speedLimitMs: grp.spd });
+        derived.push({ id: `c_ew_b_${idx}`, axis: 'ew', dir: -1, fixedCoord: medianFixed - 1.75, minRange: grp.minV, maxRange: grp.maxV, speedLimitMs: grp.spd });
+      } else {
+        derived.push({ id: `c_ns_f_${idx}`, axis: 'ns', dir: 1, fixedCoord: medianFixed - 1.75, minRange: grp.minV, maxRange: grp.maxV, speedLimitMs: grp.spd });
+        derived.push({ id: `c_ns_b_${idx}`, axis: 'ns', dir: -1, fixedCoord: medianFixed + 1.75, minRange: grp.minV, maxRange: grp.maxV, speedLimitMs: grp.spd });
+      }
+      idx++;
+      if (derived.length >= 24) break;
+    }
     return derived;
   }, [mapData]);
 

@@ -6,7 +6,7 @@ import {
   searchVancouverAddresses,
   VANCOUVER_LANDMARK_ADDRESSES,
 } from '../../services/vancouverOpenData';
-import { useSimStore } from '../../store/useSimStore';
+import { snapToNearestRoadLane, useSimStore } from '../../store/useSimStore';
 import { latLngToMeters } from '../../utils/geoProjection';
 
 interface AddressSearchBarProps {
@@ -18,12 +18,24 @@ export const AddressSearchBar: React.FC<AddressSearchBarProps> = ({
   compact = false,
   onJumpComplete,
 }) => {
-  const activeMap = useSimStore((s) => s.activeMap);
+  const vancouverMap = useSimStore((s) => s.vancouverMap);
   const setMode = useSimStore((s) => s.setMode);
   const setVancouverMap = useSimStore((s) => s.setVancouverMap);
   const setOpenDataLoading = useSimStore((s) => s.setOpenDataLoading);
   const teleportVehicle = useSimStore((s) => s.teleportVehicle);
   const setRouteDestination = useSimStore((s) => s.setRouteDestination);
+
+  // Compute real loaded Vancouver map radius (covers entire 2.5km x 2.0km Point Grey zone!)
+  const mapBoundsRadius = React.useMemo(() => {
+    let maxR = 175;
+    for (const r of vancouverMap.roads) {
+      for (const p of r.points) {
+        const d = Math.hypot(p.x, p.z);
+        if (d > maxR) maxR = d;
+      }
+    }
+    return maxR + 60;
+  }, [vancouverMap]);
 
   const [query, setQuery] = useState('');
   const [suggestions, setSuggestions] = useState<AddressSuggestion[]>(
@@ -66,8 +78,13 @@ export const AddressSearchBar: React.FC<AddressSearchBarProps> = ({
     setQuery(item.fullAddress);
     setFeedback(null);
 
-    const localPt = latLngToMeters(item.latLng, activeMap.origin);
-    const inCurrentBounds = Math.hypot(localPt.x, localPt.z) <= 175;
+    const localPt = latLngToMeters(item.latLng, vancouverMap.origin);
+    const inCurrentBounds = Math.hypot(localPt.x, localPt.z) <= mapBoundsRadius;
+
+    // Always ensure we are in Vancouver City mode when jumping to or routing to a real Vancouver address!
+    if (useSimStore.getState().mode !== 'vancouver') {
+      setMode('vancouver');
+    }
 
     if (action === 'route' && inCurrentBounds) {
       setRouteDestination(localPt, item.fullAddress);
@@ -77,42 +94,9 @@ export const AddressSearchBar: React.FC<AddressSearchBarProps> = ({
     }
 
     if (inCurrentBounds) {
-      // Snap cleanly to the nearest road in the currently loaded 3D map and teleport!
-      let bestX = localPt.x;
-      let bestZ = localPt.z;
-      let bestRot = -Math.PI / 2;
-      let minD = Infinity;
-
-      for (const road of activeMap.roads) {
-        for (let i = 0; i < road.points.length - 1; i++) {
-          const a = road.points[i];
-          const b = road.points[i + 1];
-          const abx = b.x - a.x;
-          const abz = b.z - a.z;
-          const lenSq = abx * abx + abz * abz;
-          if (lenSq < 1) continue;
-          const t = Math.max(0.1, Math.min(0.9, ((localPt.x - a.x) * abx + (localPt.z - a.z) * abz) / lenSq));
-          const px = a.x + abx * t;
-          const pz = a.z + abz * t;
-          const d = Math.hypot(localPt.x - px, localPt.z - pz);
-          if (d < minD) {
-            minD = d;
-            const len = Math.sqrt(lenSq);
-            const tx = abx / len;
-            const tz = abz / len;
-            const nx = -tz;
-            const nz = tx;
-            const laneOff = road.oneway ? 0 : 1.75;
-            bestX = px + nx * laneOff;
-            bestZ = pz + nz * laneOff;
-            bestRot = Math.atan2(-tx, -tz);
-          }
-        }
-      }
-
-      if (useSimStore.getState().mode === 'parking') setMode('vancouver');
-      teleportVehicle(bestX, bestZ, bestRot);
-      setFeedback(`已跳轉至 ${item.fullAddress}`);
+      const snapped = snapToNearestRoadLane(localPt.x, localPt.z, vancouverMap);
+      teleportVehicle(snapped.x, snapped.z, snapped.rotationY);
+      setFeedback(`已跳轉至 ${item.fullAddress} (${snapped.roadName})`);
       onJumpComplete?.();
       return;
     }
@@ -183,8 +167,8 @@ export const AddressSearchBar: React.FC<AddressSearchBarProps> = ({
             <div className="p-3 text-xs text-slate-400 text-center">找不到相符地址，請嘗試輸入溫哥華街名</div>
           ) : (
             suggestions.map((item) => {
-              const localPt = latLngToMeters(item.latLng, activeMap.origin);
-              const inBounds = Math.hypot(localPt.x, localPt.z) <= 175;
+              const localPt = latLngToMeters(item.latLng, vancouverMap.origin);
+              const inBounds = Math.hypot(localPt.x, localPt.z) <= mapBoundsRadius;
               return (
                 <div
                   key={item.id}

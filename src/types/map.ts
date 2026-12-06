@@ -91,6 +91,34 @@ export interface ParkedCarDef {
   width?: number;
 }
 
+export type RoadSignKind =
+  | 'merge'
+  | 'one_way'
+  | 'school_zone'
+  | 'pedestrian_crossing'
+  | 'yield';
+
+export interface RoadSignDef {
+  id: string;
+  kind: RoadSignKind;
+  x: number;
+  z: number;
+  rotY: number;
+  label: string;
+}
+
+export interface ElevationGrid {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  cols: number;
+  rows: number;
+  baseElevationMeters: number;
+  /** Row-major elevation offsets (m) relative to baseElevationMeters */
+  heights: number[];
+}
+
 export interface RoadMapData {
   id: string;
   title: string;
@@ -105,6 +133,8 @@ export interface RoadMapData {
   intersections: IntersectionNode[];
   buildings: BuildingFootprint[];
   parkedCars: ParkedCarDef[];
+  roadSigns?: RoadSignDef[];
+  elevationGrid?: ElevationGrid | null;
   sourceMeta: {
     source: 'preset' | 'live_vancouver_osm' | 'json_tester';
     fetchedAt?: string;
@@ -113,6 +143,7 @@ export interface RoadMapData {
       signals: number;
       buildings: number;
       bikeways: number;
+      signs?: number;
     };
   };
 }

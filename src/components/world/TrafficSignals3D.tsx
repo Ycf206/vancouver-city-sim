@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, RigidBody } from '@react-three/rapier';
@@ -11,11 +11,14 @@ interface TrafficSignals3DProps {
   intersections: IntersectionNode[];
 }
 
-const CYCLE_TOTAL = 42; // 16s NS green + 3.5s amber + 1.5s all-red + 16s EW green + 3.5s amber + 1.5s all-red
+const CYCLE_TOTAL = 42;
 
-function computeSignalState(inter: IntersectionNode, elapsed: number, phaseOffset: number): SignalPhaseState {
+function computeSignalState(
+  inter: IntersectionNode,
+  elapsed: number,
+  phaseOffset: number
+): SignalPhaseState {
   if (inter.controlType === 'pedestrian_signal') {
-    // Iconic Vancouver Pedestrian-Controlled Flashing Green on EW (Broadway)
     const t = (elapsed + phaseOffset) % 30;
     if (t < 17) {
       return {
@@ -52,7 +55,6 @@ function computeSignalState(inter: IntersectionNode, elapsed: number, phaseOffse
     }
   }
 
-  // Standard 4-way full-actuated Vancouver traffic signal
   const t = (elapsed + phaseOffset) % CYCLE_TOTAL;
   if (t < 16) {
     return {
@@ -132,7 +134,6 @@ const SignalizedIntersection: React.FC<{
     nsGreen: [],
   });
 
-  // Reset arrays before render collects refs cleanly
   bulbsRef.current.ewRed = [];
   bulbsRef.current.ewAmber = [];
   bulbsRef.current.ewGreen = [];
@@ -165,11 +166,6 @@ const SignalizedIntersection: React.FC<{
   });
 
   const off = inter.setback - 0.5;
-  // 4 Vancouver mast-arm signal heads positioned on far-side corners facing oncoming drivers:
-  // Eastbound traffic (+X) sees signal on SE corner facing West (-X) -> rotY = -PI/2
-  // Westbound traffic (-X) sees signal on NW corner facing East (+X) -> rotY = +PI/2
-  // Southbound traffic (+Z) sees signal on SW corner facing North (-Z) -> rotY = PI
-  // Northbound traffic (-Z) sees signal on NE corner facing South (+Z) -> rotY = 0
   const heads: Array<{
     key: string;
     axis: 'ew' | 'ns';
@@ -193,32 +189,25 @@ const SignalizedIntersection: React.FC<{
           onCollisionEnter={() => registerCollision('交通燈柱')}
         >
           <CuboidCollider args={[0.18, 3.0, 0.18]} position={[0, 3.0, 0]} />
-          {/* Vertical galvanized signal pole */}
-          <mesh position={[0, 3.1, 0]} castShadow>
+          <mesh position={[0, 3.1, 0]}>
             <cylinderGeometry args={[0.1, 0.14, 6.2, 8]} />
             <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.35} />
           </mesh>
-          {/* Overhead horizontal mast arm extending over travel lanes */}
-          <mesh position={[-2.4, 5.95, 0]} rotation={[0, 0, Math.PI / 2]} castShadow>
-            <cylinderGeometry args={[0.07, 0.09, 4.9, 8]} />
+          <mesh position={[-2.4, 5.95, 0]} rotation={[0, 0, Math.PI / 2]}>
+            <cylinderGeometry args={[0.07, 0.09, 4.9, 6]} />
             <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.35} />
           </mesh>
-
-          {/* Overhead Primary Signal Head (Classic Vancouver Yellow Backboard!) */}
           <group position={[-3.3, 5.65, 0.08]}>
-            {/* Yellow reflective backboard */}
             <mesh>
               <boxGeometry args={[0.72, 1.48, 0.08]} />
               <meshStandardMaterial color="#facc15" roughness={0.4} />
             </mesh>
-            {/* Black housing */}
             <mesh position={[0, 0, 0.06]}>
               <boxGeometry args={[0.52, 1.32, 0.22]} />
               <meshStandardMaterial color="#18181b" roughness={0.6} />
             </mesh>
-            {/* Red Lens */}
             <mesh position={[0, 0.4, 0.19]}>
-              <sphereGeometry args={[0.15, 12, 12]} />
+              <sphereGeometry args={[0.15, 10, 10]} />
               <meshStandardMaterial
                 ref={(mat) => {
                   if (mat) (h.axis === 'ew' ? bulbsRef.current.ewRed : bulbsRef.current.nsRed).push(mat);
@@ -228,9 +217,8 @@ const SignalizedIntersection: React.FC<{
                 emissiveIntensity={0.08}
               />
             </mesh>
-            {/* Amber Lens */}
             <mesh position={[0, 0, 0.19]}>
-              <sphereGeometry args={[0.15, 12, 12]} />
+              <sphereGeometry args={[0.15, 10, 10]} />
               <meshStandardMaterial
                 ref={(mat) => {
                   if (mat) (h.axis === 'ew' ? bulbsRef.current.ewAmber : bulbsRef.current.nsAmber).push(mat);
@@ -240,50 +228,8 @@ const SignalizedIntersection: React.FC<{
                 emissiveIntensity={0.08}
               />
             </mesh>
-            {/* Green Lens */}
             <mesh position={[0, -0.4, 0.19]}>
-              <sphereGeometry args={[0.15, 12, 12]} />
-              <meshStandardMaterial
-                ref={(mat) => {
-                  if (mat) (h.axis === 'ew' ? bulbsRef.current.ewGreen : bulbsRef.current.nsGreen).push(mat);
-                }}
-                color="#14532d"
-                emissive="#22c55e"
-                emissiveIntensity={0.08}
-              />
-            </mesh>
-          </group>
-
-          {/* Secondary Pole-Mounted Head at eye level */}
-          <group position={[0.18, 3.2, 0.12]}>
-            <mesh>
-              <boxGeometry args={[0.42, 1.05, 0.18]} />
-              <meshStandardMaterial color="#18181b" roughness={0.6} />
-            </mesh>
-            <mesh position={[0, 0.31, 0.11]}>
-              <sphereGeometry args={[0.11, 10, 10]} />
-              <meshStandardMaterial
-                ref={(mat) => {
-                  if (mat) (h.axis === 'ew' ? bulbsRef.current.ewRed : bulbsRef.current.nsRed).push(mat);
-                }}
-                color="#7f1d1d"
-                emissive="#ef4444"
-                emissiveIntensity={0.08}
-              />
-            </mesh>
-            <mesh position={[0, 0, 0.11]}>
-              <sphereGeometry args={[0.11, 10, 10]} />
-              <meshStandardMaterial
-                ref={(mat) => {
-                  if (mat) (h.axis === 'ew' ? bulbsRef.current.ewAmber : bulbsRef.current.nsAmber).push(mat);
-                }}
-                color="#78350f"
-                emissive="#f59e0b"
-                emissiveIntensity={0.08}
-              />
-            </mesh>
-            <mesh position={[0, -0.31, 0.11]}>
-              <sphereGeometry args={[0.11, 10, 10]} />
+              <sphereGeometry args={[0.15, 10, 10]} />
               <meshStandardMaterial
                 ref={(mat) => {
                   if (mat) (h.axis === 'ew' ? bulbsRef.current.ewGreen : bulbsRef.current.nsGreen).push(mat);
@@ -300,7 +246,10 @@ const SignalizedIntersection: React.FC<{
   );
 };
 
-const StopSignIntersection: React.FC<{ inter: IntersectionNode; baseY: number }> = ({ inter, baseY }) => {
+const StopSignIntersection: React.FC<{ inter: IntersectionNode; baseY: number }> = ({
+  inter,
+  baseY,
+}) => {
   const stopTex = useMemo(() => getStopSignTexture(), []);
   const registerCollision = useSimStore((s) => s.registerCollision);
   const off = inter.setback + 0.8;
@@ -310,15 +259,11 @@ const StopSignIntersection: React.FC<{ inter: IntersectionNode; baseY: number }>
   const hasNS = inter.controlType === 'all_way_stop' || inter.stopAxis === 'ns';
 
   if (hasEW) {
-    // Facing Eastbound approaches (placed on SW near corner facing West -X)
     corners.push({ key: 'ew_eb', pos: [-off, 0, off], rotY: -Math.PI / 2 });
-    // Facing Westbound approaches (placed on NE near corner facing East +X)
     corners.push({ key: 'ew_wb', pos: [off, 0, -off], rotY: Math.PI / 2 });
   }
   if (hasNS) {
-    // Facing Southbound approaches (NW corner facing North -Z)
     corners.push({ key: 'ns_sb', pos: [-off, 0, -off], rotY: Math.PI });
-    // Facing Northbound approaches (SE corner facing South +Z)
     corners.push({ key: 'ns_nb', pos: [off, 0, off], rotY: 0 });
   }
 
@@ -333,7 +278,7 @@ const StopSignIntersection: React.FC<{ inter: IntersectionNode; baseY: number }>
           onCollisionEnter={() => registerCollision('STOP 路牌柱')}
         >
           <CuboidCollider args={[0.14, 1.35, 0.14]} position={[0, 1.35, 0]} />
-          <mesh position={[0, 1.35, 0]} castShadow>
+          <mesh position={[0, 1.35, 0]}>
             <cylinderGeometry args={[0.04, 0.04, 2.7, 6]} />
             <meshStandardMaterial color="#94a3b8" metalness={0.6} roughness={0.4} />
           </mesh>
@@ -353,19 +298,59 @@ const StopSignIntersection: React.FC<{ inter: IntersectionNode; baseY: number }>
   );
 };
 
+/**
+ * Spatial-windowed Traffic Signals & STOP Signs:
+ * Keeps all signalized intersections updating smoothly while rendering only the
+ * ~28 closest intersections within 280m of the player car for effortless 60 FPS across Point Grey!
+ */
 export const TrafficSignals3D: React.FC<TrafficSignals3DProps> = ({ intersections }) => {
   const mode = useSimStore((s) => s.mode);
   const enableHills = useSimStore((s) => s.settings.enableHills);
   const slopeIntensity = useSimStore((s) => s.settings.slopeIntensity);
   const slopeMult = enableHills ? slopeIntensity : 0;
 
+  const lastSamplePos = useRef({ x: 999999, z: 999999 });
+  const [visibleInters, setVisibleInters] = useState<Array<{ inter: IntersectionNode; idx: number }>>(
+    () => intersections.slice(0, 32).map((inter, idx) => ({ inter, idx }))
+  );
+
+  useFrame(({ clock }) => {
+    const px = liveWorldRefs.playerPos.x;
+    const pz = liveWorldRefs.playerPos.z;
+    const elapsed = clock.getElapsedTime();
+
+    // Update all signalized intersection states for mini-map & AI traffic
+    for (let i = 0; i < intersections.length; i++) {
+      const inter = intersections[i];
+      if (inter.controlType === 'traffic_signal' || inter.controlType === 'pedestrian_signal') {
+        const offset = inter.id === 'i_bway_mac' ? 2 : (i * 7) % 24;
+        liveWorldRefs.signals.set(inter.id, computeSignalState(inter, elapsed, offset));
+      }
+    }
+
+    if (Math.hypot(px - lastSamplePos.current.x, pz - lastSamplePos.current.z) < 28) return;
+    lastSamplePos.current.x = px;
+    lastSamplePos.current.z = pz;
+
+    const near: Array<{ inter: IntersectionNode; idx: number; d: number }> = [];
+    for (let i = 0; i < intersections.length; i++) {
+      const inter = intersections[i];
+      const d = Math.hypot(inter.x - px, inter.z - pz);
+      if (d < 290) near.push({ inter, idx: i, d });
+    }
+    near.sort((a, b) => a.d - b.d);
+    setVisibleInters(near.slice(0, 30).map((n) => ({ inter: n.inter, idx: n.idx })));
+  });
+
   return (
     <group name="vancouver-traffic-signals">
-      {intersections.map((inter, idx) => {
+      {visibleInters.map(({ inter, idx }) => {
         const baseY = getTerrainHeight(inter.x, inter.z, mode, slopeMult) + 0.15;
         if (inter.controlType === 'traffic_signal' || inter.controlType === 'pedestrian_signal') {
           const offset = inter.id === 'i_bway_mac' ? 2 : (idx * 7) % 24;
-          return <SignalizedIntersection key={inter.id} inter={inter} phaseOffset={offset} baseY={baseY} />;
+          return (
+            <SignalizedIntersection key={inter.id} inter={inter} phaseOffset={offset} baseY={baseY} />
+          );
         }
         if (inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop') {
           return <StopSignIntersection key={inter.id} inter={inter} baseY={baseY} />;

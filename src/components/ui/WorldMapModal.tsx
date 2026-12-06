@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Crosshair, Map as MapIcon, Navigation, Trash2, X } from 'lucide-react';
-import { liveWorldRefs, useSimStore } from '../../store/useSimStore';
+import { liveWorldRefs, snapToNearestRoadLane, useSimStore } from '../../store/useSimStore';
 import { Vec2 } from '../../types/map';
 import { AddressSearchBar } from './AddressSearchBar';
 
@@ -88,7 +88,8 @@ export const WorldMapModal: React.FC = () => {
   const handleTeleportToPin = () => {
     const target = activeRoute?.destination || clickedPin;
     if (!target) return;
-    teleportVehicle(target.x, target.z);
+    const snapped = snapToNearestRoadLane(target.x, target.z, activeMap);
+    teleportVehicle(snapped.x, snapped.z, snapped.rotationY);
     setShow(false);
   };
 
@@ -182,9 +183,13 @@ export const WorldMapModal: React.FC = () => {
               </g>
             ))}
 
-            {/* Intersection Signals & Street Labels */}
-            {activeMap.intersections.map((inter) => {
+            {/* Intersection Signals & Clean Street Labels (prioritize major signalized junctions on large maps) */}
+            {activeMap.intersections.map((inter, idx) => {
               const sig = liveWorldRefs.signals.get(inter.id);
+              const isSig =
+                inter.controlType === 'traffic_signal' ||
+                inter.controlType === 'pedestrian_signal';
+              const showLabel = activeMap.intersections.length <= 25 || isSig || idx % 14 === 0;
               const dotColor =
                 inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop'
                   ? '#ef4444'
@@ -193,19 +198,23 @@ export const WorldMapModal: React.FC = () => {
                     : sig?.ewAspect === 'amber'
                       ? '#f59e0b'
                       : '#f43f5e';
+              const labelSize = bounds.w > 900 ? 22 : 5.5;
+              const dotR = bounds.w > 900 ? (isSig ? 14 : 6) : 4.5;
               return (
                 <g key={inter.id}>
-                  <circle cx={inter.x} cy={inter.z} r={4.5} fill={dotColor} stroke="#0f172a" strokeWidth="1" />
-                  <text
-                    x={inter.x + 6}
-                    y={inter.z - 5}
-                    fontSize="5.2"
-                    fill="#cbd5e1"
-                    fontWeight="600"
-                    className="pointer-events-none"
-                  >
-                    {inter.streetNames[0]}
-                  </text>
+                  <circle cx={inter.x} cy={inter.z} r={dotR} fill={dotColor} stroke="#0f172a" strokeWidth={bounds.w > 900 ? 2.5 : 1} />
+                  {showLabel && (
+                    <text
+                      x={inter.x + dotR + 4}
+                      y={inter.z - 4}
+                      fontSize={labelSize}
+                      fill="#e2e8f0"
+                      fontWeight="700"
+                      className="pointer-events-none"
+                    >
+                      {inter.streetNames[0]}
+                    </text>
+                  )}
                 </g>
               );
             })}
@@ -213,47 +222,44 @@ export const WorldMapModal: React.FC = () => {
             {/* Glowing GTA GPS Route Line */}
             {activeRoute && activeRoute.points.length >= 2 && (
               <g>
-                {/* Outer neon glow */}
                 <polyline
                   fill="none"
                   stroke={routeColor}
-                  strokeWidth="8.5"
+                  strokeWidth={bounds.w > 900 ? 28 : 8.5}
                   strokeOpacity="0.32"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   points={activeRoute.points.map((p) => `${p.x},${p.z}`).join(' ')}
                 />
-                {/* Crisp inner route stroke */}
                 <polyline
                   fill="none"
                   stroke={routeColor}
-                  strokeWidth="3.8"
+                  strokeWidth={bounds.w > 900 ? 12 : 3.8}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   points={activeRoute.points.map((p) => `${p.x},${p.z}`).join(' ')}
                 />
-                {/* Pulsing Destination Waypoint Pin */}
                 <circle
                   cx={activeRoute.destination.x}
                   cy={activeRoute.destination.z}
-                  r="6.5"
+                  r={bounds.w > 900 ? 22 : 6.5}
                   fill={routeColor}
                   stroke="#ffffff"
-                  strokeWidth="2"
+                  strokeWidth={bounds.w > 900 ? 5 : 2}
                 />
               </g>
             )}
 
             {/* Live AI Cars */}
             {liveWorldRefs.aiCars.map((ai) => (
-              <circle key={ai.id} cx={ai.x} cy={ai.z} r={2.8} fill="#facc15" />
+              <circle key={ai.id} cx={ai.x} cy={ai.z} r={bounds.w > 900 ? 10 : 2.8} fill="#facc15" />
             ))}
 
             {/* Player Vehicle Arrow */}
             <g
               transform={`translate(${telemetry.x}, ${telemetry.z}) rotate(${
                 (-telemetry.rotationY * 180) / Math.PI
-              })`}
+              }) scale(${bounds.w > 900 ? 3.2 : 1})`}
             >
               <polygon points="0,-9 6.5,7 0,3 -6.5,7" fill="#38bdf8" stroke="#ffffff" strokeWidth="1.6" />
             </g>

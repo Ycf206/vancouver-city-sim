@@ -22,6 +22,7 @@ export const TrafficDataPanel: React.FC = () => {
   const setTrafficFlowState = useSimStore((s) => s.setTrafficFlowState);
   const activeMap = useSimStore((s) => s.activeMap);
   const setVancouverMap = useSimStore((s) => s.setVancouverMap);
+  const loadPointGreyDefaultMap = useSimStore((s) => s.loadPointGreyDefaultMap);
   const openDataStatus = useSimStore((s) => s.openDataStatus);
   const openDataLoading = useSimStore((s) => s.openDataLoading);
   const setOpenDataLoading = useSimStore((s) => s.setOpenDataLoading);
@@ -203,12 +204,18 @@ export const TrafficDataPanel: React.FC = () => {
               即時抓取實景街區
             </button>
             <button
-              onClick={handleRestorePreset}
-              className="py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium"
+              onClick={() => loadPointGreyDefaultMap()}
+              className="py-1.5 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/60 text-emerald-200 text-xs font-semibold"
             >
-              還原 Kitsilano 預置
+              載入 Point Grey 考區
             </button>
           </div>
+          <button
+            onClick={handleRestorePreset}
+            className="w-full py-1 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px]"
+          >
+            切換至 Kitsilano / W Broadway 精簡區
+          </button>
         </div>
 
         <button

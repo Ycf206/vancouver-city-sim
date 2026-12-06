@@ -49,6 +49,7 @@ export const DrivingHUD: React.FC = () => {
   const toggleHandbrake = useSimStore((s) => s.toggleHandbrake);
   const restartEngine = useSimStore((s) => s.restartEngine);
   const resetVehicleToSpawn = useSimStore((s) => s.resetVehicleToSpawn);
+  const teleportVehicle = useSimStore((s) => s.teleportVehicle);
   const setTrafficFlowState = useSimStore((s) => s.setTrafficFlowState);
 
   const [viewportW, setViewportW] = useState(
@@ -149,28 +150,38 @@ export const DrivingHUD: React.FC = () => {
             <AddressSearchBar compact />
           </div>
 
-          <button
-            onClick={() => setShowICBCReport(true)}
-            className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition hover:brightness-110 whitespace-nowrap ${
-              icbc.passed
-                ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-200'
-                : 'bg-rose-950/95 border-rose-500/70 text-rose-200 animate-pulse'
-            }`}
-            title="點擊檢視完整 ICBC 評分表"
-          >
-            <ClipboardCheck className="w-4 h-4" />
-            <span className="hidden sm:inline">ICBC:</span>
-            <span className="font-mono text-sm text-white">
-              {icbc.totalDemerits}/{icbc.maxDemeritsAllowed}
-            </span>
-            <span
-              className={`px-1.5 py-0.5 rounded text-[10px] ${
-                icbc.passed ? 'bg-emerald-500 text-slate-950' : 'bg-rose-600 text-white'
-              }`}
+          {mode === 'tester' ? (
+            <div
+              className="px-2.5 py-1.5 rounded-xl border bg-cyan-950/90 border-cyan-500/60 text-cyan-200 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+              title="道路測試模式已關閉 ICBC 扣分系統，供自由測試操控與路網"
             >
-              {icbc.passed ? 'PASS' : 'FAIL'}
-            </span>
-          </button>
+              <TestTube2 className="w-4 h-4 text-cyan-300" />
+              <span>道路測試（免計分）</span>
+            </div>
+          ) : (
+            <button
+              onClick={() => setShowICBCReport(true)}
+              className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition hover:brightness-110 whitespace-nowrap ${
+                icbc.passed
+                  ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-200'
+                  : 'bg-rose-950/95 border-rose-500/70 text-rose-200 animate-pulse'
+              }`}
+              title="點擊檢視完整 ICBC 評分表"
+            >
+              <ClipboardCheck className="w-4 h-4" />
+              <span className="hidden sm:inline">ICBC:</span>
+              <span className="font-mono text-sm text-white">
+                {icbc.totalDemerits}/{icbc.maxDemeritsAllowed}
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] ${
+                  icbc.passed ? 'bg-emerald-500 text-slate-950' : 'bg-rose-600 text-white'
+                }`}
+              >
+                {icbc.passed ? 'PASS' : 'FAIL'}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Right: Quick Tools */}
@@ -263,8 +274,36 @@ export const DrivingHUD: React.FC = () => {
         </div>
       )}
 
-      {/* LIVE ICBC VIOLATION TOAST */}
-      {icbc.latestToast && (
+      {/* ROAD TESTER QUICK JUMP BAR (No ICBC scoring, instant 1-click teleport to test spots!) */}
+      {mode === 'tester' && (
+        <div
+          className="fixed left-4 z-30 rounded-2xl bg-slate-950/95 border border-cyan-500/50 p-2.5 shadow-xl backdrop-blur-md max-w-[230px]"
+          style={{ top: showMirrorFrames ? 68 + sideH + 12 : 72 }}
+        >
+          <div className="text-[11px] font-bold text-cyan-300 mb-1.5 flex items-center gap-1.5">
+            <TestTube2 className="w-3.5 h-3.5" /> 道路測試快捷跳轉（免計分）
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+            {[
+              { label: '直路起點', x: -55, z: 1.75, rot: -Math.PI / 2 },
+              { label: '紅綠燈路口', x: -24, z: 1.75, rot: -Math.PI / 2 },
+              { label: '90° 彎道上坡', x: 38, z: 1.75, rot: -Math.PI / 2 },
+              { label: '4-Way STOP', x: 24, z: 68.25, rot: Math.PI / 2 },
+            ].map((spot) => (
+              <button
+                key={spot.label}
+                onClick={() => teleportVehicle(spot.x, spot.z, spot.rot)}
+                className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-cyan-500/20 border border-slate-700 hover:border-cyan-400 text-slate-200 font-medium transition"
+              >
+                {spot.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* LIVE ICBC VIOLATION TOAST (Suppressed in Road Tester mode!) */}
+      {mode !== 'tester' && icbc.latestToast && (
         <div
           className="fixed left-1/2 -translate-x-1/2 z-40 max-w-md w-[90vw]"
           style={{ top: showMirrorFrames ? 68 + centerH + 14 : 74 }}
@@ -350,7 +389,12 @@ export const DrivingHUD: React.FC = () => {
             className="block w-full rounded-xl overflow-hidden border border-slate-800 hover:border-fuchsia-400/70 transition relative group"
             title="點擊打開大地圖設定彩色導航路線"
           >
-            <svg width="194" height="142" viewBox="-115 -100 230 270" className="bg-[#0b1220] w-full">
+            <svg
+              width="194"
+              height="142"
+              viewBox={`${Math.round(telemetry.x - 165)} ${Math.round(telemetry.z - 125)} 330 250`}
+              className="bg-[#0b1220] w-full"
+            >
               {/* Roads */}
               {activeMap.roads.map((r) => (
                 <polyline
@@ -537,19 +581,20 @@ export const DrivingHUD: React.FC = () => {
                   </span>
                   <span className="text-[11px] font-semibold text-slate-400">km/h</span>
                 </div>
-                {/* Real-time Hill Slope Grade Badge */}
+                {/* Real-time Hill Slope Grade & Sea-Level Elevation Badge */}
                 <span
-                  className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded flex items-center gap-0.5 ${
+                  className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded flex items-center gap-1 ${
                     telemetry.slopePercent >= 1.5
                       ? 'bg-amber-500/20 text-amber-300'
                       : telemetry.slopePercent <= -1.5
                         ? 'bg-sky-500/20 text-sky-300'
                         : 'bg-slate-800 text-slate-400'
                   }`}
-                  title={`目前海拔 ${telemetry.elevationMeters}m`}
+                  title={`溫哥華 1米等高線真實海拔 ${telemetry.elevationMeters}m`}
                 >
                   <Mountain className="w-3 h-3" />
-                  {telemetry.slopePercent > 0 ? `+${telemetry.slopePercent}%` : `${telemetry.slopePercent}%`}
+                  <span>{telemetry.slopePercent > 0 ? `+${telemetry.slopePercent}%` : `${telemetry.slopePercent}%`}</span>
+                  <span className="text-[9px] opacity-75">{Math.round(telemetry.elevationMeters)}m</span>
                 </span>
               </div>
 
