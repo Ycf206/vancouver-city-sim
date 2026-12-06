@@ -31,13 +31,16 @@ const NorthShoreMountains: React.FC = () => (
 export const Scene3D: React.FC = () => {
   const mode = useSimStore((s) => s.mode);
   const activeMap = useSimStore((s) => s.activeMap);
+  const enableHills = useSimStore((s) => s.settings.enableHills);
+  const slopeIntensity = useSimStore((s) => s.settings.slopeIntensity);
+  const cameraFov = useSimStore((s) => s.settings.cameraFov);
 
   return (
     <div className="fixed inset-0 w-full h-full">
       <Canvas
         shadows
         dpr={[1, 1.5]}
-        camera={{ fov: 66, near: 0.12, far: 460 }}
+        camera={{ fov: cameraFov, near: 0.12, far: 480 }}
         gl={{ antialias: true, powerPreference: 'high-performance' }}
       >
         <color attach="background" args={['#b8d4ea']} />
@@ -74,7 +77,10 @@ export const Scene3D: React.FC = () => {
         <NorthShoreMountains />
 
         <Suspense fallback={null}>
-          <Physics key={`${mode}_${activeMap.id}`} gravity={[0, -9.81, 0]}>
+          <Physics
+            key={`${mode}_${activeMap.id}_${enableHills}_${slopeIntensity}`}
+            gravity={[0, -9.81, 0]}
+          >
             {mode === 'parking' ? (
               <ParkingArena3D />
             ) : (

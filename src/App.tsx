@@ -1,10 +1,11 @@
 import React from 'react';
 import { Scene3D } from './components/Scene3D';
 import { DrivingHUD } from './components/ui/DrivingHUD';
-import { SeatMirrorPanel } from './components/ui/SeatMirrorPanel';
 import { TrafficDataPanel } from './components/ui/TrafficDataPanel';
 import { ParkingHUD } from './components/ui/ParkingHUD';
 import { ICBCReportModal } from './components/ui/ICBCReportModal';
+import { SettingsModal } from './components/ui/SettingsModal';
+import { WorldMapModal } from './components/ui/WorldMapModal';
 
 export const App: React.FC = () => {
   return (
@@ -12,8 +13,9 @@ export const App: React.FC = () => {
       <Scene3D />
       <DrivingHUD />
       <ParkingHUD />
-      <SeatMirrorPanel />
       <TrafficDataPanel />
+      <SettingsModal />
+      <WorldMapModal />
       <ICBCReportModal />
     </main>
   );

@@ -2,7 +2,8 @@ import React, { useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { RoadMapData } from '../../types/map';
-import { liveWorldRefs } from '../../store/useSimStore';
+import { liveWorldRefs, useSimStore } from '../../store/useSimStore';
+import { getTerrainHeight } from '../../utils/terrain';
 
 interface PedestriansCyclists3DProps {
   mapData: RoadMapData;
@@ -39,6 +40,11 @@ interface CyclistAgent {
 const JACKET_COLORS = ['#0ea5e9', '#f43f5e', '#10b981', '#eab308', '#8b5cf6', '#f97316'];
 
 export const PedestriansCyclists3D: React.FC<PedestriansCyclists3DProps> = ({ mapData }) => {
+  const mode = useSimStore((s) => s.mode);
+  const enableHills = useSimStore((s) => s.settings.enableHills);
+  const slopeIntensity = useSimStore((s) => s.settings.slopeIntensity);
+  const slopeMult = enableHills ? slopeIntensity : 0;
+
   const pedGroupRefs = useRef<Array<THREE.Group | null>>([]);
   const pedLegLRefs = useRef<Array<THREE.Mesh | null>>([]);
   const pedLegRRefs = useRef<Array<THREE.Mesh | null>>([]);
@@ -174,7 +180,8 @@ export const PedestriansCyclists3D: React.FC<PedestriansCyclists3DProps> = ({ ma
 
       const grp = pedGroupRefs.current[idx];
       if (grp) {
-        grp.position.set(x, isInCrosswalk ? 0.02 : 0.15, z);
+        const h = getTerrainHeight(x, z, mode, slopeMult);
+        grp.position.set(x, h + (isInCrosswalk ? 0.03 : 0.16), z);
         grp.rotation.set(0, rotY, 0);
       }
       const swing = canWalk ? Math.sin(t * 7 + idx) * 0.45 : 0;
@@ -217,7 +224,8 @@ export const PedestriansCyclists3D: React.FC<PedestriansCyclists3DProps> = ({ ma
 
       const grp = cycGroupRefs.current[idx];
       if (grp) {
-        grp.position.set(x, 0.02, z);
+        const h = getTerrainHeight(x, z, mode, slopeMult);
+        grp.position.set(x, h + 0.03, z);
         grp.rotation.set(0, rotY, 0);
       }
       activeCycs.push({ id: c.id, x, z, rotY });

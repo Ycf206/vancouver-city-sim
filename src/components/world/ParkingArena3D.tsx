@@ -5,11 +5,16 @@ import { PARKING_BAYS } from '../../data/parkingLotData';
 import { useSimStore } from '../../store/useSimStore';
 import { StaticCarMesh } from './RoadNetwork3D';
 import { getIntersectionAsphaltTexture } from '../../utils/roadTextures';
+import { getTerrainHeight, getTerrainSlope } from '../../utils/terrain';
 
 export const ParkingArena3D: React.FC = () => {
   const activeBay = useSimStore((s) => s.activeParkingBay);
   const parkingEval = useSimStore((s) => s.parkingEval);
+  const enableHills = useSimStore((s) => s.settings.enableHills);
+  const slopeIntensity = useSimStore((s) => s.settings.slopeIntensity);
   const registerCollision = useSimStore((s) => s.registerCollision);
+
+  const slopeMult = enableHills ? slopeIntensity : 0;
 
   const asphaltTex = useMemo(() => {
     const t = getIntersectionAsphaltTexture().clone();
@@ -18,25 +23,40 @@ export const ParkingArena3D: React.FC = () => {
     return t;
   }, []);
 
+  // Subdivided parking lot floor featuring a real 7.5% uphill slope at the Hill Park bay!
+  const floorGeom = useMemo(() => {
+    const geom = new THREE.PlaneGeometry(140, 140, 70, 70);
+    geom.rotateX(-Math.PI / 2);
+    const pos = geom.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vz = pos.getZ(i) + 5;
+      pos.setY(i, getTerrainHeight(vx, vz, 'parking', slopeMult));
+    }
+    geom.computeVertexNormals();
+    return geom;
+  }, [slopeMult]);
+
   return (
     <group name="icbc-parking-arena">
-      {/* Large Asphalt Practice Lot Floor */}
-      <RigidBody type="fixed" name="parking-floor">
-        <CuboidCollider args={[70, 0.5, 70]} position={[0, -0.5, 5]} />
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 5]} receiveShadow>
-          <planeGeometry args={[140, 140]} />
-          <meshStandardMaterial map={asphaltTex} roughness={0.88} />
-        </mesh>
-      </RigidBody>
+      {/* Asphalt Practice Lot Floor (with real uphill ramp on Hill Park bay!) */}
+      <mesh geometry={floorGeom} position={[0, 0, 5]} receiveShadow>
+        <meshStandardMaterial map={asphaltTex} roughness={0.88} />
+      </mesh>
 
-      {/* Perimeter Fence / Boundary Curbs */}
+      {/* Perimeter Fence / Boundary Curbs (Solid Rapier Walls) */}
       {[
         { pos: [0, 0.5, -35] as [number, number, number], size: [96, 1, 1] as [number, number, number] },
         { pos: [0, 0.5, 45] as [number, number, number], size: [96, 1, 1] as [number, number, number] },
         { pos: [-48, 0.5, 5] as [number, number, number], size: [1, 1, 80] as [number, number, number] },
         { pos: [48, 0.5, 5] as [number, number, number], size: [1, 1, 80] as [number, number, number] },
       ].map((wall, idx) => (
-        <RigidBody key={`fence_${idx}`} type="fixed" position={wall.pos}>
+        <RigidBody
+          key={`fence_${idx}`}
+          type="fixed"
+          position={wall.pos}
+          onCollisionEnter={() => registerCollision('場地圍欄')}
+        >
           <CuboidCollider args={[wall.size[0] / 2, wall.size[1] / 2, wall.size[2] / 2]} />
           <mesh castShadow receiveShadow>
             <boxGeometry args={wall.size} />
@@ -58,52 +78,57 @@ export const ParkingArena3D: React.FC = () => {
                 ? '#f59e0b'
                 : '#38bdf8';
 
+        const baySlope = getTerrainSlope(bay.center.x, bay.center.z, 'parking', slopeMult);
+        const bayPitchX = Math.atan(-baySlope.dhdz); // Faces North (-Z), so uphill toward -Z pitches nose up!
+
         return (
           <group key={bay.id}>
             {/* Target Parking Box Painted Lines + Translucent Glow Pad */}
-            <group position={[bay.center.x, 0.015, bay.center.z]} rotation={[0, bay.rotationY, 0]}>
+            <group
+              position={[bay.center.x, baySlope.height + 0.025, bay.center.z]}
+              rotation={[bayPitchX, bay.rotationY, 0]}
+            >
               <mesh rotation={[-Math.PI / 2, 0, 0]}>
                 <planeGeometry args={[bay.width, bay.length]} />
                 <meshStandardMaterial
                   color={borderColor}
                   transparent
-                  opacity={isActive ? 0.24 : 0.08}
+                  opacity={isActive ? 0.25 : 0.09}
                   depthWrite={false}
                   polygonOffset
                   polygonOffsetFactor={-1}
                 />
               </mesh>
-              {/* Crisp Painted Border Strips */}
-              {/* Left line */}
-              <mesh position={[-bay.width / 2, 0.005, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+              <mesh position={[-bay.width / 2, 0.008, 0]} rotation={[-Math.PI / 2, 0, 0]}>
                 <planeGeometry args={[0.14, bay.length + 0.14]} />
                 <meshBasicMaterial color={borderColor} />
               </mesh>
-              {/* Right line */}
-              <mesh position={[bay.width / 2, 0.005, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+              <mesh position={[bay.width / 2, 0.008, 0]} rotation={[-Math.PI / 2, 0, 0]}>
                 <planeGeometry args={[0.14, bay.length + 0.14]} />
                 <meshBasicMaterial color={borderColor} />
               </mesh>
-              {/* Front line */}
-              <mesh position={[0, 0.005, -bay.length / 2]} rotation={[-Math.PI / 2, 0, 0]}>
+              <mesh position={[0, 0.008, -bay.length / 2]} rotation={[-Math.PI / 2, 0, 0]}>
                 <planeGeometry args={[bay.width + 0.14, 0.14]} />
                 <meshBasicMaterial color={borderColor} />
               </mesh>
-              {/* Rear line */}
-              <mesh position={[0, 0.005, bay.length / 2]} rotation={[-Math.PI / 2, 0, 0]}>
+              <mesh position={[0, 0.008, bay.length / 2]} rotation={[-Math.PI / 2, 0, 0]}>
                 <planeGeometry args={[bay.width + 0.14, 0.14]} />
                 <meshBasicMaterial color={borderColor} />
               </mesh>
             </group>
 
-            {/* Bay Obstacles (Neighbor Cars, Curbs, Walls, Safety Cones) */}
+            {/* Bay Obstacles (Solid Rapier Colliders perched on terrain height!) */}
             {bay.obstacles.map((obs, oIdx) => {
+              const oh = getTerrainHeight(obs.x, obs.z, 'parking', slopeMult);
+              const obsSlope = getTerrainSlope(obs.x, obs.z, 'parking', slopeMult);
+              const obsPitch = bay.type === 'hill' ? Math.atan(-obsSlope.dhdz) : 0;
+
               if (obs.kind === 'car') {
                 return (
                   <RigidBody
                     key={`${bay.id}_obs_${oIdx}`}
                     type="fixed"
-                    position={[obs.x, 0.65, obs.z]}
+                    position={[obs.x, oh + 0.65, obs.z]}
                     rotation={[0, obs.rotationY, 0]}
                     onCollisionEnter={() => registerCollision('泊車鄰車')}
                   >
@@ -117,7 +142,7 @@ export const ParkingArena3D: React.FC = () => {
                   <RigidBody
                     key={`${bay.id}_obs_${oIdx}`}
                     type="fixed"
-                    position={[obs.x, obs.height / 2, obs.z]}
+                    position={[obs.x, oh + obs.height / 2, obs.z]}
                     onCollisionEnter={() => registerCollision('泊車雪糕筒')}
                   >
                     <CuboidCollider args={[0.18, obs.height / 2, 0.18]} />
@@ -138,24 +163,20 @@ export const ParkingArena3D: React.FC = () => {
                   </RigidBody>
                 );
               }
-              // Curb or Wall
               return (
                 <RigidBody
                   key={`${bay.id}_obs_${oIdx}`}
                   type="fixed"
-                  position={[obs.x, obs.height / 2, obs.z]}
-                  rotation={[0, obs.rotationY, 0]}
+                  position={[obs.x, oh + obs.height / 2, obs.z]}
+                  rotation={[obsPitch, obs.rotationY, 0]}
                   onCollisionEnter={() =>
                     registerCollision(obs.kind === 'curb_block' ? '路邊石 (Curb)' : '泊車圍牆')
                   }
                 >
-                  <CuboidCollider args={[obs.width / 2, obs.height / 2, obs.length / 2]} />
+                  <CuboidCollider args={[obs.width / 2, obs.height / 2 + 0.35, obs.length / 2]} />
                   <mesh castShadow receiveShadow>
                     <boxGeometry args={[obs.width, obs.height, obs.length]} />
-                    <meshStandardMaterial
-                      color={obs.color || '#94a3b8'}
-                      roughness={0.85}
-                    />
+                    <meshStandardMaterial color={obs.color || '#94a3b8'} roughness={0.85} />
                   </mesh>
                 </RigidBody>
               );

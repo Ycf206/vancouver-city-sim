@@ -1,9 +1,11 @@
 import React, { useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
+import { CuboidCollider, RigidBody } from '@react-three/rapier';
 import { IntersectionNode, SignalAspect, SignalPhaseState } from '../../types/map';
-import { liveWorldRefs } from '../../store/useSimStore';
+import { liveWorldRefs, useSimStore } from '../../store/useSimStore';
 import { getStopSignTexture } from '../../utils/roadTextures';
+import { getTerrainHeight } from '../../utils/terrain';
 
 interface TrafficSignals3DProps {
   intersections: IntersectionNode[];
@@ -118,7 +120,9 @@ interface SignalBulbRefs {
 const SignalizedIntersection: React.FC<{
   inter: IntersectionNode;
   phaseOffset: number;
-}> = ({ inter, phaseOffset }) => {
+  baseY: number;
+}> = ({ inter, phaseOffset, baseY }) => {
+  const registerCollision = useSimStore((s) => s.registerCollision);
   const bulbsRef = useRef<SignalBulbRefs>({
     ewRed: [],
     ewAmber: [],
@@ -179,9 +183,16 @@ const SignalizedIntersection: React.FC<{
   ];
 
   return (
-    <group position={[inter.x, 0.15, inter.z]}>
+    <group position={[inter.x, baseY, inter.z]}>
       {heads.map((h) => (
-        <group key={h.key} position={h.polePos} rotation={[0, h.rotY, 0]}>
+        <RigidBody
+          key={h.key}
+          type="fixed"
+          position={h.polePos}
+          rotation={[0, h.rotY, 0]}
+          onCollisionEnter={() => registerCollision('交通燈柱')}
+        >
+          <CuboidCollider args={[0.18, 3.0, 0.18]} position={[0, 3.0, 0]} />
           {/* Vertical galvanized signal pole */}
           <mesh position={[0, 3.1, 0]} castShadow>
             <cylinderGeometry args={[0.1, 0.14, 6.2, 8]} />
@@ -283,14 +294,15 @@ const SignalizedIntersection: React.FC<{
               />
             </mesh>
           </group>
-        </group>
+        </RigidBody>
       ))}
     </group>
   );
 };
 
-const StopSignIntersection: React.FC<{ inter: IntersectionNode }> = ({ inter }) => {
+const StopSignIntersection: React.FC<{ inter: IntersectionNode; baseY: number }> = ({ inter, baseY }) => {
   const stopTex = useMemo(() => getStopSignTexture(), []);
+  const registerCollision = useSimStore((s) => s.registerCollision);
   const off = inter.setback + 0.8;
 
   const corners: Array<{ key: string; pos: [number, number, number]; rotY: number }> = [];
@@ -311,9 +323,16 @@ const StopSignIntersection: React.FC<{ inter: IntersectionNode }> = ({ inter }) 
   }
 
   return (
-    <group position={[inter.x, 0.15, inter.z]}>
+    <group position={[inter.x, baseY, inter.z]}>
       {corners.map((c) => (
-        <group key={c.key} position={c.pos} rotation={[0, c.rotY, 0]}>
+        <RigidBody
+          key={c.key}
+          type="fixed"
+          position={c.pos}
+          rotation={[0, c.rotY, 0]}
+          onCollisionEnter={() => registerCollision('STOP 路牌柱')}
+        >
+          <CuboidCollider args={[0.14, 1.35, 0.14]} position={[0, 1.35, 0]} />
           <mesh position={[0, 1.35, 0]} castShadow>
             <cylinderGeometry args={[0.04, 0.04, 2.7, 6]} />
             <meshStandardMaterial color="#94a3b8" metalness={0.6} roughness={0.4} />
@@ -328,23 +347,28 @@ const StopSignIntersection: React.FC<{ inter: IntersectionNode }> = ({ inter }) 
               <meshStandardMaterial color="#dc2626" />
             </mesh>
           )}
-        </group>
+        </RigidBody>
       ))}
     </group>
   );
 };
 
 export const TrafficSignals3D: React.FC<TrafficSignals3DProps> = ({ intersections }) => {
+  const mode = useSimStore((s) => s.mode);
+  const enableHills = useSimStore((s) => s.settings.enableHills);
+  const slopeIntensity = useSimStore((s) => s.settings.slopeIntensity);
+  const slopeMult = enableHills ? slopeIntensity : 0;
+
   return (
     <group name="vancouver-traffic-signals">
       {intersections.map((inter, idx) => {
+        const baseY = getTerrainHeight(inter.x, inter.z, mode, slopeMult) + 0.15;
         if (inter.controlType === 'traffic_signal' || inter.controlType === 'pedestrian_signal') {
-          // Stagger signal offsets realistically across Vancouver blocks (W Broadway & Macdonald starts Green!)
           const offset = inter.id === 'i_bway_mac' ? 2 : (idx * 7) % 24;
-          return <SignalizedIntersection key={inter.id} inter={inter} phaseOffset={offset} />;
+          return <SignalizedIntersection key={inter.id} inter={inter} phaseOffset={offset} baseY={baseY} />;
         }
         if (inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop') {
-          return <StopSignIntersection key={inter.id} inter={inter} />;
+          return <StopSignIntersection key={inter.id} inter={inter} baseY={baseY} />;
         }
         return null;
       })}

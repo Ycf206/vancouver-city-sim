@@ -1,9 +1,11 @@
 import React, { useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
+import { CuboidCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import { RoadMapData } from '../../types/map';
 import { liveWorldRefs, useSimStore } from '../../store/useSimStore';
 import { StaticCarMesh } from './RoadNetwork3D';
+import { getTerrainSlope } from '../../utils/terrain';
 
 interface TrafficAI3DProps {
   mapData: RoadMapData;
@@ -12,8 +14,8 @@ interface TrafficAI3DProps {
 interface AILoopTrack {
   id: string;
   axis: 'ew' | 'ns';
-  dir: 1 | -1; // +1 along +X or +Z, -1 along -X or -Z
-  fixedCoord: number; // Z for EW tracks, X for NS tracks
+  dir: 1 | -1;
+  fixedCoord: number;
   minRange: number;
   maxRange: number;
   speedLimitMs: number;
@@ -43,39 +45,37 @@ const AI_COLORS = [
 ];
 
 export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
+  const mode = useSimStore((s) => s.mode);
+  const enableHills = useSimStore((s) => s.settings.enableHills);
+  const slopeIntensity = useSimStore((s) => s.settings.slopeIntensity);
   const targetCount = useSimStore((s) => s.trafficFlow.targetVehicleCount);
   const aiMaxSpeedKmh = useSimStore((s) => s.trafficFlow.aiMaxSpeedKmh);
   const registerCollision = useSimStore((s) => s.registerCollision);
 
-  const meshRefs = useRef<Array<THREE.Group | null>>([]);
-  const carsRef = useRef<AICarState[]>([]);
-  const lastCollideAtRef = useRef(0);
+  const slopeMult = enableHills ? slopeIntensity : 0;
 
-  // Build straight-arterial lane tracks dynamically from the active map!
+  const rbRefs = useRef<Array<RapierRigidBody | null>>([]);
+  const carsRef = useRef<AICarState[]>([]);
+  const tmpQuat = useMemo(() => new THREE.Quaternion(), []);
+  const tmpEuler = useMemo(() => new THREE.Euler(0, 0, 0, 'YXZ'), []);
+
   const tracks = useMemo<AILoopTrack[]>(() => {
     if (mapData.id === 'vancouver-kitsilano-icbc') {
       return [
-        // W Broadway Eastbound (+X) inner & outer lanes (right side = +Z)
         { id: 'bway_eb_1', axis: 'ew', dir: 1, fixedCoord: 1.75, minRange: -96, maxRange: 96, speedLimitMs: 13.8 },
         { id: 'bway_eb_2', axis: 'ew', dir: 1, fixedCoord: 5.25, minRange: -96, maxRange: 96, speedLimitMs: 12.8 },
-        // W Broadway Westbound (-X) inner & outer lanes (right side = -Z)
         { id: 'bway_wb_1', axis: 'ew', dir: -1, fixedCoord: -1.75, minRange: -96, maxRange: 96, speedLimitMs: 13.8 },
         { id: 'bway_wb_2', axis: 'ew', dir: -1, fixedCoord: -5.25, minRange: -96, maxRange: 96, speedLimitMs: 12.8 },
-        // Macdonald St Southbound (+Z -> right side = -X)
         { id: 'mac_sb_1', axis: 'ns', dir: 1, fixedCoord: -1.75, minRange: -86, maxRange: 152, speedLimitMs: 13.5 },
         { id: 'mac_sb_2', axis: 'ns', dir: 1, fixedCoord: -5.25, minRange: -86, maxRange: 152, speedLimitMs: 12.5 },
-        // Macdonald St Northbound (-Z -> right side = +X)
         { id: 'mac_nb_1', axis: 'ns', dir: -1, fixedCoord: 1.75, minRange: -86, maxRange: 152, speedLimitMs: 13.5 },
         { id: 'mac_nb_2', axis: 'ns', dir: -1, fixedCoord: 5.25, minRange: -86, maxRange: 152, speedLimitMs: 12.5 },
-        // W 8th Ave One-Way Eastbound
         { id: '8th_eb', axis: 'ew', dir: 1, fixedCoord: -80 + 1.75, minRange: -92, maxRange: 92, speedLimitMs: 12.5 },
-        // W 10th Ave Bikeway 30 km/h
         { id: '10th_eb', axis: 'ew', dir: 1, fixedCoord: 80 + 1.75, minRange: -92, maxRange: 92, speedLimitMs: 8.2 },
         { id: '10th_wb', axis: 'ew', dir: -1, fixedCoord: 80 - 1.75, minRange: -92, maxRange: 92, speedLimitMs: 8.2 },
       ];
     }
 
-    // Generic track extraction for JSON Tester or Live OSM Vancouver maps
     const derived: AILoopTrack[] = [];
     mapData.roads.forEach((r, idx) => {
       if (r.points.length !== 2) return;
@@ -105,7 +105,6 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
     return derived;
   }, [mapData]);
 
-  // Synchronize pool size to TomTom-derived targetCount (max 18)
   const activeCars = useMemo(() => {
     const count = tracks.length === 0 ? 0 : Math.min(18, Math.max(2, targetCount));
     const list: AICarState[] = [];
@@ -113,10 +112,9 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
       const trackIdx = i % tracks.length;
       const tr = tracks[trackIdx];
       const span = tr.maxRange - tr.minRange;
-      // Spread cars evenly and avoid spawning directly on top of player spawn (-56, 5.25)
       let startPos = tr.minRange + (((i * 47 + 23) % 100) / 100) * span;
-      if (tr.axis === 'ew' && Math.abs(tr.fixedCoord - 5.25) < 2 && Math.abs(startPos - -56) < 18) {
-        startPos = -24;
+      if (tr.axis === 'ew' && Math.abs(tr.fixedCoord - 5.25) < 2 && Math.abs(startPos - -56) < 20) {
+        startPos = -22;
       }
       list.push({
         id: `ai_car_${i}`,
@@ -163,14 +161,14 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
 
       let desiredSpeed = Math.min(tr.speedLimitMs, flowCapMs);
 
-      // 1. Check upcoming Intersections (Traffic Lights & Stop Signs)
+      // 1. Intersections (Traffic Lights & Stop Signs)
       for (const inter of mapData.intersections) {
         const crossDist = tr.axis === 'ew' ? Math.abs(z - inter.z) : Math.abs(x - inter.x);
         if (crossDist > inter.setback + 1.5) continue;
 
         const alongCoord = tr.axis === 'ew' ? inter.x : inter.z;
         const distAhead = (alongCoord - car.posOnTrack) * tr.dir;
-        const stopLineDist = inter.setback + 3.8; // Stop cleanly behind Stop Bar
+        const stopLineDist = inter.setback + 3.8;
 
         if (distAhead > stopLineDist - 1.5 && distAhead < stopLineDist + 14) {
           if (inter.controlType === 'traffic_signal' || inter.controlType === 'pedestrian_signal') {
@@ -204,7 +202,7 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
         }
       }
 
-      // 2. Yield to active crossing pedestrians ahead
+      // 2. Yield to active crossing pedestrians
       for (const ped of liveWorldRefs.activeCrosswalkPeds) {
         if (!ped.isInCrosswalk) continue;
         const dx = ped.x - x;
@@ -223,21 +221,13 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
         const dz = pz - z;
         const forward = tr.axis === 'ew' ? dx * tr.dir : dz * tr.dir;
         const lateral = tr.axis === 'ew' ? Math.abs(dz) : Math.abs(dx);
-        if (forward > 0 && forward < 14 && lateral < 2.2) {
-          if (forward < 6.5) desiredSpeed = 0;
-          else desiredSpeed = Math.min(desiredSpeed, (forward - 6.0) * 1.3);
-        }
-        // Check physical contact with Player Vehicle
-        if (Math.abs(dx) < 1.85 && Math.abs(dz) < 4.1) {
-          const dist = Math.hypot(dx, dz);
-          if (dist < 2.35 && Date.now() - lastCollideAtRef.current > 3000) {
-            lastCollideAtRef.current = Date.now();
-            registerCollision('路上 AI 車輛');
-          }
+        if (forward > 0 && forward < 14 && lateral < 2.3) {
+          if (forward < 6.8) desiredSpeed = 0;
+          else desiredSpeed = Math.min(desiredSpeed, (forward - 6.2) * 1.3);
         }
       }
 
-      // 4. Keep safe gap behind other AI cars on the same track
+      // 4. Keep safe gap behind other AI cars
       for (let j = 0; j < cars.length; j++) {
         if (i === j || cars[j].trackIdx !== car.trackIdx) continue;
         const gap = (cars[j].posOnTrack - car.posOnTrack) * tr.dir;
@@ -247,7 +237,6 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
         }
       }
 
-      // Smooth acceleration / braking
       const rate = desiredSpeed < car.speedMs ? 9.5 : 4.2;
       car.speedMs = THREE.MathUtils.lerp(car.speedMs, desiredSpeed, Math.min(1, dt * rate));
       if (car.speedMs < 0.05 && desiredSpeed === 0) car.speedMs = 0;
@@ -263,10 +252,18 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
 
       const nx = tr.axis === 'ew' ? car.posOnTrack : tr.fixedCoord;
       const nz = tr.axis === 'ew' ? tr.fixedCoord : car.posOnTrack;
-      const grp = meshRefs.current[i];
-      if (grp) {
-        grp.position.set(nx, 0.65, nz);
-        grp.rotation.set(0, rotY, 0);
+      const slope = getTerrainSlope(nx, nz, mode, slopeMult);
+      const fx = -Math.sin(rotY);
+      const fz = -Math.cos(rotY);
+      const pitchX = Math.atan(fx * slope.dhdx + fz * slope.dhdz);
+
+      // Update Kinematic Rapier RigidBody so AI vehicles have 100% solid physical collisions!
+      const rb = rbRefs.current[i];
+      if (rb) {
+        rb.setNextKinematicTranslation({ x: nx, y: slope.height + 0.65, z: nz });
+        tmpEuler.set(pitchX, rotY, 0, 'YXZ');
+        tmpQuat.setFromEuler(tmpEuler);
+        rb.setNextKinematicRotation({ x: tmpQuat.x, y: tmpQuat.y, z: tmpQuat.z, w: tmpQuat.w });
       }
 
       published.push({ id: car.id, x: nx, z: nz, rotY, speedMs: car.speedMs });
@@ -278,14 +275,18 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
   return (
     <group name="tomtom-ai-traffic">
       {activeCars.map((car, idx) => (
-        <group
+        <RigidBody
           key={car.id}
           ref={(el) => {
-            meshRefs.current[idx] = el;
+            rbRefs.current[idx] = el;
           }}
+          type="kinematicPosition"
+          position={[0, -20, 0]}
+          onCollisionEnter={() => registerCollision('路上 AI 車輛')}
         >
+          <CuboidCollider args={[0.92, 0.62, 2.15]} />
           <StaticCarMesh color={car.color} />
-        </group>
+        </RigidBody>
       ))}
     </group>
   );

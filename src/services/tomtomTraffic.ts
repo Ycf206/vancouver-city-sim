@@ -16,29 +16,20 @@ export interface TrafficFlowState {
   statusMessage: string;
 }
 
-const TOMTOM_KEY_STORAGE = 'vds_tomtom_api_key';
-
-export function loadSavedTomTomKey(): string {
-  try {
-    return localStorage.getItem(TOMTOM_KEY_STORAGE) || '';
-  } catch {
-    return '';
-  }
-}
-
-export function saveTomTomKey(key: string): void {
-  try {
-    if (key.trim()) localStorage.setItem(TOMTOM_KEY_STORAGE, key.trim());
-    else localStorage.removeItem(TOMTOM_KEY_STORAGE);
-  } catch {
-    // ignore
-  }
-}
-
 /**
- * Converts TomTom flow parameters (currentSpeed / freeFlowSpeed) into
- * AI vehicle density & max cruise speed as specified in PDF Page 2.
+ * Reads TomTom API Key strictly from build-time environment variable (injected via GitHub Secret
+ * TOMTOM_API_KEY -> VITE_TOMTOM_API_KEY) or server-side Cloudflare Pages Function /api/tomtom-flow.
+ * Users never need to enter any API key in the UI!
  */
+const ENV_TOMTOM_KEY: string =
+  (typeof import.meta !== 'undefined' &&
+    (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_TOMTOM_API_KEY) ||
+  '';
+
+export function hasBuiltInTomTomKey(): boolean {
+  return ENV_TOMTOM_KEY.trim().length > 4;
+}
+
 export function deriveTrafficFlow(
   congestionRatio: number,
   freeFlowSpeedKmh = 50,
@@ -48,7 +39,7 @@ export function deriveTrafficFlow(
 ): TrafficFlowState {
   const c = Math.max(0, Math.min(1, congestionRatio));
   const currentSpeedKmh = Math.max(12, Math.round(freeFlowSpeedKmh * (1 - c * 0.68)));
-  const targetVehicleCount = Math.round(4 + c * 14); // 4 (light) to 18 (heavy rush hour)
+  const targetVehicleCount = Math.round(4 + c * 14);
   const aiMaxSpeedKmh = Math.max(16, currentSpeedKmh);
 
   return {
@@ -78,36 +69,60 @@ export function getPresetTrafficFlow(presetId: Exclude<TrafficPresetId, 'tomtom_
   }
 }
 
+interface TomTomFlowResponse {
+  flowSegmentData?: {
+    currentSpeed?: number;
+    freeFlowSpeed?: number;
+    confidence?: number;
+  };
+}
+
 /**
- * Calls TomTom Traffic Flow Segment Data API v4 using the user's free-tier API key
- * (2,500 free non-tile requests/day on TomTom Developer Portal).
+ * Fetches live TomTom Traffic Flow automatically without any UI API key input:
+ * 1) First tries Cloudflare Pages Function `/api/tomtom-flow` (uses server-side TOMTOM_API_KEY + 5-min Edge Cache)
+ * 2) Falls back to direct TomTom API using GitHub Secret `VITE_TOMTOM_API_KEY` injected at build time
  */
-export async function fetchTomTomLiveFlow(
-  apiKey: string,
-  point: LatLng
-): Promise<TrafficFlowState> {
-  const trimmed = apiKey.trim();
-  if (!trimmed) {
-    throw new Error('請先輸入有效的 TomTom API Key');
+export async function fetchTomTomLiveFlowAuto(point: LatLng): Promise<TrafficFlowState> {
+  // Attempt 1: Server-side Cloudflare Pages Function proxy (keeps key hidden & caches at edge!)
+  try {
+    const proxyRes = await fetch(
+      `/api/tomtom-flow?lat=${point.lat.toFixed(5)}&lng=${point.lng.toFixed(5)}`
+    );
+    if (proxyRes.ok) {
+      const contentType = proxyRes.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = (await proxyRes.json()) as TomTomFlowResponse;
+        if (data.flowSegmentData && typeof data.flowSegmentData.currentSpeed === 'number') {
+          return parseFlowPayload(data, 'Cloudflare Edge Proxy');
+        }
+      }
+    }
+  } catch {
+    // Fall through to build-injected GitHub Secret key
   }
 
-  const url = `https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/10/json?point=${point.lat.toFixed(5)},${point.lng.toFixed(5)}&unit=KMPH&key=${encodeURIComponent(trimmed)}`;
+  // Attempt 2: Direct TomTom Flow v4 via build-injected GitHub Secret (VITE_TOMTOM_API_KEY)
+  const key = ENV_TOMTOM_KEY.trim();
+  if (!key) {
+    throw new Error(
+      '本地預覽未偵測到 TOMTOM_API_KEY（已設定由 GitHub Actions Secret / Cloudflare 環境變數自動注入，部署後即自動啟用即時路況）'
+    );
+  }
+
+  const url = `https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/10/json?point=${point.lat.toFixed(5)},${point.lng.toFixed(5)}&unit=KMPH&key=${encodeURIComponent(key)}`;
   const res = await fetch(url);
   if (!res.ok) {
-    throw new Error(`TomTom API 回傳錯誤 (${res.status})，請確認 API Key 與額度`);
+    throw new Error(`TomTom 即時路況連線錯誤 (${res.status})`);
   }
-  const data = (await res.json()) as {
-    flowSegmentData?: {
-      currentSpeed?: number;
-      freeFlowSpeed?: number;
-      confidence?: number;
-    };
-  };
+  const data = (await res.json()) as TomTomFlowResponse;
+  return parseFlowPayload(data, 'GitHub Secret');
+}
+
+function parseFlowPayload(data: TomTomFlowResponse, viaLabel: string): TrafficFlowState {
   const seg = data.flowSegmentData;
   if (!seg || typeof seg.currentSpeed !== 'number' || typeof seg.freeFlowSpeed !== 'number') {
     throw new Error('TomTom API 回傳格式異常');
   }
-
   const freeFlow = Math.max(30, seg.freeFlowSpeed);
   const ratio = Math.max(0, Math.min(1, 1 - seg.currentSpeed / freeFlow));
   return deriveTrafficFlow(
@@ -115,6 +130,6 @@ export async function fetchTomTomLiveFlow(
     freeFlow,
     'tomtom_live',
     'tomtom_live',
-    `TomTom 即時路況：均速 ${Math.round(seg.currentSpeed)} / 暢通 ${Math.round(freeFlow)} km/h (可信度 ${Math.round((seg.confidence ?? 0.9) * 100)}%)`
+    `TomTom 即時路況 (${viaLabel})：均速 ${Math.round(seg.currentSpeed)} / 暢通 ${Math.round(freeFlow)} km/h (可信度 ${Math.round((seg.confidence ?? 0.9) * 100)}%)`
   );
 }

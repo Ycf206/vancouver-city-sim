@@ -5,25 +5,56 @@ import { VANCOUVER_PRESET_MAP } from '../data/vancouverPreset';
 import {
   deriveTrafficFlow,
   getPresetTrafficFlow,
-  loadSavedTomTomKey,
-  saveTomTomKey,
   TrafficFlowState,
   TrafficPresetId,
 } from '../services/tomtomTraffic';
 import { ICBC_CRITERIA, ICBCIncident, ICBCItemKey, ICBCTestState } from '../types/icbc';
-import { ParkingBayDef, RoadMapData, SignalPhaseState, SimMode } from '../types/map';
+import { ParkingBayDef, RoadMapData, SignalPhaseState, SimMode, Vec2 } from '../types/map';
 import {
   CameraMode,
   GearValue,
   MirrorConfig,
   ParkingEvaluation,
   SeatConfig,
+  SimSettings,
   TransmissionMode,
   TurnSignalState,
   VehicleTelemetry,
 } from '../types/vehicle';
+import { computeRoadRoute, RouteResult } from '../utils/pathfinding';
+import { getTerrainHeight } from '../utils/terrain';
+import { playCollisionThud } from '../utils/soundFx';
 
 const criteriaByKey = new Map(ICBC_CRITERIA.map((c) => [c.key, c]));
+
+const DEFAULT_SETTINGS: SimSettings = {
+  steeringSensitivity: 0.95,
+  mouseLookSensitivity: 1.0,
+  cameraFov: 70,
+  enableHills: true,
+  slopeIntensity: 1.0,
+  roadCondition: 'dry',
+  soundEnabled: true,
+  routeColor: '#d946ef', // GTA Neon Purple
+};
+
+function loadSettings(): SimSettings {
+  try {
+    const raw = localStorage.getItem('vds_settings_v1');
+    if (raw) return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<SimSettings>) };
+  } catch {
+    // ignore
+  }
+  return DEFAULT_SETTINGS;
+}
+
+function saveSettings(s: SimSettings) {
+  try {
+    localStorage.setItem('vds_settings_v1', JSON.stringify(s));
+  } catch {
+    // ignore
+  }
+}
 
 function createInitialICBCState(): ICBCTestState {
   return {
@@ -46,14 +77,17 @@ function createInitialICBCState(): ICBCTestState {
 }
 
 function createInitialTelemetry(map: RoadMapData): VehicleTelemetry {
+  const elev = getTerrainHeight(map.spawn.x, map.spawn.z, 'vancouver', 1.0);
   return {
     x: map.spawn.x,
-    y: 0.55,
+    y: elev + 0.66,
     z: map.spawn.z,
     rotationY: map.spawn.rotationY,
     speedMs: 0,
     speedKmh: 0,
     steeringAngle: 0,
+    slopePercent: 0,
+    elevationMeters: Math.round(elev * 10) / 10,
     rpm: 850,
     gear: 'D',
     transmission: 'auto',
@@ -80,17 +114,18 @@ function createInitialTelemetry(map: RoadMapData): VehicleTelemetry {
 
 /** Shared high-frequency mutable state read inside Three.js useFrame without React re-renders */
 export const liveWorldRefs = {
-  playerPos: { x: VANCOUVER_PRESET_MAP.spawn.x, y: 0.55, z: VANCOUVER_PRESET_MAP.spawn.z },
+  playerPos: { x: VANCOUVER_PRESET_MAP.spawn.x, y: 4.5, z: VANCOUVER_PRESET_MAP.spawn.z },
   playerRotY: VANCOUVER_PRESET_MAP.spawn.rotationY,
   playerSpeedMs: 0,
   playerSteering: 0,
   headYaw: 0,
   headPitch: 0,
-  /** Live traffic signal aspects per intersectionId */
+  /** Camera impact shake magnitude (decays automatically) */
+  impactShake: 0,
+  /** Set when a solid collision occurs so PlayerVehicle immediately knocks back speed */
+  collisionKnockbackAt: 0,
   signals: new Map<string, SignalPhaseState>(),
-  /** Live AI car positions for player tailgating & collision awareness */
   aiCars: [] as Array<{ id: string; x: number; z: number; rotY: number; speedMs: number }>,
-  /** Live pedestrians near/in crosswalks for yield checks */
   activeCrosswalkPeds: [] as Array<{
     id: string;
     x: number;
@@ -98,16 +133,8 @@ export const liveWorldRefs = {
     intersectionId: string;
     isInCrosswalk: boolean;
   }>,
-  /** Live cyclists in Vancouver bike lanes */
   cyclists: [] as Array<{ id: string; x: number; z: number; rotY: number }>,
-  /** Signal to teleport/reset vehicle in PlayerVehicle */
   pendingReset: null as { x: number; z: number; rotationY: number; gear?: GearValue } | null,
-  /** Mirror canvas elements painted directly from WebGLRenderTargets */
-  mirrorCanvases: {
-    left: null as HTMLCanvasElement | null,
-    center: null as HTMLCanvasElement | null,
-    right: null as HTMLCanvasElement | null,
-  },
 };
 
 export interface SimStore {
@@ -121,14 +148,17 @@ export interface SimStore {
   showTrafficDataPanel: boolean;
   showICBCReport: boolean;
   showControlsHelp: boolean;
+  showSettingsModal: boolean;
+  showWorldMapModal: boolean;
 
+  settings: SimSettings;
   seat: SeatConfig;
   mirrors: MirrorConfig;
   telemetry: VehicleTelemetry;
   trafficFlow: TrafficFlowState;
-  tomtomApiKey: string;
   openDataStatus: string;
   openDataLoading: boolean;
+  activeRoute: RouteResult | null;
 
   icbc: ICBCTestState;
   parkingEval: ParkingEvaluation | null;
@@ -141,11 +171,21 @@ export interface SimStore {
   setVancouverMap: (map: RoadMapData, statusText: string) => void;
   setOpenDataLoading: (loading: boolean, status?: string) => void;
 
+  updateSettings: (patch: Partial<SimSettings>) => void;
+  resetSettings: () => void;
+
   toggleSemanticOverlay: () => void;
   toggleSeatMirrorPanel: () => void;
   toggleTrafficDataPanel: () => void;
   setShowICBCReport: (show: boolean) => void;
   toggleControlsHelp: () => void;
+  setShowSettingsModal: (show: boolean) => void;
+  setShowWorldMapModal: (show: boolean) => void;
+
+  setRouteDestination: (target: Vec2, destinationName?: string) => void;
+  refreshRouteFromCurrentPos: () => void;
+  clearRoute: () => void;
+  teleportVehicle: (x: number, z: number, rotationY?: number) => void;
 
   updateSeat: (patch: Partial<SeatConfig>) => void;
   resetSeat: () => void;
@@ -164,7 +204,6 @@ export interface SimStore {
   setTrafficPreset: (presetId: Exclude<TrafficPresetId, 'tomtom_live'>) => void;
   setManualCongestion: (ratio: number) => void;
   setTrafficFlowState: (flow: TrafficFlowState) => void;
-  setTomTomApiKey: (key: string) => void;
 
   recordICBCIncident: (params: {
     itemKey: ICBCItemKey;
@@ -193,7 +232,10 @@ export const useSimStore = create<SimStore>((set, get) => ({
   showTrafficDataPanel: false,
   showICBCReport: false,
   showControlsHelp: false,
+  showSettingsModal: false,
+  showWorldMapModal: false,
 
+  settings: loadSettings(),
   seat: { height: 0, foreAft: 0 },
   mirrors: {
     left: { yawDeg: 0, pitchDeg: 0 },
@@ -203,9 +245,9 @@ export const useSimStore = create<SimStore>((set, get) => ({
   },
   telemetry: createInitialTelemetry(VANCOUVER_PRESET_MAP),
   trafficFlow: getPresetTrafficFlow('midday'),
-  tomtomApiKey: loadSavedTomTomKey(),
-  openDataStatus: '已載入溫哥華 Kitsilano / W Broadway 預置實景路網（可隨時同步官方 OpenData）',
+  openDataStatus: '已載入溫哥華 Kitsilano / W Broadway 預置實景考區（可搜尋地址或同步 OpenData）',
   openDataLoading: false,
+  activeRoute: null,
 
   icbc: createInitialICBCState(),
   parkingEval: null,
@@ -216,18 +258,15 @@ export const useSimStore = create<SimStore>((set, get) => ({
     const nextMap =
       mode === 'tester'
         ? JSON_ROAD_TESTER_MAP
-        : mode === 'vancouver'
-          ? state.vancouverMap
-          : state.vancouverMap;
+        : state.vancouverMap;
 
-    const spawn =
-      mode === 'parking'
-        ? state.activeParkingBay.spawn
-        : nextMap.spawn;
-
+    const spawn = mode === 'parking' ? state.activeParkingBay.spawn : nextMap.spawn;
     const startGear: GearValue = state.telemetry.transmission === 'manual' ? '1' : 'D';
+    const slopeMult = state.settings.enableHills ? state.settings.slopeIntensity : 0;
+    const elev = getTerrainHeight(spawn.x, spawn.z, mode, slopeMult);
+
     liveWorldRefs.playerPos.x = spawn.x;
-    liveWorldRefs.playerPos.y = 0.66;
+    liveWorldRefs.playerPos.y = elev + 0.66;
     liveWorldRefs.playerPos.z = spawn.z;
     liveWorldRefs.playerRotY = spawn.rotationY;
     liveWorldRefs.playerSpeedMs = 0;
@@ -243,10 +282,12 @@ export const useSimStore = create<SimStore>((set, get) => ({
       activeMap: nextMap,
       parkingEval: null,
       collisionCount: 0,
-      showSemanticOverlay: mode === 'tester' ? true : false,
+      activeRoute: null,
+      showSemanticOverlay: mode === 'tester',
       telemetry: {
         ...state.telemetry,
         x: spawn.x,
+        y: elev + 0.66,
         z: spawn.z,
         rotationY: spawn.rotationY,
         speedKmh: 0,
@@ -260,8 +301,16 @@ export const useSimStore = create<SimStore>((set, get) => ({
   },
 
   setActiveParkingBay: (bayId) => {
+    const state = get();
     const bay = PARKING_BAYS.find((b) => b.id === bayId) || PARKING_BAYS[0];
-    const gear: GearValue = get().telemetry.transmission === 'manual' ? '1' : 'D';
+    const gear: GearValue = state.telemetry.transmission === 'manual' ? '1' : 'D';
+    const slopeMult = state.settings.enableHills ? state.settings.slopeIntensity : 0;
+    const elev = getTerrainHeight(bay.spawn.x, bay.spawn.z, 'parking', slopeMult);
+
+    liveWorldRefs.playerPos.x = bay.spawn.x;
+    liveWorldRefs.playerPos.y = elev + 0.66;
+    liveWorldRefs.playerPos.z = bay.spawn.z;
+    liveWorldRefs.playerRotY = bay.spawn.rotationY;
     liveWorldRefs.pendingReset = {
       x: bay.spawn.x,
       z: bay.spawn.z,
@@ -275,6 +324,7 @@ export const useSimStore = create<SimStore>((set, get) => ({
       telemetry: {
         ...s.telemetry,
         x: bay.spawn.x,
+        y: elev + 0.66,
         z: bay.spawn.z,
         rotationY: bay.spawn.rotationY,
         speedKmh: 0,
@@ -289,19 +339,22 @@ export const useSimStore = create<SimStore>((set, get) => ({
   setCameraMode: (cameraMode) => set({ cameraMode }),
 
   setVancouverMap: (map, statusText) => {
-    const gear: GearValue = get().telemetry.transmission === 'manual' ? '1' : 'D';
+    const s = get();
+    const gear: GearValue = s.telemetry.transmission === 'manual' ? '1' : 'D';
     liveWorldRefs.pendingReset = {
       x: map.spawn.x,
       z: map.spawn.z,
       rotationY: map.spawn.rotationY,
       gear,
     };
-    set((s) => ({
+    set({
+      mode: 'vancouver',
       vancouverMap: map,
-      activeMap: s.mode === 'vancouver' ? map : s.activeMap,
+      activeMap: map,
+      activeRoute: null,
       openDataStatus: statusText,
       openDataLoading: false,
-    }));
+    });
   },
 
   setOpenDataLoading: (loading, status) =>
@@ -309,6 +362,18 @@ export const useSimStore = create<SimStore>((set, get) => ({
       openDataLoading: loading,
       openDataStatus: status ?? s.openDataStatus,
     })),
+
+  updateSettings: (patch) =>
+    set((s) => {
+      const next = { ...s.settings, ...patch };
+      saveSettings(next);
+      return { settings: next };
+    }),
+
+  resetSettings: () => {
+    saveSettings(DEFAULT_SETTINGS);
+    set({ settings: DEFAULT_SETTINGS });
+  },
 
   toggleSemanticOverlay: () => set((s) => ({ showSemanticOverlay: !s.showSemanticOverlay })),
   toggleSeatMirrorPanel: () =>
@@ -323,16 +388,75 @@ export const useSimStore = create<SimStore>((set, get) => ({
     })),
   setShowICBCReport: (show) => set({ showICBCReport: show }),
   toggleControlsHelp: () => set((s) => ({ showControlsHelp: !s.showControlsHelp })),
+  setShowSettingsModal: (show) =>
+    set({
+      showSettingsModal: show,
+      showSeatMirrorPanel: false,
+      showTrafficDataPanel: false,
+    }),
+  setShowWorldMapModal: (show) => set({ showWorldMapModal: show }),
+
+  setRouteDestination: (target, destinationName) => {
+    const s = get();
+    const route = computeRoadRoute(
+      { x: liveWorldRefs.playerPos.x, z: liveWorldRefs.playerPos.z },
+      target,
+      s.activeMap,
+      destinationName
+    );
+    set({ activeRoute: route });
+  },
+
+  refreshRouteFromCurrentPos: () => {
+    const s = get();
+    if (!s.activeRoute) return;
+    const distToGoal = Math.hypot(
+      liveWorldRefs.playerPos.x - s.activeRoute.destination.x,
+      liveWorldRefs.playerPos.z - s.activeRoute.destination.z
+    );
+    if (distToGoal < 9) {
+      // Arrived at GTA GPS destination!
+      set({ activeRoute: null });
+      return;
+    }
+    const updated = computeRoadRoute(
+      { x: liveWorldRefs.playerPos.x, z: liveWorldRefs.playerPos.z },
+      s.activeRoute.destination,
+      s.activeMap,
+      s.activeRoute.destinationName
+    );
+    set({ activeRoute: updated });
+  },
+
+  clearRoute: () => set({ activeRoute: null }),
+
+  teleportVehicle: (x, z, rotationY) => {
+    const s = get();
+    const rot = rotationY ?? s.telemetry.rotationY;
+    const gear: GearValue = s.telemetry.transmission === 'manual' ? '1' : 'D';
+    liveWorldRefs.pendingReset = { x, z, rotationY: rot, gear };
+    set({
+      collisionCount: 0,
+      telemetry: {
+        ...s.telemetry,
+        x,
+        z,
+        rotationY: rot,
+        speedKmh: 0,
+        speedMs: 0,
+        gear,
+        handbrake: false,
+        stalled: false,
+      },
+    });
+  },
 
   updateSeat: (patch) => set((s) => ({ seat: { ...s.seat, ...patch } })),
   resetSeat: () => set({ seat: { height: 0, foreAft: 0 } }),
 
   updateMirrorAngle: (which, yawDeg, pitchDeg) =>
     set((s) => ({
-      mirrors: {
-        ...s.mirrors,
-        [which]: { yawDeg, pitchDeg },
-      },
+      mirrors: { ...s.mirrors, [which]: { yawDeg, pitchDeg } },
     })),
   toggleMirrorsEnabled: () =>
     set((s) => ({ mirrors: { ...s.mirrors, enabled: !s.mirrors.enabled } })),
@@ -381,10 +505,7 @@ export const useSimStore = create<SimStore>((set, get) => ({
 
   resetVehicleToSpawn: () => {
     const s = get();
-    const spawn =
-      s.mode === 'parking'
-        ? s.activeParkingBay.spawn
-        : s.activeMap.spawn;
+    const spawn = s.mode === 'parking' ? s.activeParkingBay.spawn : s.activeMap.spawn;
     const gear: GearValue = s.telemetry.transmission === 'manual' ? '1' : 'D';
     liveWorldRefs.pendingReset = {
       x: spawn.x,
@@ -426,23 +547,18 @@ export const useSimStore = create<SimStore>((set, get) => ({
       ),
     }),
   setTrafficFlowState: (trafficFlow) => set({ trafficFlow }),
-  setTomTomApiKey: (key) => {
-    saveTomTomKey(key);
-    set({ tomtomApiKey: key });
-  },
 
   recordICBCIncident: ({ itemKey, titleZh, titleEn, tipZh, severity, location }) => {
     const now = Date.now();
     const cooldownKey = `${itemKey}_${titleZh}`;
     const last = incidentCooldowns.get(cooldownKey) ?? 0;
-    if (now - last < 4500) return; // Prevent spamming the exact same violation every frame
+    if (now - last < 4500) return;
     incidentCooldowns.set(cooldownKey, now);
 
     const def = criteriaByKey.get(itemKey);
     if (!def) return;
 
-    const resolvedSeverity =
-      severity ?? (def.demeritPerMark === 10 ? 'major' : 'minor');
+    const resolvedSeverity = severity ?? (def.demeritPerMark === 10 ? 'major' : 'minor');
 
     set((s) => {
       const prevMarks = s.icbc.marksByItem[itemKey] ?? 0;
@@ -513,9 +629,15 @@ export const useSimStore = create<SimStore>((set, get) => ({
   setParkingEval: (parkingEval) => set({ parkingEval }),
 
   registerCollision: (otherLabel) => {
-    set((s) => ({ collisionCount: s.collisionCount + 1 }));
+    const s = get();
+    const speedImpact = Math.max(0.4, Math.min(1.5, Math.abs(liveWorldRefs.playerSpeedMs) / 6));
+    liveWorldRefs.impactShake = Math.max(liveWorldRefs.impactShake, 0.22 * speedImpact);
+    liveWorldRefs.collisionKnockbackAt = Date.now();
+    playCollisionThud(speedImpact, s.settings.soundEnabled);
+
+    set({ collisionCount: s.collisionCount + 1 });
     get().recordICBCIncident({
-      itemKey: get().mode === 'parking' ? 'vh_parking' : 'rp_steering',
+      itemKey: s.mode === 'parking' ? 'vh_parking' : 'rp_steering',
       titleZh: `發生碰撞 (${otherLabel})`,
       titleEn: `Collision / Contact (${otherLabel})`,
       tipZh: '任何碰撞或擦碰屬於 ICBC 危險行為 (DA)，路試會即時判定不合格！請減慢車速並多觀察鏡面。',

@@ -7,7 +7,7 @@ export const PARKING_BAYS: ParkingBayDef[] = [
     title: '平行泊車 (Parallel Park)',
     subtitle: 'ICBC 必考項目：兩車之間路邊平行泊車，距路邊 ≤ 30cm',
     instructions: [
-      '1. 先與前車平排對齊，開右指揮燈 (C) 並做 360° 觀察 (Q/E/X)',
+      '1. 先與前車平排對齊，開右指揮燈 (E) 並做 360° 觀察 (Z/X/C 或拖曳滑鼠)',
       '2. 轉 R 波慢慢倒車，當車尾對齊後向右打盡方向盤',
       '3. 車身呈 45° 角後回正，進入車位再向左打方向盤擺直',
       '4. 保持與路邊石 (Curb) 距離 ≤ 30cm，角度偏差 ≤ 8°，轉 P 波拉手掣',
@@ -96,7 +96,7 @@ export const PARKING_BAYS: ParkingBayDef[] = [
     title: '斜坡泊車 (ICBC Hill Park - Uphill w/ Curb)',
     subtitle: '溫哥華上斜路邊泊車：距路邊 ≤ 30cm + 前輪向左扭離路邊 (Away from Curb)',
     instructions: [
-      '1. 開右指揮燈 (C)，將車輛平穩停靠右側路邊 ≤ 30cm 內',
+      '1. 開右指揮燈 (E)，駛上真實 7.5% 上斜坡道並停靠右側路邊 ≤ 30cm 內',
       '2. 上斜有路邊石 (Uphill with Curb)：按住 A 將前輪向左扭離路邊！',
       '3. 轉入 P 波並拉緊手掣 (Space)，確保溜車時前輪會頂住路邊石',
       '4. 系統會即時檢查你的前輪轉向角度與手掣狀態',

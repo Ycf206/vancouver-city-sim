@@ -11,8 +11,7 @@ import {
 import { latLngToMeters, VANCOUVER_ORIGIN } from '../utils/geoProjection';
 
 /**
- * All 8 City of Vancouver Open Data v2.1 endpoints specified in the design doc,
- * plus property-addresses reserved for future address-search teleport.
+ * All 8 City of Vancouver Open Data v2.1 endpoints + property-addresses autocomplete API
  */
 export const VANCOUVER_OPENDATA_ENDPOINTS = {
   publicStreets: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/public-streets/records',
@@ -33,12 +32,26 @@ export interface VancouverAreaPreset {
   radiusMeters: number;
 }
 
+export interface AddressSuggestion {
+  id: string;
+  fullAddress: string;
+  neighborhood: string;
+  latLng: LatLng;
+  source: 'vancouver_opendata' | 'preset_landmark';
+}
+
 export const VANCOUVER_SYNC_AREAS: VancouverAreaPreset[] = [
   {
     id: 'broadway_macdonald',
-    label: 'W Broadway & Macdonald (Point Grey ICBC)',
+    label: 'W Broadway & Macdonald (Point Grey ICBC 考區)',
     origin: { lat: 49.2640, lng: -123.1680 },
-    radiusMeters: 220,
+    radiusMeters: 230,
+  },
+  {
+    id: 'icbc_point_grey',
+    label: '4126 Macdonald St (ICBC Point Grey 考場)',
+    origin: { lat: 49.2485, lng: -123.1680 },
+    radiusMeters: 230,
   },
   {
     id: 'kingsway_knight',
@@ -50,12 +63,85 @@ export const VANCOUVER_SYNC_AREAS: VancouverAreaPreset[] = [
     id: 'robson_burrard',
     label: 'Robson & Burrard (Downtown Vancouver)',
     origin: { lat: 49.2834, lng: -123.1216 },
-    radiusMeters: 200,
+    radiusMeters: 210,
+  },
+  {
+    id: 'cambie_broadway',
+    label: 'Cambie St & W Broadway (City Hall)',
+    origin: { lat: 49.2634, lng: -123.1152 },
+    radiusMeters: 220,
   },
 ];
 
-const CACHE_KEY_PREFIX = 'vds_opendata_v1_';
-const CACHE_TTL_MS = 1000 * 60 * 60 * 12; // 12h local cache to protect API quotas
+/** Curated local Vancouver address landmarks for instant autocomplete & offline fallback */
+export const VANCOUVER_LANDMARK_ADDRESSES: AddressSuggestion[] = [
+  {
+    id: 'lm_bway_mac',
+    fullAddress: '2800 W Broadway (W Broadway & Macdonald St)',
+    neighborhood: 'Kitsilano',
+    latLng: { lat: 49.2640, lng: -123.1680 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_10th_bike',
+    fullAddress: '2850 W 10th Ave (Bikeway 單車徑)',
+    neighborhood: 'Kitsilano',
+    latLng: { lat: 49.2633, lng: -123.1680 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_8th_oneway',
+    fullAddress: '2750 W 8th Ave (One-Way 單行道)',
+    neighborhood: 'Kitsilano',
+    latLng: { lat: 49.2647, lng: -123.1680 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_12th_res',
+    fullAddress: '2920 W 12th Ave (Residential 內街)',
+    neighborhood: 'Kitsilano',
+    latLng: { lat: 49.2626, lng: -123.1688 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_icbc_pg',
+    fullAddress: '4126 Macdonald St (ICBC Point Grey Driver Licensing)',
+    neighborhood: 'Arbutus Ridge',
+    latLng: { lat: 49.2485, lng: -123.1680 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_robson',
+    fullAddress: '1055 Robson St (Downtown Vancouver)',
+    neighborhood: 'Downtown',
+    latLng: { lat: 49.2841, lng: -123.1235 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_cambie',
+    fullAddress: '453 W 12th Ave (Vancouver City Hall / Cambie)',
+    neighborhood: 'Mount Pleasant',
+    latLng: { lat: 49.2608, lng: -123.1139 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_commercial',
+    fullAddress: '1650 Commercial Dr (East Van)',
+    neighborhood: 'Grandview-Woodland',
+    latLng: { lat: 49.2698, lng: -123.0695 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_kingsway',
+    fullAddress: '1395 Kingsway (Knight & Kingsway)',
+    neighborhood: 'Kensington-Cedar Cottage',
+    latLng: { lat: 49.2508, lng: -123.0764 },
+    source: 'preset_landmark',
+  },
+];
+
+const CACHE_KEY_PREFIX = 'vds_opendata_v2_';
+const CACHE_TTL_MS = 1000 * 60 * 60 * 12;
 
 function buildGeoDistanceWhere(origin: LatLng, radiusM: number): string {
   return encodeURIComponent(
@@ -63,7 +149,7 @@ function buildGeoDistanceWhere(origin: LatLng, radiusM: number): string {
   );
 }
 
-async function fetchJsonSafe<T>(url: string, timeoutMs = 10000): Promise<T | null> {
+async function fetchJsonSafe<T>(url: string, timeoutMs = 11000): Promise<T | null> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -92,6 +178,60 @@ interface OverpassResponse {
   }>;
 }
 
+/**
+ * Live autocomplete search backed by City of Vancouver Open Data `property-addresses/records`
+ * merged with curated Vancouver ICBC / Kitsilano / Downtown suggestions for instant feedback.
+ */
+export async function searchVancouverAddresses(rawQuery: string): Promise<AddressSuggestion[]> {
+  const q = rawQuery.trim();
+  if (!q) return VANCOUVER_LANDMARK_ADDRESSES.slice(0, 6);
+
+  const lower = q.toLowerCase();
+  const localMatches = VANCOUVER_LANDMARK_ADDRESSES.filter(
+    (item) =>
+      item.fullAddress.toLowerCase().includes(lower) ||
+      item.neighborhood.toLowerCase().includes(lower)
+  );
+
+  // Query official City of Vancouver property-addresses v2.1 API
+  const safeQ = q.replace(/['"\\]/g, ' ').trim();
+  const where = encodeURIComponent(`search(full_address, '${safeQ}')`);
+  const url = `${VANCOUVER_OPENDATA_ENDPOINTS.propertyAddresses}?where=${where}&limit=8`;
+  const data = await fetchJsonSafe<OpenDataResponse>(url, 5500);
+
+  const remoteMatches: AddressSuggestion[] = [];
+  if (data?.results) {
+    data.results.forEach((rec, idx) => {
+      const gp = rec.geo_point_2d as { lat?: number; lon?: number } | undefined;
+      if (!gp || typeof gp.lat !== 'number' || typeof gp.lon !== 'number') return;
+      const civic = String(rec.civic_number || '').trim();
+      const street = String(rec.std_street || rec.street_name || '').trim();
+      const full = String(rec.full_address || `${civic} ${street}`).trim();
+      if (!full) return;
+      const area = String(rec.geo_local_area || 'Vancouver, BC');
+      remoteMatches.push({
+        id: `cov_addr_${idx}_${civic}_${street}`,
+        fullAddress: full,
+        neighborhood: area,
+        latLng: { lat: gp.lat, lng: gp.lon },
+        source: 'vancouver_opendata',
+      });
+    });
+  }
+
+  // Deduplicate & merge (remote official Vancouver OpenData + local landmarks)
+  const combined = [...remoteMatches, ...localMatches];
+  const seen = new Set<string>();
+  return combined
+    .filter((item) => {
+      const key = item.fullAddress.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 8);
+}
+
 function mapOsmHighway(hw?: string, oneway?: boolean): RoadClass {
   if (oneway) return 'oneway';
   if (hw === 'primary' || hw === 'trunk') return 'primary';
@@ -109,9 +249,9 @@ function mapOsmCycleway(tags: Record<string, string>): CyclewayType {
 }
 
 /**
- * Fetches live City of Vancouver Open Data (Traffic Signals, Building Footprints, Bikeways, Public Streets)
- * combined with OpenStreetMap Overpass API road geometry + lane semantics, converts WGS84 -> 3D meters,
- * and caches locally in localStorage.
+ * Fetches live City of Vancouver Open Data (Traffic Signals, Building Footprints, Bikeways,
+ * One-Way Streets, Right-of-Way Widths) combined with OpenStreetMap Overpass API road geometry,
+ * merges shared OSM road junctions with Vancouver signals, and caches in localStorage.
  */
 export async function fetchLiveVancouverBlock(
   area: VancouverAreaPreset = VANCOUVER_SYNC_AREAS[0],
@@ -136,28 +276,30 @@ export async function fetchLiveVancouverBlock(
   const r = area.radiusMeters;
   const whereClause = buildGeoDistanceWhere(origin, r);
 
-  // Bounding box for Overpass API
   const dLat = r / 110574;
   const dLng = r / (111320 * Math.cos((origin.lat * Math.PI) / 180));
   const bbox = `${(origin.lat - dLat).toFixed(5)},${(origin.lng - dLng).toFixed(5)},${(origin.lat + dLat).toFixed(5)},${(origin.lng + dLng).toFixed(5)}`;
 
-  const overpassQuery = `[out:json][timeout:12];(way["highway"~"^(primary|secondary|tertiary|residential|unclassified)$"](${bbox}););out body;>;out skel qt;`;
+  const overpassQuery = `[out:json][timeout:14];(way["highway"~"^(primary|secondary|tertiary|residential|unclassified)$"](${bbox}););out body;>;out skel qt;`;
   const overpassUrl = `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(overpassQuery)}`;
 
-  const [signalsData, buildingsData, bikewaysData, osmData] = await Promise.all([
+  const [signalsData, buildingsData, bikewaysData, oneWayData, osmData] = await Promise.all([
     fetchJsonSafe<OpenDataResponse>(
-      `${VANCOUVER_OPENDATA_ENDPOINTS.trafficSignals}?where=${whereClause}&limit=30`
+      `${VANCOUVER_OPENDATA_ENDPOINTS.trafficSignals}?where=${whereClause}&limit=35`
     ),
     fetchJsonSafe<OpenDataResponse>(
-      `${VANCOUVER_OPENDATA_ENDPOINTS.buildingFootprints}?where=${whereClause}&limit=45`
+      `${VANCOUVER_OPENDATA_ENDPOINTS.buildingFootprints}?where=${whereClause}&limit=55`
     ),
     fetchJsonSafe<OpenDataResponse>(
-      `${VANCOUVER_OPENDATA_ENDPOINTS.bikeways}?where=${whereClause}&limit=25`
+      `${VANCOUVER_OPENDATA_ENDPOINTS.bikeways}?where=${whereClause}&limit=30`
     ),
-    fetchJsonSafe<OverpassResponse>(overpassUrl, 12000),
+    fetchJsonSafe<OpenDataResponse>(
+      `${VANCOUVER_OPENDATA_ENDPOINTS.oneWayStreets}?where=${whereClause}&limit=30`
+    ),
+    fetchJsonSafe<OverpassResponse>(overpassUrl, 13000),
   ]);
 
-  // 1. Parse Traffic Signals from Vancouver Open Data
+  // 1. Parse Traffic Signals from City of Vancouver Open Data
   const intersections: IntersectionNode[] = [];
   const signalRecords = signalsData?.results ?? [];
   signalRecords.forEach((rec, idx) => {
@@ -167,7 +309,10 @@ export async function fetchLiveVancouverBlock(
     const locName = String(rec.location || `Signal #${idx + 1}`);
     const typeStr = String(rec.type || 'Traffic Signal');
     const isPed = typeStr.toLowerCase().includes('pedestrian');
-    const parts = locName.split(/&|and|\//i).map((s) => s.trim()).filter(Boolean);
+    const parts = locName
+      .split(/&|and|\//i)
+      .map((s) => s.trim())
+      .filter(Boolean);
     intersections.push({
       id: `cov_sig_${idx}`,
       name: locName,
@@ -181,22 +326,70 @@ export async function fetchLiveVancouverBlock(
     });
   });
 
-  // 2. Parse Bikeway names from Vancouver Open Data
+  // 2. Collect Vancouver OpenData Bikeway & One-way Street names for semantic enrichment
   const bikewayNames = new Set<string>();
   (bikewaysData?.results ?? []).forEach((rec) => {
     const bn = String(rec.bikeway_name || rec.street_name || '').toLowerCase();
     if (bn) bikewayNames.add(bn);
   });
+  const oneWayNames = new Set<string>();
+  (oneWayData?.results ?? []).forEach((rec) => {
+    const sn = String(rec.name || rec.hblock || '').toLowerCase();
+    if (sn) oneWayNames.add(sn);
+  });
 
-  // 3. Parse OSM roads with lane semantics
+  // 3. Parse OSM roads and detect shared junction nodes automatically!
   const roads: RoadSegment[] = [];
   const nodeMap = new Map<number, LatLng>();
+  const nodeWayCount = new Map<number, { count: number; names: Set<string>; pt: Vec2 }>();
+
   if (osmData?.elements) {
     for (const el of osmData.elements) {
       if (el.type === 'node' && typeof el.lat === 'number' && typeof el.lon === 'number') {
         nodeMap.set(el.id, { lat: el.lat, lng: el.lon });
       }
     }
+
+    // Count shared nodes across different named ways to synthesize Stop-Sign / Uncontrolled intersections
+    for (const el of osmData.elements) {
+      if (el.type !== 'way' || !el.nodes || !el.tags) continue;
+      const wName = el.tags.name || 'Vancouver St';
+      for (const nid of el.nodes) {
+        const ll = nodeMap.get(nid);
+        if (!ll) continue;
+        const cur = nodeWayCount.get(nid);
+        if (cur) {
+          cur.count++;
+          cur.names.add(wName);
+        } else {
+          nodeWayCount.set(nid, { count: 1, names: new Set([wName]), pt: latLngToMeters(ll, origin) });
+        }
+      }
+    }
+
+    // Add shared OSM junction intersections (where no Vancouver Traffic Signal is already nearby)
+    let osmInterIdx = 0;
+    for (const info of nodeWayCount.values()) {
+      if (info.count >= 2 && info.names.size >= 2) {
+        const alreadyHasSignal = intersections.some(
+          (i) => Math.hypot(i.x - info.pt.x, i.z - info.pt.z) < 20
+        );
+        if (!alreadyHasSignal && osmInterIdx < 16) {
+          const arr = Array.from(info.names);
+          intersections.push({
+            id: `osm_int_${osmInterIdx++}`,
+            name: `${arr[0]} & ${arr[1]}`,
+            x: info.pt.x,
+            z: info.pt.z,
+            setback: 8.5,
+            controlType: 'all_way_stop',
+            signalTypeLabel: 'OSM Junction (Stop Controlled)',
+            streetNames: [arr[0], arr[1]],
+          });
+        }
+      }
+    }
+
     let roadIdx = 0;
     for (const el of osmData.elements) {
       if (el.type !== 'way' || !el.nodes || el.nodes.length < 2 || !el.tags) continue;
@@ -208,7 +401,16 @@ export async function fetchLiveVancouverBlock(
       if (pts.length < 2) continue;
 
       const name = el.tags.name || `Vancouver St #${roadIdx + 1}`;
-      const oneway = el.tags.oneway === 'yes' || el.tags.oneway === '1';
+      const lower = name.toLowerCase();
+      let oneway = el.tags.oneway === 'yes' || el.tags.oneway === '1';
+      if (!oneway) {
+        for (const ow of oneWayNames) {
+          if (ow.length > 3 && lower.includes(ow)) {
+            oneway = true;
+            break;
+          }
+        }
+      }
       const highway = mapOsmHighway(el.tags.highway, oneway);
       const parsedLanes = parseInt(el.tags.lanes || '', 10);
       const defaultLanes = highway === 'primary' || highway === 'secondary' ? 4 : 2;
@@ -228,9 +430,8 @@ export async function fetchLiveVancouverBlock(
 
       let cycleway = mapOsmCycleway(el.tags);
       if (cycleway === 'none') {
-        const lower = name.toLowerCase();
         for (const bn of bikewayNames) {
-          if (lower.includes(bn) || bn.includes(lower)) {
+          if (bn.length > 3 && (lower.includes(bn) || bn.includes(lower))) {
             cycleway = 'lane';
             break;
           }
@@ -244,7 +445,6 @@ export async function fetchLiveVancouverBlock(
           ? 30
           : 50;
 
-      // Match endpoints to nearest Vancouver signal intersection within 18m
       const findInter = (p: Vec2) => {
         for (const inter of intersections) {
           if (Math.hypot(p.x - inter.x, p.z - inter.z) < 18) return inter.id;
@@ -313,24 +513,36 @@ export async function fetchLiveVancouverBlock(
     throw new Error('未能從 Overpass / Vancouver Open Data 取得足夠道路資料（可能網路受限或限流）');
   }
 
-  // Pick a safe road spawn point near the origin
-  const bestSpawnRoad = roads.reduce((best, rItem) => {
-    const mid = rItem.points[Math.floor(rItem.points.length / 2)];
-    const d = Math.hypot(mid.x, mid.z);
-    const bestMid = best.points[Math.floor(best.points.length / 2)];
-    return d < Math.hypot(bestMid.x, bestMid.z) ? rItem : best;
-  }, roads[0]);
+  // Snap spawn cleanly onto the nearest road segment right next to the searched address origin (0,0)
+  let bestSpawnPt: Vec2 = { x: 0, z: 0 };
+  let bestSpawnRotY = -Math.PI / 2;
+  let minOriginDist = Infinity;
 
-  const p0 = bestSpawnRoad.points[0];
-  const p1 = bestSpawnRoad.points[1];
-  const dx = p1.x - p0.x;
-  const dz = p1.z - p0.z;
-  const len = Math.hypot(dx, dz) || 1;
-  const tx = dx / len;
-  const tz = dz / len;
-  const nx = -tz;
-  const nz = tx;
-  const spawnRotY = Math.atan2(-tx, -tz);
+  for (const rItem of roads) {
+    for (let i = 0; i < rItem.points.length - 1; i++) {
+      const a = rItem.points[i];
+      const b = rItem.points[i + 1];
+      const abx = b.x - a.x;
+      const abz = b.z - a.z;
+      const lenSq = abx * abx + abz * abz;
+      if (lenSq < 4) continue;
+      const t = Math.max(0.15, Math.min(0.85, (-a.x * abx - a.z * abz) / lenSq));
+      const px = a.x + abx * t;
+      const pz = a.z + abz * t;
+      const d = Math.hypot(px, pz);
+      if (d < minOriginDist) {
+        minOriginDist = d;
+        const len = Math.sqrt(lenSq);
+        const tx = abx / len;
+        const tz = abz / len;
+        const nx = -tz;
+        const nz = tx;
+        const laneOff = rItem.oneway ? 0 : 1.75;
+        bestSpawnPt = { x: px + nx * laneOff, z: pz + nz * laneOff };
+        bestSpawnRotY = Math.atan2(-tx, -tz);
+      }
+    }
+  }
 
   const map: RoadMapData = {
     id: `live_${area.id}`,
@@ -338,9 +550,9 @@ export async function fetchLiveVancouverBlock(
     description: `由 City of Vancouver Open Data v2.1 與 OpenStreetMap Overpass API 即時合併生成的 3D 實景路段。`,
     origin,
     spawn: {
-      x: (p0.x + p1.x) / 2 + nx * 1.75,
-      z: (p0.z + p1.z) / 2 + nz * 1.75,
-      rotationY: spawnRotY,
+      x: bestSpawnPt.x,
+      z: bestSpawnPt.z,
+      rotationY: bestSpawnRotY,
     },
     roads,
     intersections,
@@ -358,7 +570,7 @@ export async function fetchLiveVancouverBlock(
     },
   };
 
-  const summary = `成功載入 ${roads.length} 條 OSM 道路、${intersections.length} 組溫哥華交通燈、${buildings.length} 棟建築物`;
+  const summary = `成功載入 ${roads.length} 條 OSM 道路、${intersections.length} 組路口/交通燈、${buildings.length} 棟建築物`;
   try {
     localStorage.setItem(cacheKey, JSON.stringify({ savedAt: Date.now(), map, summary }));
   } catch {

@@ -93,7 +93,7 @@ export class ICBCRuleEvaluator {
         itemKey: 'rp_too_far_lr',
         titleZh: '駛入綠色單車徑 (Bike Lane Encroachment)',
         titleEn: 'Encroaching on Designated Bike Lane',
-        tipZh: '溫哥華綠色單車徑只供單車使用，右轉前需先望右盲點 (E) 確認無單車才可安全借道。',
+        tipZh: '溫哥華綠色單車徑只供單車使用，右轉前需先望右盲點 (按 C 或拖曳滑鼠) 確認無單車才可安全借道。',
         severity: 'major',
         location: roadName,
       });
@@ -108,7 +108,7 @@ export class ICBCRuleEvaluator {
           itemKey: 'rp_too_far_lr',
           titleZh: '偏離車道中央 / 壓白色虛線',
           titleEn: 'Too far left/right (Lane Drift)',
-          tipZh: '行車時應保持車輛置中於車道內；如需轉線請先打指揮燈 (Z/C) 並望盲點 (Q/E)。',
+          tipZh: '行車時應保持車輛置中於車道內；如需轉線請先打指揮燈 (Q/E) 並望盲點 (Z/C)。',
           severity: 'minor',
           location: roadName,
         });
@@ -157,7 +157,7 @@ export class ICBCRuleEvaluator {
             itemKey: 'rp_signal',
             titleZh: `轉線未打${movingRight ? '右' : '左'}指揮燈`,
             titleEn: 'Lane Change Without Signal',
-            tipZh: `轉線前必須預早打${movingRight ? '右 (C)' : '左 (Z)'}指揮燈，讓周圍車輛知悉意圖。`,
+            tipZh: `轉線前必須預早打${movingRight ? '右 (E)' : '左 (Q)'}指揮燈，讓周圍車輛知悉意圖。`,
             severity: 'minor',
             location: roadName,
           });
@@ -167,7 +167,7 @@ export class ICBCRuleEvaluator {
             itemKey: 'rp_observation',
             titleZh: `轉線未望${movingRight ? '右' : '左'}盲點 (Shoulder Check)`,
             titleEn: 'No Shoulder Check Before Lane Change',
-            tipZh: `ICBC 規定每次轉線前必須按 ${movingRight ? 'E' : 'Q'} 或用滑鼠回頭望盲點！`,
+            tipZh: `ICBC 規定每次轉線前必須按 ${movingRight ? 'C' : 'Z'} 或用滑鼠拖曳回頭望盲點！`,
             severity: 'major',
             location: roadName,
           });
@@ -292,7 +292,7 @@ export class ICBCRuleEvaluator {
               itemKey: 'lt_signal',
               titleZh: '左轉未打左指揮燈',
               titleEn: 'Left Turn - No Signal',
-              tipZh: '左轉進入路口前應提早打左指揮燈 (Z)。',
+              tipZh: '左轉進入路口前應提早打左指揮燈 (Q)。',
               severity: 'minor',
               location: this.entryIntersection.name,
             });
@@ -302,7 +302,7 @@ export class ICBCRuleEvaluator {
               itemKey: 'lt_observation',
               titleZh: '左轉未望左盲點與對頭車 (Observation)',
               titleEn: 'Left Turn - Insufficient Observation',
-              tipZh: '左轉前必須觀察左盲點 (Q) 及斑馬線行人。',
+              tipZh: '左轉前必須觀察左盲點 (Z) 及斑馬線行人。',
               severity: 'major',
               location: this.entryIntersection.name,
             });
@@ -316,7 +316,7 @@ export class ICBCRuleEvaluator {
               itemKey: 'rt_signal',
               titleZh: '右轉未打右指揮燈',
               titleEn: 'Right Turn - No Signal',
-              tipZh: '右轉前應提早打右指揮燈 (C)。',
+              tipZh: '右轉前應提早打右指揮燈 (E)。',
               severity: 'minor',
               location: this.entryIntersection.name,
             });
@@ -326,7 +326,7 @@ export class ICBCRuleEvaluator {
               itemKey: 'rt_observation',
               titleZh: '右轉未望右盲點 / 單車徑 (Right Shoulder Check)',
               titleEn: 'Right Turn - Missed Right Shoulder Check',
-              tipZh: '溫哥華右轉必考重點：右轉前必須做右盲點檢查 (按 E 或轉動滑鼠) 提防單車徑單車！',
+              tipZh: '溫哥華右轉必考重點：右轉前必須做右盲點檢查 (按 C 或拖曳滑鼠) 提防單車徑單車！',
               severity: 'major',
               location: this.entryIntersection.name,
             });

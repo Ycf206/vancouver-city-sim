@@ -7,18 +7,22 @@ import {
   ClipboardCheck,
   Eye,
   Globe,
-  HelpCircle,
   Map as MapIcon,
+  Maximize2,
+  Mountain,
+  Navigation,
   ParkingSquare,
   RotateCcw,
+  Settings,
   ShieldAlert,
-  Sliders,
   TestTube2,
   X,
 } from 'lucide-react';
 import { liveWorldRefs, useSimStore } from '../../store/useSimStore';
 import { AutoGear, ManualGear } from '../../types/vehicle';
 import { metersToLatLng } from '../../utils/geoProjection';
+import { fetchTomTomLiveFlowAuto } from '../../services/tomtomTraffic';
+import { AddressSearchBar } from './AddressSearchBar';
 
 const AUTO_GEARS: AutoGear[] = ['P', 'R', 'N', 'D'];
 const MANUAL_GEARS: ManualGear[] = ['R', 'N', '1', '2', '3', '4', '5'];
@@ -27,6 +31,8 @@ export const DrivingHUD: React.FC = () => {
   const mode = useSimStore((s) => s.mode);
   const setMode = useSimStore((s) => s.setMode);
   const activeMap = useSimStore((s) => s.activeMap);
+  const activeRoute = useSimStore((s) => s.activeRoute);
+  const routeColor = useSimStore((s) => s.settings.routeColor);
   const cameraMode = useSimStore((s) => s.cameraMode);
   const setCameraMode = useSimStore((s) => s.setCameraMode);
   const mirrors = useSimStore((s) => s.mirrors);
@@ -34,17 +40,16 @@ export const DrivingHUD: React.FC = () => {
   const icbc = useSimStore((s) => s.icbc);
   const clearLatestToast = useSimStore((s) => s.clearLatestToast);
   const setShowICBCReport = useSimStore((s) => s.setShowICBCReport);
-  const toggleSeatMirrorPanel = useSimStore((s) => s.toggleSeatMirrorPanel);
+  const setShowSettingsModal = useSimStore((s) => s.setShowSettingsModal);
+  const setShowWorldMapModal = useSimStore((s) => s.setShowWorldMapModal);
   const toggleTrafficDataPanel = useSimStore((s) => s.toggleTrafficDataPanel);
-  const showSeatMirrorPanel = useSimStore((s) => s.showSeatMirrorPanel);
   const showTrafficDataPanel = useSimStore((s) => s.showTrafficDataPanel);
-  const showControlsHelp = useSimStore((s) => s.showControlsHelp);
-  const toggleControlsHelp = useSimStore((s) => s.toggleControlsHelp);
   const setGear = useSimStore((s) => s.setGear);
   const setTurnSignal = useSimStore((s) => s.setTurnSignal);
   const toggleHandbrake = useSimStore((s) => s.toggleHandbrake);
   const restartEngine = useSimStore((s) => s.restartEngine);
   const resetVehicleToSpawn = useSimStore((s) => s.resetVehicleToSpawn);
+  const setTrafficFlowState = useSimStore((s) => s.setTrafficFlowState);
 
   const [viewportW, setViewportW] = useState(
     typeof window !== 'undefined' ? window.innerWidth : 1280
@@ -56,14 +61,21 @@ export const DrivingHUD: React.FC = () => {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Auto-dismiss live ICBC violation toast after 5.2s
+  // Silently auto-sync TomTom live traffic on first boot when TOMTOM_API_KEY is available
+  useEffect(() => {
+    fetchTomTomLiveFlowAuto(activeMap.origin)
+      .then((flow) => setTrafficFlowState(flow))
+      .catch(() => {
+        // Gracefully stay on Vancouver time-of-day simulator locally
+      });
+  }, [activeMap.origin, setTrafficFlowState]);
+
   useEffect(() => {
     if (!icbc.latestToast) return;
     const timer = window.setTimeout(() => clearLatestToast(), 5200);
     return () => window.clearTimeout(timer);
   }, [icbc.latestToast, clearLatestToast]);
 
-  // Compute exact mirror frame positions matching PlayerVehicle.tsx WebGL PIP overlay
   const sideW = Math.min(200, Math.round(viewportW * 0.155));
   const sideH = Math.round(sideW * 0.54);
   const centerW = Math.min(248, Math.round(viewportW * 0.19));
@@ -78,23 +90,26 @@ export const DrivingHUD: React.FC = () => {
   const gps = metersToLatLng({ x: telemetry.x, z: telemetry.z }, activeMap.origin);
   const speeding = telemetry.speedKmh > telemetry.currentSpeedLimitKmh + 5;
 
+  // Normalized steering bar indicator (-100% left to +100% right)
+  const steerNormPct = Math.max(-1, Math.min(1, -telemetry.steeringAngle / 0.62)) * 50;
+
   return (
     <>
       {/* TOP BAR */}
-      <header className="fixed top-0 left-0 right-0 z-30 h-[56px] px-3.5 bg-slate-950/95 backdrop-blur-md border-b border-slate-800 flex items-center justify-between gap-2">
-        {/* Left: Title & Mode Switcher */}
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="hidden lg:flex items-center gap-2 pr-2 border-r border-slate-800">
+      <header className="fixed top-0 left-0 right-0 z-30 h-[56px] px-3 bg-slate-950/95 backdrop-blur-md border-b border-slate-800 flex items-center justify-between gap-2">
+        {/* Left: Mode Switcher */}
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="hidden xl:flex items-center gap-2 pr-2 border-r border-slate-800">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
             <span className="font-bold text-xs tracking-wide text-white whitespace-nowrap">
-              溫哥華 3D 駕駛練習
+              溫哥華 3D 駕駛
             </span>
           </div>
 
           <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800">
             <button
               onClick={() => setMode('vancouver')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+              className={`px-2 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 transition ${
                 mode === 'vancouver'
                   ? 'bg-emerald-500 text-slate-950 shadow'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800'
@@ -105,77 +120,82 @@ export const DrivingHUD: React.FC = () => {
             </button>
             <button
               onClick={() => setMode('tester')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+              className={`px-2 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 transition ${
                 mode === 'tester'
                   ? 'bg-cyan-400 text-slate-950 shadow'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800'
               }`}
             >
               <TestTube2 className="w-3.5 h-3.5" />
-              <span>JSON 道路測試</span>
+              <span>道路測試</span>
             </button>
             <button
               onClick={() => setMode('parking')}
-              className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+              className={`px-2 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 transition ${
                 mode === 'parking'
                   ? 'bg-sky-400 text-slate-950 shadow'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800'
               }`}
             >
               <ParkingSquare className="w-3.5 h-3.5" />
-              <span>泊車練習場</span>
+              <span>泊車練習</span>
             </button>
           </div>
         </div>
 
-        {/* Center: Live ICBC Score Badge */}
-        <button
-          onClick={() => setShowICBCReport(true)}
-          className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-2 transition hover:brightness-110 ${
-            icbc.passed
-              ? 'bg-emerald-950/80 border-emerald-500/50 text-emerald-200'
-              : 'bg-rose-950/90 border-rose-500/70 text-rose-200 animate-pulse'
-          }`}
-          title="點擊檢視完整 ICBC 評分表"
-        >
-          <ClipboardCheck className="w-4 h-4" />
-          <span>ICBC 扣分:</span>
-          <span className="font-mono text-sm text-white">
-            {icbc.totalDemerits}/{icbc.maxDemeritsAllowed}
-          </span>
-          <span
-            className={`px-1.5 py-0.5 rounded text-[10px] ${
-              icbc.passed ? 'bg-emerald-500 text-slate-950' : 'bg-rose-600 text-white'
+        {/* Center: Address Autocomplete Search Bar + Live ICBC Score Badge */}
+        <div className="flex items-center gap-2">
+          <div className="hidden lg:block">
+            <AddressSearchBar compact />
+          </div>
+
+          <button
+            onClick={() => setShowICBCReport(true)}
+            className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition hover:brightness-110 whitespace-nowrap ${
+              icbc.passed
+                ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-200'
+                : 'bg-rose-950/95 border-rose-500/70 text-rose-200 animate-pulse'
             }`}
+            title="點擊檢視完整 ICBC 評分表"
           >
-            {icbc.passed ? 'PASS' : 'FAIL'}
-          </span>
-        </button>
+            <ClipboardCheck className="w-4 h-4" />
+            <span className="hidden sm:inline">ICBC:</span>
+            <span className="font-mono text-sm text-white">
+              {icbc.totalDemerits}/{icbc.maxDemeritsAllowed}
+            </span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] ${
+                icbc.passed ? 'bg-emerald-500 text-slate-950' : 'bg-rose-600 text-white'
+              }`}
+            >
+              {icbc.passed ? 'PASS' : 'FAIL'}
+            </span>
+          </button>
+        </div>
 
         {/* Right: Quick Tools */}
         <div className="flex items-center gap-1.5">
-          <button
-            onClick={toggleSeatMirrorPanel}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition ${
-              showSeatMirrorPanel
-                ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                : 'bg-slate-900 border-slate-700/80 text-slate-200 hover:bg-slate-800'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">座椅/鏡面</span>
-          </button>
+          {mode !== 'parking' && (
+            <button
+              onClick={() => setShowWorldMapModal(true)}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-fuchsia-500/20 border border-fuchsia-400/60 text-fuchsia-200 hover:bg-fuchsia-500/30 flex items-center gap-1"
+              title="打開 GTA 互動地圖與地址跳轉 (Tab)"
+            >
+              <Navigation className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">地圖導航</span>
+            </button>
+          )}
 
           <button
             onClick={toggleTrafficDataPanel}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition ${
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1 transition ${
               showTrafficDataPanel
                 ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                : 'bg-slate-900 border-slate-700/80 text-slate-200 hover:bg-slate-800'
+                : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
             }`}
           >
             <Globe className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">車流/OpenData</span>
+            <span className="hidden md:inline">車流/OpenData</span>
           </button>
 
           <button
@@ -183,76 +203,70 @@ export const DrivingHUD: React.FC = () => {
               const order: Array<'cockpit' | 'chase' | 'topdown'> = ['cockpit', 'chase', 'topdown'];
               setCameraMode(order[(order.indexOf(cameraMode) + 1) % order.length]);
             }}
-            className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 border border-slate-700/80 text-slate-200 hover:bg-slate-800 flex items-center gap-1"
+            className="px-2 py-1.5 rounded-lg text-xs font-medium bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center gap-1"
             title="切換視角 (V)"
           >
             <Camera className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">
+            <span className="hidden xl:inline">
               {cameraMode === 'cockpit' ? '駕駛艙' : cameraMode === 'chase' ? '車尾' : '俯視'}
             </span>
           </button>
 
           <button
+            onClick={() => setShowSettingsModal(true)}
+            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 border border-slate-700 text-sky-300 hover:bg-slate-800 flex items-center gap-1"
+            title="系統設定頁（操控/坡度/座椅鏡面/按鍵）"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">設定</span>
+          </button>
+
+          <button
             onClick={resetVehicleToSpawn}
-            className="p-1.5 rounded-lg bg-slate-900 border border-slate-700/80 text-slate-300 hover:text-white hover:bg-slate-800"
+            className="p-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-800"
             title="重設車輛位置 (R)"
           >
             <RotateCcw className="w-4 h-4" />
           </button>
-
-          <button
-            onClick={toggleControlsHelp}
-            className={`p-1.5 rounded-lg border transition ${
-              showControlsHelp
-                ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                : 'bg-slate-900 border-slate-700/80 text-slate-300 hover:text-white hover:bg-slate-800'
-            }`}
-            title="按鍵操作指南"
-          >
-            <HelpCircle className="w-4 h-4" />
-          </button>
         </div>
       </header>
 
-      {/* LIVE MIRROR GLASS FRAMES (Aligned precisely over WebGL PIP Mirror Quads) */}
+      {/* LIVE MIRROR GLASS FRAMES */}
       {showMirrorFrames && (
         <div className="pointer-events-none fixed inset-0 z-20">
-          {/* Left Side Mirror Frame */}
           <div
-            className="mirror-frame fixed rounded-xl border-2 border-slate-800/90 overflow-hidden"
+            className="mirror-frame fixed rounded-xl border-2 border-slate-800/95 overflow-hidden"
             style={{ left: 16, top: 68, width: sideW, height: sideH }}
           >
-            <div className="absolute bottom-1 left-1.5 px-1.5 py-0.5 rounded bg-slate-950/70 text-[10px] font-semibold text-slate-200">
+            <div className="absolute bottom-1 left-1.5 px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] font-semibold text-slate-100">
               左側鏡 (L)
             </div>
           </div>
 
-          {/* Center Rearview Mirror Frame */}
           <div
-            className="mirror-frame fixed rounded-xl border-2 border-slate-800/90 overflow-hidden"
+            className="mirror-frame fixed rounded-xl border-2 border-slate-800/95 overflow-hidden"
             style={{ left: (viewportW - centerW) / 2, top: 68, width: centerW, height: centerH }}
           >
-            <div className="absolute bottom-1 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-slate-950/70 text-[10px] font-semibold text-slate-200 whitespace-nowrap">
+            <div className="absolute bottom-1 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-slate-950/80 text-[10px] font-semibold text-slate-100 whitespace-nowrap">
               中央倒後鏡 (REARVIEW)
             </div>
           </div>
 
-          {/* Right Side Mirror Frame */}
           <div
-            className="mirror-frame fixed rounded-xl border-2 border-slate-800/90 overflow-hidden"
+            className="mirror-frame fixed rounded-xl border-2 border-slate-800/95 overflow-hidden"
             style={{ right: 16, top: 68, width: sideW, height: sideH }}
           >
-            <div className="absolute bottom-1 right-1.5 px-1.5 py-0.5 rounded bg-slate-950/70 text-[10px] font-semibold text-slate-200">
+            <div className="absolute bottom-1 right-1.5 px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] font-semibold text-slate-100">
               右側鏡 (R)
             </div>
           </div>
         </div>
       )}
 
-      {/* LIVE ICBC VIOLATION / WARNING TOAST */}
+      {/* LIVE ICBC VIOLATION TOAST */}
       {icbc.latestToast && (
         <div
-          className="fixed left-1/2 -translate-x-1/2 z-40 max-w-md w-[90vw] animate-bounce-once"
+          className="fixed left-1/2 -translate-x-1/2 z-40 max-w-md w-[90vw]"
           style={{ top: showMirrorFrames ? 68 + centerH + 14 : 74 }}
         >
           <div
@@ -293,10 +307,10 @@ export const DrivingHUD: React.FC = () => {
         </div>
       )}
 
-      {/* LIVE CONTINUOUS WARNING PILLS (Double Yellow / Bike Lane / Wrong Way) */}
+      {/* LIVE CONTINUOUS WARNING PILLS */}
       {mode !== 'parking' &&
         (telemetry.isCrossingDoubleYellow || telemetry.isWrongWay || telemetry.isOnBikeLane) && (
-          <div className="fixed left-1/2 -translate-x-1/2 bottom-[134px] z-30 flex items-center gap-2">
+          <div className="fixed left-1/2 -translate-x-1/2 bottom-[136px] z-30 flex items-center gap-2">
             {telemetry.isWrongWay && (
               <span className="px-3 py-1 rounded-full bg-rose-600/95 text-white text-xs font-bold shadow-lg animate-pulse">
                 ⛔ 逆線行駛 (WRONG WAY)
@@ -315,184 +329,232 @@ export const DrivingHUD: React.FC = () => {
           </div>
         )}
 
-      {/* LIVE SVG RADAR MINI-MAP (Bottom-Left in Vancouver & Tester Modes) */}
+      {/* GTA-STYLE BOTTOM-RIGHT MINI-MAP (Click to open Interactive Full Map & Colored GPS Route!) */}
       {mode !== 'parking' && (
-        <div className="fixed left-4 bottom-[138px] z-25 hidden sm:block rounded-2xl bg-slate-950/95 border border-slate-700 p-2 shadow-xl backdrop-blur-md">
-          <div className="flex items-center justify-between text-[10px] text-slate-400 px-1 mb-1">
-            <span className="font-semibold text-emerald-300 truncate max-w-[125px]">
+        <div className="fixed right-4 bottom-[132px] z-25 rounded-2xl bg-slate-950/95 border border-slate-700 p-2 shadow-2xl backdrop-blur-md w-[212px]">
+          <div className="flex items-center justify-between text-[10px] text-slate-300 px-1 mb-1">
+            <span className="font-bold text-emerald-300 truncate max-w-[130px]">
               {telemetry.currentRoadName}
             </span>
-            <span className="font-mono">
-              {gps.lat.toFixed(4)}, {gps.lng.toFixed(4)}
-            </span>
-          </div>
-          <svg width="176" height="140" viewBox="-115 -100 230 270" className="rounded-lg bg-slate-900">
-            {/* Roads */}
-            {activeMap.roads.map((r) => (
-              <polyline
-                key={r.id}
-                fill="none"
-                stroke={
-                  r.cycleway !== 'none'
-                    ? '#22c55e'
-                    : r.highway === 'secondary'
-                      ? '#94a3b8'
-                      : '#64748b'
-                }
-                strokeWidth={r.lanes >= 4 ? 7 : 4.5}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={r.points.map((p) => `${p.x},${p.z}`).join(' ')}
-              />
-            ))}
-            {/* Intersection Signal Dots */}
-            {activeMap.intersections.map((inter) => {
-              const sig = liveWorldRefs.signals.get(inter.id);
-              const dotColor =
-                inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop'
-                  ? '#ef4444'
-                  : sig?.ewAspect === 'green' || sig?.ewAspect === 'flashing_green'
-                    ? '#22c55e'
-                    : sig?.ewAspect === 'amber'
-                      ? '#f59e0b'
-                      : '#f43f5e';
-              return <circle key={inter.id} cx={inter.x} cy={inter.z} r={5} fill={dotColor} />;
-            })}
-            {/* AI Traffic dots */}
-            {liveWorldRefs.aiCars.map((ai) => (
-              <circle key={ai.id} cx={ai.x} cy={ai.z} r={3.2} fill="#facc15" />
-            ))}
-            {/* Player Arrow */}
-            <g
-              transform={`translate(${telemetry.x}, ${telemetry.z}) rotate(${
-                (-telemetry.rotationY * 180) / Math.PI
-              })`}
+            <button
+              onClick={() => setShowWorldMapModal(true)}
+              className="flex items-center gap-0.5 text-fuchsia-300 hover:text-fuchsia-200 font-semibold"
+              title="展開互動地圖設路線 (Tab)"
             >
-              <polygon points="0,-9 6,7 0,3 -6,7" fill="#38bdf8" stroke="#ffffff" strokeWidth="1.5" />
-            </g>
-          </svg>
-        </div>
-      )}
-
-      {/* CONTROLS HELP MODAL */}
-      {showControlsHelp && (
-        <div className="fixed left-4 top-[72px] z-40 w-[330px] rounded-2xl bg-slate-900/95 border border-slate-700 shadow-2xl backdrop-blur-md p-4 text-xs text-slate-200">
-          <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-slate-800">
-            <span className="font-bold text-sky-300">鍵盤與滑鼠操作說明</span>
-            <button onClick={toggleControlsHelp} className="text-slate-400 hover:text-white">
-              <X className="w-4 h-4" />
+              <Maximize2 className="w-3 h-3" /> 大地圖
             </button>
           </div>
-          <div className="grid grid-cols-2 gap-y-1.5 gap-x-2 text-[11px]">
-            <span className="text-slate-400">油門 / 煞車</span>
-            <span className="font-mono text-white">W / S 或 ↑ / ↓</span>
-            <span className="text-slate-400">左右轉向</span>
-            <span className="font-mono text-white">A / D 或 ← / →</span>
-            <span className="text-slate-400">滑鼠自由望四周</span>
-            <span className="font-mono text-white">按住滑鼠拖曳 (鬆開回正)</span>
-            <span className="text-slate-400">左右盲點 / 望車尾</span>
-            <span className="font-mono text-emerald-300">按住 Q / E / X</span>
-            <span className="text-slate-400">左 / 右指揮燈 / 死火燈</span>
-            <span className="font-mono text-amber-300">Z / C / H</span>
-            <span className="text-slate-400">自動波轉波 (P/R/N/D)</span>
-            <span className="font-mono text-white">1 / 2 / 3 / 4 或 F / G</span>
-            <span className="text-slate-400">手波離合 / 著車</span>
-            <span className="font-mono text-white">Shift 離合 · K 重新著車</span>
-            <span className="text-slate-400">手掣 (Handbrake)</span>
-            <span className="font-mono text-white">Space</span>
-            <span className="text-slate-400">切換視角 / 後視鏡</span>
-            <span className="font-mono text-white">V (視角) · M (開關鏡)</span>
-            <span className="text-slate-400">重設回起點</span>
-            <span className="font-mono text-white">R</span>
-          </div>
+
+          <button
+            onClick={() => setShowWorldMapModal(true)}
+            className="block w-full rounded-xl overflow-hidden border border-slate-800 hover:border-fuchsia-400/70 transition relative group"
+            title="點擊打開大地圖設定彩色導航路線"
+          >
+            <svg width="194" height="142" viewBox="-115 -100 230 270" className="bg-[#0b1220] w-full">
+              {/* Roads */}
+              {activeMap.roads.map((r) => (
+                <polyline
+                  key={r.id}
+                  fill="none"
+                  stroke={
+                    r.cycleway !== 'none'
+                      ? '#22c55e'
+                      : r.highway === 'secondary'
+                        ? '#94a3b8'
+                        : '#64748b'
+                  }
+                  strokeWidth={r.lanes >= 4 ? 7.5 : 4.5}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={r.points.map((p) => `${p.x},${p.z}`).join(' ')}
+                />
+              ))}
+
+              {/* GTA Colored GPS Route Line on Mini-Map! */}
+              {activeRoute && activeRoute.points.length >= 2 && (
+                <g>
+                  <polyline
+                    fill="none"
+                    stroke={routeColor}
+                    strokeWidth="10"
+                    strokeOpacity="0.35"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    points={activeRoute.points.map((p) => `${p.x},${p.z}`).join(' ')}
+                  />
+                  <polyline
+                    fill="none"
+                    stroke={routeColor}
+                    strokeWidth="5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    points={activeRoute.points.map((p) => `${p.x},${p.z}`).join(' ')}
+                  />
+                  <circle
+                    cx={activeRoute.destination.x}
+                    cy={activeRoute.destination.z}
+                    r="6.5"
+                    fill={routeColor}
+                    stroke="#ffffff"
+                    strokeWidth="2"
+                  />
+                </g>
+              )}
+
+              {/* Signals */}
+              {activeMap.intersections.map((inter) => {
+                const sig = liveWorldRefs.signals.get(inter.id);
+                const dotColor =
+                  inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop'
+                    ? '#ef4444'
+                    : sig?.ewAspect === 'green' || sig?.ewAspect === 'flashing_green'
+                      ? '#22c55e'
+                      : sig?.ewAspect === 'amber'
+                        ? '#f59e0b'
+                        : '#f43f5e';
+                return <circle key={inter.id} cx={inter.x} cy={inter.z} r={4.5} fill={dotColor} />;
+              })}
+
+              {/* AI Cars */}
+              {liveWorldRefs.aiCars.map((ai) => (
+                <circle key={ai.id} cx={ai.x} cy={ai.z} r={3} fill="#facc15" />
+              ))}
+
+              {/* Player Arrow */}
+              <g
+                transform={`translate(${telemetry.x}, ${telemetry.z}) rotate(${
+                  (-telemetry.rotationY * 180) / Math.PI
+                })`}
+              >
+                <polygon points="0,-9 6,7 0,3 -6,7" fill="#38bdf8" stroke="#ffffff" strokeWidth="1.6" />
+              </g>
+            </svg>
+            <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[9px] font-mono text-slate-300">
+              {gps.lat.toFixed(4)}, {gps.lng.toFixed(4)}
+            </div>
+          </button>
+
+          {/* Active GTA GPS Turn Instruction Strip */}
+          {activeRoute ? (
+            <div className="mt-1.5 px-2 py-1 rounded-lg bg-slate-900 border border-fuchsia-500/40 text-[10.5px] flex items-center justify-between gap-1">
+              <span className="truncate font-semibold" style={{ color: routeColor }}>
+                {activeRoute.nextTurnHint}
+              </span>
+              <span className="font-mono text-white font-bold shrink-0">
+                {activeRoute.totalDistanceMeters}m
+              </span>
+            </div>
+          ) : (
+            <div className="mt-1 text-[9.5px] text-slate-400 text-center">
+              點擊小地圖或按 <kbd className="px-1 bg-slate-800 rounded text-slate-200">Tab</kbd> 設定導航路線
+            </div>
+          )}
         </div>
       )}
 
       {/* BOTTOM INTERACTIVE DASHBOARD */}
-      <footer className="fixed bottom-3 left-1/2 -translate-x-1/2 z-30 w-[min(96vw,900px)] rounded-2xl bg-slate-950/95 border border-slate-700 shadow-2xl backdrop-blur-md px-4 py-2.5">
+      <footer className="fixed bottom-3 left-1/2 -translate-x-1/2 z-30 w-[min(96vw,940px)] rounded-2xl bg-slate-950/95 border border-slate-700 shadow-2xl backdrop-blur-md px-4 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Left: Turn Signals & Shoulder Check Observation Indicators */}
+          {/* Left: Q/E Turn Signals & Z/X/C 3-Way Blind Spot Status */}
           <div className="flex items-center gap-2">
             <button
               onClick={() => setTurnSignal('left')}
-              className={`p-2 rounded-xl border transition ${
+              className={`px-2 py-1.5 rounded-xl border flex items-center gap-1 transition ${
                 telemetry.turnSignal === 'left' || telemetry.turnSignal === 'hazard'
                   ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300 animate-pulse'
                   : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
               }`}
-              title="左指揮燈 (Z)"
+              title="左指揮燈 (按 Q)"
             >
               <ArrowLeft className="w-4 h-4" />
+              <span className="text-[10px] font-mono font-bold">Q</span>
             </button>
             <button
               onClick={() => setTurnSignal('right')}
-              className={`p-2 rounded-xl border transition ${
+              className={`px-2 py-1.5 rounded-xl border flex items-center gap-1 transition ${
                 telemetry.turnSignal === 'right' || telemetry.turnSignal === 'hazard'
                   ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300 animate-pulse'
                   : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
               }`}
-              title="右指揮燈 (C)"
+              title="右指揮燈 (按 E)"
             >
+              <span className="text-[10px] font-mono font-bold">E</span>
               <ArrowRight className="w-4 h-4" />
             </button>
 
             <div className="hidden md:flex flex-col gap-1 pl-2 border-l border-slate-800">
               <div className="flex items-center gap-1 text-[10px] text-slate-400">
-                <Eye className="w-3 h-3 text-sky-400" /> 盲點觀察 (Shoulder Check):
+                <Eye className="w-3 h-3 text-sky-400" /> 三方盲點 (滑鼠拖曳 / Z·X·C):
               </div>
               <div className="flex items-center gap-1">
                 <span
                   className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
                     leftCheckFresh
                       ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-500'
+                      : 'bg-slate-900 border-slate-800 text-slate-400'
                   }`}
                 >
-                  左 Q {leftCheckFresh ? '✓' : ''}
-                </span>
-                <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
-                    rightCheckFresh
-                      ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-500'
-                  }`}
-                >
-                  右 E {rightCheckFresh ? '✓' : ''}
+                  左 Z {leftCheckFresh ? '✓' : ''}
                 </span>
                 <span
                   className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
                     rearCheckFresh
                       ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-500'
+                      : 'bg-slate-900 border-slate-800 text-slate-400'
                   }`}
                 >
                   尾 X {rearCheckFresh ? '✓' : ''}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                    rightCheckFresh
+                      ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                      : 'bg-slate-900 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  右 C {rightCheckFresh ? '✓' : ''}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Center: Speedometer, BC Speed Limit Sign, RPM Bar */}
+          {/* Center: Speedometer, BC Speed Limit, Slope Grade & Steering Alignment Indicator */}
           <div className="flex items-center gap-3.5">
-            {/* BC Speed Limit Sign */}
             <div className="w-11 h-12 rounded-md bg-white text-slate-950 border-2 border-slate-900 flex flex-col items-center justify-center leading-none shadow">
               <span className="text-[7px] font-extrabold tracking-tight">MAX</span>
               <span className="text-lg font-black font-mono">{telemetry.currentSpeedLimitKmh}</span>
             </div>
 
-            {/* Digital Speed + RPM */}
-            <div className="min-w-[116px]">
-              <div className="flex items-baseline gap-1.5">
+            <div className="min-w-[146px]">
+              <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-baseline gap-1">
+                  <span
+                    className={`text-3xl font-black font-mono leading-none ${
+                      speeding ? 'text-rose-400' : 'text-white'
+                    }`}
+                  >
+                    {telemetry.speedKmh}
+                  </span>
+                  <span className="text-[11px] font-semibold text-slate-400">km/h</span>
+                </div>
+                {/* Real-time Hill Slope Grade Badge */}
                 <span
-                  className={`text-3xl font-black font-mono leading-none ${
-                    speeding ? 'text-rose-400' : 'text-white'
+                  className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded flex items-center gap-0.5 ${
+                    telemetry.slopePercent >= 1.5
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : telemetry.slopePercent <= -1.5
+                        ? 'bg-sky-500/20 text-sky-300'
+                        : 'bg-slate-800 text-slate-400'
                   }`}
+                  title={`目前海拔 ${telemetry.elevationMeters}m`}
                 >
-                  {telemetry.speedKmh}
+                  <Mountain className="w-3 h-3" />
+                  {telemetry.slopePercent > 0 ? `+${telemetry.slopePercent}%` : `${telemetry.slopePercent}%`}
                 </span>
-                <span className="text-[11px] font-semibold text-slate-400">km/h</span>
               </div>
-              <div className="mt-1.5 w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+
+              {/* RPM Bar */}
+              <div className="mt-1 w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
                 <div
                   className={`h-full transition-all duration-75 ${
                     telemetry.rpm > 5200 ? 'bg-rose-500' : 'bg-sky-400'
@@ -500,9 +562,14 @@ export const DrivingHUD: React.FC = () => {
                   style={{ width: `${Math.min(100, (telemetry.rpm / 6500) * 100)}%` }}
                 />
               </div>
-              <div className="flex justify-between text-[9px] font-mono text-slate-400 mt-0.5">
-                <span>{telemetry.rpm} RPM</span>
-                <span>{telemetry.transmission === 'auto' ? 'AUTO' : 'MANUAL'}</span>
+
+              {/* Front Wheel Steering Alignment Indicator */}
+              <div className="mt-1 relative w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-slate-500 -translate-x-1/2" />
+                <div
+                  className="absolute top-0 bottom-0 w-2.5 rounded-full bg-emerald-400 transition-all duration-75"
+                  style={{ left: `calc(${50 + steerNormPct}% - 5px)` }}
+                />
               </div>
             </div>
           </div>

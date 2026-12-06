@@ -1,7 +1,11 @@
 import React, { useState } from 'react';
-import { Activity, CloudDownload, Database, Globe, Layers, RefreshCw, X } from 'lucide-react';
+import { Activity, CloudDownload, Database, Globe, Layers, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { useSimStore } from '../../store/useSimStore';
-import { fetchTomTomLiveFlow, TrafficPresetId } from '../../services/tomtomTraffic';
+import {
+  fetchTomTomLiveFlowAuto,
+  hasBuiltInTomTomKey,
+  TrafficPresetId,
+} from '../../services/tomtomTraffic';
 import {
   fetchLiveVancouverBlock,
   VANCOUVER_OPENDATA_ENDPOINTS,
@@ -16,8 +20,6 @@ export const TrafficDataPanel: React.FC = () => {
   const setTrafficPreset = useSimStore((s) => s.setTrafficPreset);
   const setManualCongestion = useSimStore((s) => s.setManualCongestion);
   const setTrafficFlowState = useSimStore((s) => s.setTrafficFlowState);
-  const tomtomApiKey = useSimStore((s) => s.tomtomApiKey);
-  const setTomTomApiKey = useSimStore((s) => s.setTomTomApiKey);
   const activeMap = useSimStore((s) => s.activeMap);
   const setVancouverMap = useSimStore((s) => s.setVancouverMap);
   const openDataStatus = useSimStore((s) => s.openDataStatus);
@@ -28,18 +30,19 @@ export const TrafficDataPanel: React.FC = () => {
 
   const [selectedAreaId, setSelectedAreaId] = useState(VANCOUVER_SYNC_AREAS[0].id);
   const [tomtomLoading, setTomtomLoading] = useState(false);
-  const [tomtomError, setTomtomError] = useState<string | null>(null);
+  const [tomtomMsg, setTomtomMsg] = useState<string | null>(null);
 
   if (!show) return null;
 
   const handleTomTomSync = async () => {
-    setTomtomError(null);
+    setTomtomMsg(null);
     setTomtomLoading(true);
     try {
-      const flow = await fetchTomTomLiveFlow(tomtomApiKey, activeMap.origin);
+      const flow = await fetchTomTomLiveFlowAuto(activeMap.origin);
       setTrafficFlowState(flow);
+      setTomtomMsg('✓ 已成功同步 TomTom 溫哥華即時路況！');
     } catch (err) {
-      setTomtomError(err instanceof Error ? err.message : 'TomTom 連線失敗');
+      setTomtomMsg(err instanceof Error ? err.message : 'TomTom 連線失敗');
     } finally {
       setTomtomLoading(false);
     }
@@ -67,7 +70,7 @@ export const TrafficDataPanel: React.FC = () => {
   };
 
   return (
-    <div className="fixed right-4 top-[72px] z-40 w-[370px] max-h-[calc(100vh-175px)] overflow-y-auto rounded-2xl bg-slate-900/95 border border-slate-700/80 shadow-2xl backdrop-blur-md p-4 text-slate-100">
+    <div className="fixed right-4 top-[72px] z-40 w-[370px] max-h-[calc(100vh-175px)] overflow-y-auto rounded-2xl bg-slate-950/95 border border-slate-700 shadow-2xl backdrop-blur-md p-4 text-slate-100">
       <div className="flex items-center justify-between pb-3 border-b border-slate-700/70">
         <div className="flex items-center gap-2 font-semibold text-sm">
           <Globe className="w-4 h-4 text-emerald-400" />
@@ -81,11 +84,11 @@ export const TrafficDataPanel: React.FC = () => {
         </button>
       </div>
 
-      {/* SECTION 1: TomTom Live Traffic / Congestion Simulator */}
+      {/* SECTION 1: TomTom Live Traffic (Powered directly by GitHub Secret / Cloudflare Env, Zero UI Key Input!) */}
       <div className="mt-3 space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
-            <Activity className="w-3.5 h-3.5" /> TomTom 交通擁擠度 → AI 車流生成
+            <Activity className="w-3.5 h-3.5" /> TomTom 交通擁擠度 → AI 車流
           </span>
           <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-amber-200">
             {trafficFlow.targetVehicleCount} 車 · {trafficFlow.aiMaxSpeedKmh} km/h
@@ -93,6 +96,35 @@ export const TrafficDataPanel: React.FC = () => {
         </div>
 
         <p className="text-[11px] text-slate-400 leading-relaxed">{trafficFlow.statusMessage}</p>
+
+        {/* Auto-Secret Sync Action Box */}
+        <div className="bg-slate-900 rounded-xl p-2.5 border border-slate-700/70 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-emerald-300 flex items-center gap-1.5 font-medium">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              {hasBuiltInTomTomKey()
+                ? '已自動載入 TOMTOM_API_KEY'
+                : '雲端環境 / GitHub Secret 自動串接'}
+            </span>
+            <button
+              onClick={handleTomTomSync}
+              disabled={tomtomLoading}
+              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center gap-1"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${tomtomLoading ? 'animate-spin' : ''}`} />
+              同步即時路況
+            </button>
+          </div>
+          {tomtomMsg && (
+            <div
+              className={`text-[10.5px] leading-snug ${
+                tomtomMsg.startsWith('✓') ? 'text-emerald-400' : 'text-amber-300'
+              }`}
+            >
+              {tomtomMsg}
+            </div>
+          )}
+        </div>
 
         {/* Quick Time-of-Day Vancouver Traffic Presets */}
         <div className="grid grid-cols-4 gap-1.5">
@@ -134,31 +166,6 @@ export const TrafficDataPanel: React.FC = () => {
             className="w-full accent-amber-400"
           />
         </div>
-
-        {/* Optional Live TomTom API Key Input */}
-        <div className="bg-slate-800/60 rounded-xl p-2.5 border border-slate-700/60 space-y-2">
-          <div className="text-[11px] font-medium text-slate-300">
-            串接真實 TomTom Traffic Flow API v4（選填，免費版每日 2,500 次）
-          </div>
-          <div className="flex gap-1.5">
-            <input
-              type="password"
-              placeholder="輸入 TomTom API Key..."
-              value={tomtomApiKey}
-              onChange={(e) => setTomTomApiKey(e.target.value)}
-              className="flex-1 px-2.5 py-1.5 text-xs rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
-            />
-            <button
-              onClick={handleTomTomSync}
-              disabled={tomtomLoading || !tomtomApiKey.trim()}
-              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-semibold text-xs flex items-center gap-1"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${tomtomLoading ? 'animate-spin' : ''}`} />
-              同步
-            </button>
-          </div>
-          {tomtomError && <div className="text-[11px] text-rose-400">{tomtomError}</div>}
-        </div>
       </div>
 
       {/* SECTION 2: City of Vancouver Open Data + OSM Overpass */}
@@ -169,7 +176,7 @@ export const TrafficDataPanel: React.FC = () => {
           </span>
         </div>
 
-        <div className="text-[11px] text-slate-300 bg-slate-800/60 p-2 rounded-lg border border-slate-700/50">
+        <div className="text-[11px] text-slate-300 bg-slate-900 p-2 rounded-lg border border-slate-800">
           {openDataStatus}
         </div>
 
@@ -177,7 +184,7 @@ export const TrafficDataPanel: React.FC = () => {
           <select
             value={selectedAreaId}
             onChange={(e) => setSelectedAreaId(e.target.value)}
-            className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+            className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
           >
             {VANCOUVER_SYNC_AREAS.map((area) => (
               <option key={area.id} value={area.id}>
@@ -204,7 +211,6 @@ export const TrafficDataPanel: React.FC = () => {
           </div>
         </div>
 
-        {/* Road Semantics Debug Overlay Toggle */}
         <button
           onClick={toggleSemanticOverlay}
           className={`w-full py-1.5 px-3 rounded-lg text-xs font-medium border flex items-center justify-between transition ${
@@ -219,15 +225,15 @@ export const TrafficDataPanel: React.FC = () => {
           <span className="font-mono text-[10px]">{showSemanticOverlay ? 'ON' : 'OFF'}</span>
         </button>
 
-        {/* Connected Endpoints Manifest */}
         <details className="text-[10px] text-slate-400 bg-slate-950/60 rounded-lg p-2 border border-slate-800">
           <summary className="cursor-pointer text-slate-300 font-medium">
-            已配置 8 組 City of Vancouver Open Data API 端點
+            已配置 9 組 City of Vancouver Open Data API 端點
           </summary>
           <ul className="mt-1.5 space-y-1 font-mono text-[9.5px] break-all text-slate-400">
             {Object.entries(VANCOUVER_OPENDATA_ENDPOINTS).map(([k, url]) => (
               <li key={k}>
-                <span className="text-sky-400">{k}:</span> {url.replace('https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/', '.../')}
+                <span className="text-sky-400">{k}:</span>{' '}
+                {url.replace('https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/', '.../')}
               </li>
             ))}
           </ul>

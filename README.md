@@ -1,32 +1,23 @@
 # 溫哥華 3D 駕駛練習系統 (Vancouver 3D ICBC Driving Simulator)
 
-基於 **React + TypeScript + Three.js (React Three Fiber) + Rapier 物理引擎** 建立的 3D 溫哥華駕駛與 ICBC 路試模擬練習系統。
+基於 **React + TypeScript + Three.js (React Three Fiber) + Rapier 物理引擎** 建立的 3D 溫哥華駕駛與 ICBC 路試模擬練習系統，部署於 **Cloudflare Pages**。
 
 ## 核心功能
-1. **TomTom 即時車流 / 擁擠度模擬**：支援填入免費 TomTom Traffic Flow API v4 Key 或使用溫哥華早晚高峰模擬器，自動換算 AI 車輛密度與車速，並遵守交通燈、STOP 標誌與行人禮讓規則。
-2. **WASD 操控 + 滑鼠自由視角 / 盲點檢查**：支援按住滑鼠拖曳自由望前後左右，以及 `Q`（左盲點）、`E`（右盲點）、`X`（望車尾）快捷鍵，並接入 ICBC 觀察評分系統。
-3. **溫哥華 OpenData v2.1 + OSM 實景街道生成**：
-   - 內建溫哥華 Kitsilano（W Broadway & Macdonald / W 10th 綠色單車徑 / W 8th 單行道 / W 12th 內街泊車）預置實景街區。
-   - 支援「標準 JSON 道路測試器」模式驗證動態 Canvas 貼圖 UV（雙黃線 `#F5B041`、溫哥華 3m/6m 白色虛線、綠色單車徑）、路口退縮多邊形防 Z-fighting 及斑馬線/停車線獨立貼花層。
-   - 已串接 8 組 City of Vancouver Open Data API 與 OpenStreetMap Overpass API，可一鍵即時抓取實景街區（具 12 小時本地快取保護配額）。
-4. **轉波操作、座椅高低前後與左/中/右即時倒後鏡**：支援自動波 (`P/R/N/D`) 與手動波 (`1-5/R/N` + `Shift` 離合器與死火模擬)、駕駛座椅高度/前後微調，以及三組即時渲染可調角度後視鏡。
-5. **ICBC 路試即時扣分與評分表**：完整對應官方 ICBC Road Test Evaluation Form（Left Turn / Right Turn / Road Position / Vehicle Handling，95 分上限、Dangerous Action `DA`、Violation `V` 及重考等候表）。
-6. **ICBC 泊車練習場**：平行泊車 (Parallel)、90° 倒車入庫 (Reverse)、L 型窄巷泊車 (L-Shape)、上斜泊車 (Hill Park)，具車身四角碰撞盒角度、路邊距離 (cm) 與壓線即時計算。
-7. **行人與單車徑邏輯**：行人依行人燈過斑馬線（未讓行人觸發 DA）、單車沿綠色單車徑行駛（測試 BC 1 米安全距離與右轉盲點觀察）。
-
-## 本地啟動
-```bash
-npm install
-npm run dev
-```
+1. **真實 3D 上下坡地形與重力物理**：還原溫哥華 Kitsilano / Broadway / Macdonald 起伏坡度；上斜不加油門會因重力自然減速甚至溜後、下斜會自然加速，車身與視角同步隨坡度俯仰。
+2. **實體物理碰撞 (Rapier)**：建築物、AI 車輛、路邊泊車、交通燈柱、路燈、行道樹、TransLink 巴士站、消防栓與泊車雪糕筒均具備真實 Rapier 物理碰撞與撞擊震動/音效反饋。
+3. **GTA 風格右下角小地圖與彩色路線導航**：點擊右下角小地圖或按 `Tab` 展開互動大地圖，點擊任意道路即自動計算最短路徑並於小地圖、大地圖與 3D 路面同步顯示彩色導航路線。
+4. **溫哥華地址搜尋跳轉**：串接 City of Vancouver Open Data `property-addresses` API 提供即時搜尋建議，點選即可將車輛跳轉至該溫哥華實景位置。
+5. **TomTom 即時車流（GitHub Secret / Cloudflare 環境自動接入）**：免介面輸入 Key，自動由 GitHub Secret `TOMTOM_API_KEY` / Cloudflare Pages Function (`/api/tomtom-flow` + 5 分鐘 Edge 快取) 同步溫哥華即時路況並換算 AI 車流密度與速度。
+6. **系統設定中心**：調整轉向靈敏度、滑鼠視角靈敏度、FOV、波箱模式（自動波/手動波）、真實坡度強度、溫哥華雨天濕滑摩擦係數、座椅高低前後與左/中/右後視鏡角度。
+7. **ICBC 路試即時扣分與評分表 + 四大泊車練習場**（平行、90° 倒車、L 型、7.5% 真實斜坡 Hill Park）。
 
 ## 操作快捷鍵
 - `W / S` 或 `↑ / ↓`：油門 / 煞車
-- `A / D` 或 `← / →`：轉向
+- `A / D` 或 `← / →`：順滑速度感應轉向
+- `Q / E / H`：**左指揮燈 (`Q`) / 右指揮燈 (`E`) / 死火燈 (`H`)**
+- `Z / X / C`（按住）：**三方盲點觀察 — 左盲點 (`Z`) · 望車尾 (`X`) · 右盲點 (`C`)**
 - 按住滑鼠拖曳：自由望四周（鬆開自動回正）
-- `Q / E / X`：左盲點 / 右盲點 / 望車尾
-- `Z / C / H`：左指揮燈 / 右指揮燈 / 死火燈
+- `Tab`：展開 / 關閉 GTA 互動導航大地圖
 - `1 / 2 / 3 / 4`（或 `F / G`）：轉波 (`P/R/N/D` 或手波 `1-5`)
 - `Shift`（手波模式）：離合器，`K`：死火重新著車
-- `Space`：手掣 (Handbrake)
-- `V`：切換駕駛艙 / 車尾 / 俯視視角，`M`：開關後視鏡，`R`：重設位置
+- `Space`：手掣 (Handbrake)，`V`：切換視角，`M`：開關後視鏡，`R`：重設位置

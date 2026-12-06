@@ -128,61 +128,61 @@ export function sampleRoadWithSetback(
 }
 
 /**
- * Extrudes a flat 3D road ribbon mesh with U = [0..1] across width
- * and V = cumulativeMeters / TEXTURE_CYCLE_METERS along length.
+ * Extrudes a 3D road ribbon mesh draped smoothly over the terrain heightfield
+ * with U = [0..1] across width and V = cumulativeMeters / TEXTURE_CYCLE_METERS along length.
  */
 export function buildRoadMeshGeometry(
   samples: SampledPoint[],
   roadWidth: number,
-  yHeight = 0.004
+  yOffset = 0.012,
+  heightFn: (x: number, z: number) => number = () => 0
 ): THREE.BufferGeometry {
   const geom = new THREE.BufferGeometry();
   if (samples.length < 2) return geom;
 
   const halfW = roadWidth / 2;
   const positions: number[] = [];
-  const normals: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
 
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
-    // Left edge (U = 0)
     const lx = s.x - s.nx * halfW;
     const lz = s.z - s.nz * halfW;
-    // Right edge (U = 1)
     const rx = s.x + s.nx * halfW;
     const rz = s.z + s.nz * halfW;
 
-    positions.push(lx, yHeight, lz, rx, yHeight, rz);
-    normals.push(0, 1, 0, 0, 1, 0);
+    const ly = heightFn(lx, lz) + yOffset;
+    const ry = heightFn(rx, rz) + yOffset;
+
+    positions.push(lx, ly, lz, rx, ry, rz);
     const v = s.dist / TEXTURE_CYCLE_METERS;
     uvs.push(0, v, 1, v);
 
     if (i < samples.length - 1) {
       const base = i * 2;
-      // Upward-facing winding in right-handed Three.js
       indices.push(base, base + 1, base + 2);
       indices.push(base + 1, base + 3, base + 2);
     }
   }
 
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geom.setIndex(indices);
+  geom.computeVertexNormals();
   return geom;
 }
 
 /**
- * Builds a raised 0.15m concrete sidewalk + curb strip offset from either the left or right edge of a road
+ * Builds a raised 0.15m concrete sidewalk + curb strip following the 3D terrain heightfield
  */
 export function buildSidewalkGeometry(
   samples: SampledPoint[],
   roadWidth: number,
   side: 'left' | 'right',
   sidewalkWidth = 2.4,
-  curbHeight = 0.15
+  curbHeight = 0.15,
+  heightFn: (x: number, z: number) => number = () => 0
 ): THREE.BufferGeometry {
   const geom = new THREE.BufferGeometry();
   if (samples.length < 2) return geom;
@@ -196,19 +196,20 @@ export function buildSidewalkGeometry(
   const uvs: number[] = [];
   const indices: number[] = [];
 
-  // For each sample, emit 3 vertices: curb bottom inner, curb top inner, sidewalk outer top
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
     const ix = s.x + s.nx * innerOff;
     const iz = s.z + s.nz * innerOff;
     const ox = s.x + s.nx * outerOff;
     const oz = s.z + s.nz * outerOff;
+    const ih = heightFn(ix, iz);
+    const oh = heightFn(ox, oz);
     const v = s.dist / 4;
 
     positions.push(
-      ix, 0, iz,          // 0: curb bottom
-      ix, curbHeight, iz, // 1: curb top
-      ox, curbHeight, oz  // 2: outer top
+      ix, ih - 0.04, iz,          // 0: curb skirt slightly into ground
+      ix, ih + curbHeight, iz,    // 1: curb top
+      ox, oh + curbHeight, oz     // 2: outer top
     );
     uvs.push(0, v, 0.15, v, 1, v);
 
@@ -216,12 +217,9 @@ export function buildSidewalkGeometry(
       const b = i * 3;
       const n = (i + 1) * 3;
       if (side === 'right') {
-        // Curb vertical face
         indices.push(b + 0, n + 0, b + 1, n + 0, n + 1, b + 1);
-        // Sidewalk top face
         indices.push(b + 1, n + 1, b + 2, n + 1, n + 2, b + 2);
       } else {
-        // Reversed winding for left side
         indices.push(b + 0, b + 1, n + 0, n + 0, b + 1, n + 1);
         indices.push(b + 1, b + 2, n + 1, n + 1, b + 2, n + 2);
       }
@@ -236,24 +234,23 @@ export function buildSidewalkGeometry(
 }
 
 /**
- * Builds an independent central intersection asphalt polygon connecting all incoming
- * setback road corners so there is zero overlap and zero Z-fighting.
+ * Builds an independent central intersection asphalt polygon draped over terrain heightfield
+ * connecting all incoming setback road corners with zero overlap and zero Z-fighting.
  */
 export function buildIntersectionPolygonGeometry(
   intersection: IntersectionNode,
-  roadCornerPoints: Vec2[]
+  roadCornerPoints: Vec2[],
+  heightFn: (x: number, z: number) => number = () => 0
 ): THREE.BufferGeometry {
   let pts: Vec2[];
 
   if (roadCornerPoints.length >= 4) {
-    // Sort counter-clockwise in local (x, -z) for ShapeGeometry rotated -PI/2 around X
     pts = [...roadCornerPoints].sort((a, b) => {
       const angA = Math.atan2(-(a.z - intersection.z), a.x - intersection.x);
       const angB = Math.atan2(-(b.z - intersection.z), b.x - intersection.x);
       return angA - angB;
     });
   } else {
-    // Fallback chamfered square matching setback
     const r = intersection.setback + 0.2;
     const c = r * 0.88;
     pts = [
@@ -268,26 +265,33 @@ export function buildIntersectionPolygonGeometry(
     ];
   }
 
-  const shape = new THREE.Shape();
-  pts.forEach((p, idx) => {
-    // Shape sits in XY, then we rotate -PI/2 around X -> (x, y) maps to (x, 0, -y)
-    const sx = p.x - intersection.x;
-    const sy = -(p.z - intersection.z);
-    if (idx === 0) shape.moveTo(sx, sy);
-    else shape.lineTo(sx, sy);
-  });
-  shape.closePath();
+  // Triangle fan from intersection center so terrain elevation conforms smoothly across the junction!
+  const centerH = heightFn(intersection.x, intersection.z) + 0.008;
+  const positions: number[] = [0, centerH, 0];
+  const uvs: number[] = [0, 0];
+  const indices: number[] = [];
 
-  const geom = new THREE.ShapeGeometry(shape);
-  geom.rotateX(-Math.PI / 2);
-  // Normalize UV scale to meters
-  const posAttr = geom.attributes.position;
-  const uvArr = new Float32Array(posAttr.count * 2);
-  for (let i = 0; i < posAttr.count; i++) {
-    uvArr[i * 2] = posAttr.getX(i) / 10;
-    uvArr[i * 2 + 1] = posAttr.getZ(i) / 10;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const lx = p.x - intersection.x;
+    const lz = p.z - intersection.z;
+    const py = heightFn(p.x, p.z) + 0.008;
+    positions.push(lx, py, lz);
+    uvs.push(lx / 10, lz / 10);
   }
-  geom.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+
+  for (let i = 0; i < pts.length; i++) {
+    const curr = i + 1;
+    const next = ((i + 1) % pts.length) + 1;
+    // Counter-clockwise when viewed from +Y
+    indices.push(0, curr, next);
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geom.setIndex(indices);
+  geom.computeVertexNormals();
   return geom;
 }
 

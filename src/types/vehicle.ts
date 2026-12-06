@@ -29,6 +29,17 @@ export interface MirrorConfig {
   enabled: boolean;
 }
 
+export interface SimSettings {
+  steeringSensitivity: number; // 0.5 .. 1.5
+  mouseLookSensitivity: number; // 0.5 .. 1.8
+  cameraFov: number; // 58 .. 82
+  enableHills: boolean;
+  slopeIntensity: number; // 0.5 .. 1.5
+  roadCondition: 'dry' | 'wet_rain';
+  soundEnabled: boolean;
+  routeColor: '#d946ef' | '#22d3ee' | '#facc15';
+}
+
 export interface VehicleTelemetry {
   x: number;
   y: number;
@@ -37,6 +48,8 @@ export interface VehicleTelemetry {
   speedMs: number;
   speedKmh: number;
   steeringAngle: number; // radians, positive = left, negative = right
+  slopePercent: number; // + uphill %, - downhill %
+  elevationMeters: number;
   rpm: number;
   gear: GearValue;
   transmission: TransmissionMode;
