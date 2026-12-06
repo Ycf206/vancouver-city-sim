@@ -1,0 +1,544 @@
+import * as THREE from 'three';
+import { CyclewayType, RoadClass } from '../types/map';
+
+const textureCache = new Map<string, THREE.CanvasTexture>();
+
+function finalizeTexture(
+  canvas: HTMLCanvasElement,
+  repeatWrap = false,
+  anisotropy = 16
+): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  if (repeatWrap) {
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+  } else {
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+  }
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Deterministic pseudo-random helper so asphalt grain stays consistent across reloads
+ */
+function seededRandom(seed: number): () => number {
+  let s = seed % 2147483647;
+  if (s <= 0) s += 2147483646;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
+function drawAsphaltNoise(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  baseColor = '#2d323a'
+) {
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(0, 0, w, h);
+
+  const rand = seededRandom(4207);
+  for (let i = 0; i < 16000; i++) {
+    const x = rand() * w;
+    const y = rand() * h;
+    const v = Math.floor(34 + rand() * 34);
+    ctx.fillStyle = `rgba(${v}, ${v + 2}, ${v + 6}, ${0.22 + rand() * 0.25})`;
+    const sz = 1 + rand() * 2.2;
+    ctx.fillRect(x, y, sz, sz);
+  }
+  // Subtle tire wear tracks
+  ctx.fillStyle = 'rgba(18, 20, 24, 0.14)';
+  ctx.fillRect(w * 0.2, 0, w * 0.12, h);
+  ctx.fillRect(w * 0.68, 0, w * 0.12, h);
+}
+
+export interface RoadTextureParams {
+  highway: RoadClass;
+  oneway: boolean;
+  lanes: number;
+  lanesForward: number;
+  lanesBackward: number;
+  cycleway: CyclewayType;
+}
+
+/**
+ * Dynamically generates a sharp 1024x1024 HTML5 Canvas road texture
+ * representing 18 meters of longitudinal roadway (2 Vancouver 3m dash + 6m gap cycles).
+ */
+export function getRoadTexture(params: RoadTextureParams): THREE.CanvasTexture {
+  const key = `road_${params.highway}_${params.oneway}_${params.lanes}_${params.lanesForward}_${params.lanesBackward}_${params.cycleway}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  drawAsphaltNoise(ctx, size, size, params.highway === 'residential' ? '#363b44' : '#2b3038');
+
+  const hasBike = params.cycleway === 'lane' || params.cycleway === 'protected';
+  const bikeWidthRatio = hasBike ? (params.oneway ? 0.14 : 0.11) : 0;
+
+  // Left & Right bike lanes (two-way gets green bike strip on both outer edges; one-way on right edge)
+  const leftEdge = hasBike && !params.oneway ? bikeWidthRatio : 0;
+  const rightEdge = hasBike ? 1 - bikeWidthRatio : 1;
+  const driveSpan = rightEdge - leftEdge;
+
+  if (hasBike) {
+    // Draw green Vancouver bike lane(s)
+    const drawBikeStrip = (uStart: number, uEnd: number, pointingUp: boolean) => {
+      const x = uStart * size;
+      const bw = (uEnd - uStart) * size;
+      ctx.fillStyle = '#15803d';
+      ctx.fillRect(x, 0, bw, size);
+      // Subtle green grain overlay
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      for (let y = 0; y < size; y += 64) {
+        ctx.fillRect(x, y, bw, 2);
+      }
+      // White bicycle diamond + directional chevron stencil
+      const cx = x + bw / 2;
+      ctx.save();
+      ctx.translate(cx, size * 0.5);
+      if (!pointingUp) ctx.rotate(Math.PI);
+      ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.lineWidth = 4;
+      // Diamond (Vancouver HOV / Bike Lane diamond)
+      ctx.beginPath();
+      ctx.moveTo(0, -165);
+      ctx.lineTo(20, -130);
+      ctx.lineTo(0, -95);
+      ctx.lineTo(-20, -130);
+      ctx.closePath();
+      ctx.stroke();
+      // Simple bicycle icon
+      ctx.beginPath();
+      ctx.arc(0, 42, 16, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, -16, 16, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, 42);
+      ctx.lineTo(0, -16);
+      ctx.moveTo(-14, -8);
+      ctx.lineTo(14, -8);
+      ctx.stroke();
+      // Arrow head
+      ctx.beginPath();
+      ctx.moveTo(0, -68);
+      ctx.lineTo(-14, -46);
+      ctx.lineTo(14, -46);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    drawBikeStrip(rightEdge, 1.0, true);
+    if (!params.oneway) {
+      drawBikeStrip(0.0, leftEdge, false);
+    }
+  }
+
+  // Outer edge solid white curb lines (U ≈ 0.035 / 0.965 or at bike lane boundary)
+  ctx.fillStyle = '#f1f5f9';
+  const lineW = Math.max(8, Math.round(size * 0.011));
+  if (params.highway !== 'residential') {
+    const leftLineX = (leftEdge + 0.018) * size;
+    const rightLineX = (rightEdge - 0.018) * size - lineW;
+    ctx.fillRect(leftLineX, 0, lineW, size);
+    ctx.fillRect(rightLineX, 0, lineW, size);
+  } else {
+    // Subtle curb gutter shading on residential street
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.18)';
+    ctx.fillRect(0, 0, size * 0.025, size);
+    ctx.fillRect(size * 0.975, 0, size * 0.025, size);
+  }
+
+  // Center line & lane dividers
+  const totalVehicleLanes = Math.max(1, params.lanes);
+  if (!params.oneway && params.highway !== 'residential') {
+    // Double Solid Yellow (#F5B041) between backward & forward lanes
+    const splitRatio = params.lanesBackward / totalVehicleLanes;
+    const centerU = leftEdge + driveSpan * splitRatio;
+    const centerX = centerU * size;
+    const yellowW = Math.max(9, Math.round(size * 0.012));
+    const yellowGap = Math.max(7, Math.round(size * 0.009));
+
+    ctx.fillStyle = '#F5B041';
+    ctx.fillRect(centerX - yellowGap / 2 - yellowW, 0, yellowW, size);
+    ctx.fillRect(centerX + yellowGap / 2, 0, yellowW, size);
+
+    // Dashed White lane dividers within same direction (3m dash, 6m gap -> 1/3 solid in 9m cycle -> 2 cycles in 18m tile)
+    ctx.fillStyle = '#f8fafc';
+    const dashLen = size / 6; // 3m out of 18m
+    const cycleLen = size / 2; // 9m out of 18m
+
+    // Backward side internal dividers
+    for (let i = 1; i < params.lanesBackward; i++) {
+      const u = leftEdge + driveSpan * (i / totalVehicleLanes);
+      const x = u * size - lineW / 2;
+      for (let c = 0; c < 2; c++) {
+        ctx.fillRect(x, c * cycleLen + 40, lineW, dashLen);
+      }
+    }
+    // Forward side internal dividers
+    for (let i = 1; i < params.lanesForward; i++) {
+      const u = leftEdge + driveSpan * ((params.lanesBackward + i) / totalVehicleLanes);
+      const x = u * size - lineW / 2;
+      for (let c = 0; c < 2; c++) {
+        ctx.fillRect(x, c * cycleLen + 40, lineW, dashLen);
+      }
+    }
+  } else if (params.oneway && totalVehicleLanes > 1) {
+    // One-way: dashed white dividers between all lanes
+    ctx.fillStyle = '#f8fafc';
+    const dashLen = size / 6;
+    const cycleLen = size / 2;
+    for (let i = 1; i < totalVehicleLanes; i++) {
+      const u = leftEdge + driveSpan * (i / totalVehicleLanes);
+      const x = u * size - lineW / 2;
+      for (let c = 0; c < 2; c++) {
+        ctx.fillRect(x, c * cycleLen + 40, lineW, dashLen);
+      }
+    }
+  }
+
+  const tex = finalizeTexture(canvas, true, 16);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+export function getIntersectionAsphaltTexture(): THREE.CanvasTexture {
+  const key = 'intersection_asphalt';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  drawAsphaltNoise(ctx, size, size, '#2b3038');
+  const tex = finalizeTexture(canvas, true, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+export function getCrosswalkTexture(): THREE.CanvasTexture {
+  const key = 'decal_crosswalk';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  // Vancouver zebra ladder crosswalk stripes
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.94)';
+  const stripeCount = 8;
+  const step = w / stripeCount;
+  for (let i = 0; i < stripeCount; i++) {
+    ctx.fillRect(i * step + step * 0.2, 24, step * 0.56, h - 48);
+  }
+  const tex = finalizeTexture(canvas, false, 8);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+export function getStopLineTexture(): THREE.CanvasTexture {
+  const key = 'decal_stop_line';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const w = 512;
+  const h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+  ctx.fillRect(10, 22, w - 20, h - 44);
+  const tex = finalizeTexture(canvas, false, 8);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+export function getTurnArrowTexture(type: 'left' | 'straight' | 'right'): THREE.CanvasTexture {
+  const key = `decal_arrow_${type}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.9)';
+  ctx.strokeStyle = 'rgba(248, 250, 252, 0.9)';
+  ctx.lineWidth = 24;
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+
+  if (type === 'straight') {
+    ctx.fillRect(114, 82, 28, 150);
+    ctx.beginPath();
+    ctx.moveTo(128, 24);
+    ctx.lineTo(74, 96);
+    ctx.lineTo(182, 96);
+    ctx.closePath();
+    ctx.fill();
+  } else if (type === 'left') {
+    ctx.beginPath();
+    ctx.moveTo(154, 232);
+    ctx.lineTo(154, 118);
+    ctx.quadraticCurveTo(154, 86, 118, 86);
+    ctx.lineTo(78, 86);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(28, 86);
+    ctx.lineTo(94, 42);
+    ctx.lineTo(94, 130);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(102, 232);
+    ctx.lineTo(102, 118);
+    ctx.quadraticCurveTo(102, 86, 138, 86);
+    ctx.lineTo(178, 86);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(228, 86);
+    ctx.lineTo(162, 42);
+    ctx.lineTo(162, 130);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  const tex = finalizeTexture(canvas, false, 8);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Iconic City of Vancouver Green Street Name Sign
+ */
+export function getVancouverStreetSignTexture(streetName: string): THREE.CanvasTexture {
+  const key = `sign_vancouver_${streetName}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const w = 512;
+  const h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#006847'; // Official Vancouver green
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 7;
+  ctx.strokeRect(8, 8, w - 16, h - 16);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 52px Inter, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(streetName.toUpperCase(), w / 2, h / 2 + 2, w - 44);
+
+  const tex = finalizeTexture(canvas, false, 8);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+export function getStopSignTexture(): THREE.CanvasTexture {
+  const key = 'sign_stop';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  const drawOctagon = (r: number, color: string) => {
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = ((i + 0.5) * Math.PI) / 4;
+      const x = size / 2 + Math.cos(a) * r;
+      const y = size / 2 + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+  };
+
+  drawOctagon(124, '#ffffff');
+  drawOctagon(116, '#dc2626');
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 68px Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('STOP', size / 2, size / 2 + 4);
+
+  const tex = finalizeTexture(canvas, false, 8);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+export function getSpeedLimitSignTexture(limit: number): THREE.CanvasTexture {
+  const key = `sign_speed_${limit}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const w = 192;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(10, 10, w - 20, h - 20);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 28px Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('MAXIMUM', w / 2, 66);
+  ctx.font = 'bold 94px Arial, sans-serif';
+  ctx.fillText(String(limit), w / 2, 168);
+  ctx.font = 'bold 22px Arial, sans-serif';
+  ctx.fillText('km/h', w / 2, 218);
+
+  const tex = finalizeTexture(canvas, false, 8);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+export function getBuildingFacadeTexture(
+  style: 'glass' | 'brick' | 'concrete' | 'wood_vancouver',
+  baseColor: string
+): THREE.CanvasTexture {
+  const key = `bldg_${style}_${baseColor}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(0, 0, size, size);
+
+  if (style === 'glass') {
+    // Vancouver blue-green glass condo curtain wall
+    const cols = 8;
+    const rows = 8;
+    const cw = size / cols;
+    const rh = size / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const shade = (r + c) % 3 === 0 ? '#5b8fa8' : '#3d6d85';
+        ctx.fillStyle = shade;
+        ctx.fillRect(c * cw + 4, r * rh + 4, cw - 8, rh - 10);
+        // Subtle sky reflection diagonal
+        ctx.fillStyle = 'rgba(219, 234, 254, 0.22)';
+        ctx.fillRect(c * cw + 6, r * rh + 6, cw - 12, (rh - 12) * 0.4);
+      }
+      // Concrete balcony slab band
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(0, (r + 1) * rh - 6, size, 6);
+    }
+  } else if (style === 'brick') {
+    // Kitsilano commercial brick storefront & upper windows
+    const rand = seededRandom(881);
+    for (let y = 0; y < size; y += 16) {
+      for (let x = 0; x < size; x += 32) {
+        ctx.fillStyle = rand() > 0.5 ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.05)';
+        ctx.fillRect(x + ((y / 16) % 2) * 16, y, 30, 14);
+      }
+    }
+    const cols = 6;
+    const rows = 4;
+    const cw = size / cols;
+    const rh = size / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(c * cw + 14, r * rh + 24, cw - 28, rh - 44);
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(c * cw + 14, r * rh + 24, cw - 28, rh - 44);
+      }
+    }
+  } else if (style === 'wood_vancouver') {
+    // Classic Vancouver cedar / horizontal lap siding
+    for (let y = 0; y < size; y += 18) {
+      ctx.fillStyle = 'rgba(0,0,0,0.12)';
+      ctx.fillRect(0, y, size, 3);
+    }
+    const cols = 4;
+    const rows = 3;
+    const cw = size / cols;
+    const rh = size / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(c * cw + 24, r * rh + 30, cw - 48, rh - 62);
+        ctx.strokeStyle = '#f8fafc';
+        ctx.lineWidth = 5;
+        ctx.strokeRect(c * cw + 24, r * rh + 30, cw - 48, rh - 62);
+      }
+    }
+  } else {
+    // Modern concrete mid-rise
+    const cols = 6;
+    const rows = 6;
+    const cw = size / cols;
+    const rh = size / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        ctx.fillStyle = '#3b4e63';
+        ctx.fillRect(c * cw + 10, r * rh + 14, cw - 20, rh - 26);
+      }
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(0, r * rh, size, 4);
+    }
+  }
+
+  const tex = finalizeTexture(canvas, true, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
