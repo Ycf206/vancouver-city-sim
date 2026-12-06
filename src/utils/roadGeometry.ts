@@ -53,7 +53,8 @@ export function sampleRoadWithSetback(
     const p0 = rawPts[0];
     const p1 = rawPts[1];
     const len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
-    const steps = Math.max(2, Math.ceil(len / 4));
+    // Dense 3.2m sampling so roads hug steep Point Grey elevation hills without grass poking through!
+    const steps = Math.max(3, Math.ceil(len / 3.2));
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       dense.push({
@@ -73,15 +74,16 @@ export function sampleRoadWithSetback(
   const fullLen = cumDist[cumDist.length - 1];
   if (fullLen < 1) return [];
 
-  const startSetback = road.startIntersectionId
-    ? intersections.get(road.startIntersectionId)?.setback ?? 0
+  // Slightly overlap into intersection apron (-0.9m) so roads NEVER show a disconnected gap!
+  const rawStartSetback = road.startIntersectionId
+    ? Math.max(0, (intersections.get(road.startIntersectionId)?.setback ?? 0) - 0.9)
     : 0;
-  const endSetback = road.endIntersectionId
-    ? intersections.get(road.endIntersectionId)?.setback ?? 0
+  const rawEndSetback = road.endIntersectionId
+    ? Math.max(0, (intersections.get(road.endIntersectionId)?.setback ?? 0) - 0.9)
     : 0;
 
-  const minD = Math.min(startSetback, fullLen * 0.35);
-  const maxD = Math.max(minD + 2, fullLen - Math.min(endSetback, fullLen * 0.35));
+  const minD = Math.min(rawStartSetback, fullLen * 0.28);
+  const maxD = Math.max(minD + 2, fullLen - Math.min(rawEndSetback, fullLen * 0.28));
 
   const interpolateAt = (targetD: number): Vec2 => {
     for (let i = 1; i < cumDist.length; i++) {
@@ -128,13 +130,14 @@ export function sampleRoadWithSetback(
 }
 
 /**
- * Extrudes a 3D road ribbon mesh draped smoothly over the terrain heightfield
- * with U = [0..1] across width and V = cumulativeMeters / TEXTURE_CYCLE_METERS along length.
+ * Extrudes a solid 3D roadbed ribbon draped smoothly over the terrain heightfield
+ * with elevated asphalt surface (+0.082m) + deep downward edge skirts (-0.65m)
+ * so terrain grass NEVER pokes through roads on steep Vancouver hills!
  */
 export function buildRoadMeshGeometry(
   samples: SampledPoint[],
   roadWidth: number,
-  yOffset = 0.012,
+  yOffset = 0.082,
   heightFn: (x: number, z: number) => number = () => 0
 ): THREE.BufferGeometry {
   const geom = new THREE.BufferGeometry();
@@ -145,6 +148,7 @@ export function buildRoadMeshGeometry(
   const uvs: number[] = [];
   const indices: number[] = [];
 
+  // 4 vertices per cross-section: 0=leftSkirtBot, 1=leftTop, 2=rightTop, 3=rightSkirtBot
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
     const lx = s.x - s.nx * halfW;
@@ -154,15 +158,25 @@ export function buildRoadMeshGeometry(
 
     const ly = heightFn(lx, lz) + yOffset;
     const ry = heightFn(rx, rz) + yOffset;
-
-    positions.push(lx, ly, lz, rx, ry, rz);
     const v = s.dist / TEXTURE_CYCLE_METERS;
-    uvs.push(0, v, 1, v);
+
+    positions.push(
+      lx, ly - 0.72, lz, // 0: left skirt bottom
+      lx, ly, lz,        // 1: left road top
+      rx, ry, rz,        // 2: right road top
+      rx, ry - 0.72, rz  // 3: right skirt bottom
+    );
+    uvs.push(0.01, v, 0, v, 1, v, 0.99, v);
 
     if (i < samples.length - 1) {
-      const base = i * 2;
-      indices.push(base, base + 1, base + 2);
-      indices.push(base + 1, base + 3, base + 2);
+      const b = i * 4;
+      const n = (i + 1) * 4;
+      // Top road surface
+      indices.push(b + 1, b + 2, n + 1, b + 2, n + 2, n + 1);
+      // Left downward roadbed skirt
+      indices.push(b + 0, b + 1, n + 0, b + 1, n + 1, n + 0);
+      // Right downward roadbed skirt
+      indices.push(b + 2, b + 3, n + 2, b + 3, n + 3, n + 2);
     }
   }
 
@@ -174,14 +188,15 @@ export function buildRoadMeshGeometry(
 }
 
 /**
- * Builds a raised 0.15m concrete sidewalk + curb strip following the 3D terrain heightfield
+ * Builds a raised 0.20m concrete sidewalk + curb strip following the 3D terrain heightfield
+ * with deep foundation skirts extending into terrain so sidewalks never float on hills.
  */
 export function buildSidewalkGeometry(
   samples: SampledPoint[],
   roadWidth: number,
   side: 'left' | 'right',
-  sidewalkWidth = 2.4,
-  curbHeight = 0.15,
+  sidewalkWidth = 2.2,
+  curbHeight = 0.2,
   heightFn: (x: number, z: number) => number = () => 0
 ): THREE.BufferGeometry {
   const geom = new THREE.BufferGeometry();
@@ -196,6 +211,7 @@ export function buildSidewalkGeometry(
   const uvs: number[] = [];
   const indices: number[] = [];
 
+  // 4 vertices: 0=curb bottom, 1=curb top, 2=outer top, 3=outer skirt bottom
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
     const ix = s.x + s.nx * innerOff;
@@ -207,21 +223,24 @@ export function buildSidewalkGeometry(
     const v = s.dist / 4;
 
     positions.push(
-      ix, ih - 0.04, iz,          // 0: curb skirt slightly into ground
-      ix, ih + curbHeight, iz,    // 1: curb top
-      ox, oh + curbHeight, oz     // 2: outer top
+      ix, ih - 0.6, iz,
+      ix, ih + curbHeight, iz,
+      ox, oh + curbHeight, oz,
+      ox, oh - 0.6, oz
     );
-    uvs.push(0, v, 0.15, v, 1, v);
+    uvs.push(0, v, 0.15, v, 0.85, v, 1, v);
 
     if (i < samples.length - 1) {
-      const b = i * 3;
-      const n = (i + 1) * 3;
+      const b = i * 4;
+      const n = (i + 1) * 4;
       if (side === 'right') {
         indices.push(b + 0, n + 0, b + 1, n + 0, n + 1, b + 1);
         indices.push(b + 1, n + 1, b + 2, n + 1, n + 2, b + 2);
+        indices.push(b + 2, n + 2, b + 3, n + 2, n + 3, b + 3);
       } else {
         indices.push(b + 0, b + 1, n + 0, n + 0, b + 1, n + 1);
         indices.push(b + 1, b + 2, n + 1, n + 1, b + 2, n + 2);
+        indices.push(b + 2, b + 3, n + 2, n + 2, b + 3, n + 3);
       }
     }
   }
@@ -234,63 +253,207 @@ export function buildSidewalkGeometry(
 }
 
 /**
- * Builds an independent central intersection asphalt polygon draped over terrain heightfield
- * connecting all incoming setback road corners with zero overlap and zero Z-fighting.
+ * Extrudes an independent real City of Vancouver Sidewalk polyline (from sidewalk-condition-rating)
+ * into a crisp raised 0.20m concrete ribbon with downward edge skirts.
+ */
+export function buildRealSidewalkRibbonGeometry(
+  points: Vec2[],
+  width = 2.0,
+  heightFn: (x: number, z: number) => number = () => 0
+): THREE.BufferGeometry {
+  const geom = new THREE.BufferGeometry();
+  if (points.length < 2) return geom;
+
+  // Subdivide long segments every 5m so real sidewalks hug hills smoothly
+  const dense: Vec2[] = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const len = Math.hypot(b.x - a.x, b.z - a.z);
+    const steps = Math.max(1, Math.ceil(len / 5));
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      dense.push({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
+    }
+  }
+
+  const halfW = width / 2;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  let acc = 0;
+
+  for (let i = 0; i < dense.length; i++) {
+    if (i > 0) acc += Math.hypot(dense[i].x - dense[i - 1].x, dense[i].z - dense[i - 1].z);
+    const prev = dense[Math.max(0, i - 1)];
+    const next = dense[Math.min(dense.length - 1, i + 1)];
+    const dx = next.x - prev.x;
+    const dz = next.z - prev.z;
+    const mag = Math.hypot(dx, dz) || 1;
+    const nx = -dz / mag;
+    const nz = dx / mag;
+
+    const lx = dense[i].x - nx * halfW;
+    const lz = dense[i].z - nz * halfW;
+    const rx = dense[i].x + nx * halfW;
+    const rz = dense[i].z + nz * halfW;
+    const lh = heightFn(lx, lz);
+    const rh = heightFn(rx, rz);
+    const v = acc / 3;
+
+    positions.push(
+      lx, lh - 0.55, lz,
+      lx, lh + 0.215, lz,
+      rx, rh + 0.215, rz,
+      rx, rh - 0.55, rz
+    );
+    uvs.push(0, v, 0.1, v, 0.9, v, 1, v);
+
+    if (i < dense.length - 1) {
+      const b = i * 4;
+      const n = (i + 1) * 4;
+      indices.push(b + 1, b + 2, n + 1, b + 2, n + 2, n + 1);
+      indices.push(b + 0, b + 1, n + 0, b + 1, n + 1, n + 0);
+      indices.push(b + 2, b + 3, n + 2, b + 3, n + 3, n + 2);
+    }
+  }
+
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geom.setIndex(indices);
+  geom.computeVertexNormals();
+  return geom;
+}
+
+/**
+ * Builds a seamless 2-ring concentric 16-sided hill-draped asphalt intersection apron
+ * reaching past every incoming road corner (plus downward skirt!) so intersections NEVER
+ * disconnect from roads and NEVER allow grass terrain to poke through!
  */
 export function buildIntersectionPolygonGeometry(
   intersection: IntersectionNode,
   roadCornerPoints: Vec2[],
   heightFn: (x: number, z: number) => number = () => 0
 ): THREE.BufferGeometry {
-  let pts: Vec2[];
-
-  if (roadCornerPoints.length >= 4) {
-    pts = [...roadCornerPoints].sort((a, b) => {
-      const angA = Math.atan2(-(a.z - intersection.z), a.x - intersection.x);
-      const angB = Math.atan2(-(b.z - intersection.z), b.x - intersection.x);
-      return angA - angB;
-    });
-  } else {
-    const r = intersection.setback + 0.2;
-    const c = r * 0.88;
-    pts = [
-      { x: intersection.x + r, z: intersection.z - c },
-      { x: intersection.x + c, z: intersection.z - r },
-      { x: intersection.x - c, z: intersection.z - r },
-      { x: intersection.x - r, z: intersection.z - c },
-      { x: intersection.x - r, z: intersection.z + c },
-      { x: intersection.x - c, z: intersection.z + r },
-      { x: intersection.x + c, z: intersection.z + r },
-      { x: intersection.x + r, z: intersection.z + c },
-    ];
+  let maxCornerR = intersection.setback + 1.2;
+  for (const p of roadCornerPoints) {
+    const r = Math.hypot(p.x - intersection.x, p.z - intersection.z);
+    if (r < 24 && r + 0.85 > maxCornerR) {
+      maxCornerR = r + 0.85;
+    }
   }
 
-  // Triangle fan from intersection center so terrain elevation conforms smoothly across the junction!
-  const centerH = heightFn(intersection.x, intersection.z) + 0.008;
-  const positions: number[] = [0, centerH, 0];
-  const uvs: number[] = [0, 0];
+  const segs = 16;
+  const rMid = maxCornerR * 0.52;
+  const rOut = maxCornerR;
+  const yOff = 0.068; // Sits 1.4cm under road ribbon (+0.082) for seamless overlap with zero Z-fighting!
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
 
-  for (let i = 0; i < pts.length; i++) {
-    const p = pts[i];
-    const lx = p.x - intersection.x;
-    const lz = p.z - intersection.z;
-    const py = heightFn(p.x, p.z) + 0.008;
-    positions.push(lx, py, lz);
+  // Vertex 0: Center
+  const ch = heightFn(intersection.x, intersection.z) + yOff;
+  positions.push(0, ch, 0);
+  uvs.push(0, 0);
+
+  // Ring 1: indices 1 .. segs (mid radius)
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const lx = Math.cos(a) * rMid;
+    const lz = -Math.sin(a) * rMid;
+    const h = heightFn(intersection.x + lx, intersection.z + lz) + yOff;
+    positions.push(lx, h, lz);
     uvs.push(lx / 10, lz / 10);
   }
 
-  for (let i = 0; i < pts.length; i++) {
-    const curr = i + 1;
-    const next = ((i + 1) % pts.length) + 1;
-    // Counter-clockwise when viewed from +Y
-    indices.push(0, curr, next);
+  // Ring 2: indices (segs+1) .. (2*segs) (outer radius top)
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const lx = Math.cos(a) * rOut;
+    const lz = -Math.sin(a) * rOut;
+    const h = heightFn(intersection.x + lx, intersection.z + lz) + yOff;
+    positions.push(lx, h, lz);
+    uvs.push(lx / 10, lz / 10);
+  }
+
+  // Ring 3: indices (2*segs+1) .. (3*segs) (outer downward roadbed skirt!)
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const lx = Math.cos(a) * rOut;
+    const lz = -Math.sin(a) * rOut;
+    const h = heightFn(intersection.x + lx, intersection.z + lz) + yOff - 0.72;
+    positions.push(lx, h, lz);
+    uvs.push(lx / 10, lz / 10);
+  }
+
+  for (let i = 0; i < segs; i++) {
+    const ni = (i + 1) % segs;
+    const m0 = 1 + i;
+    const m1 = 1 + ni;
+    const o0 = 1 + segs + i;
+    const o1 = 1 + segs + ni;
+    const s0 = 1 + 2 * segs + i;
+    const s1 = 1 + 2 * segs + ni;
+
+    // Inner fan (facing +Y)
+    indices.push(0, m0, m1);
+    // Outer ring (facing +Y)
+    indices.push(m0, o0, m1, m1, o0, o1);
+    // Outer downward skirt
+    indices.push(o0, s0, o1, o1, s0, s1);
   }
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geom.setIndex(indices);
+  geom.computeVertexNormals();
+  return geom;
+}
+
+/**
+ * Builds a single terrain-draped 4-corner quad for a road decal (crosswalk, stop line,
+ * "STOP" stencil, or turn arrow) so ALL 1,000+ decals can be merged into 5 draw calls at 60 FPS!
+ */
+export function buildDrapedDecalQuad(
+  cx: number,
+  cz: number,
+  width: number,
+  length: number,
+  tx: number,
+  tz: number,
+  yOffset: number,
+  heightFn: (x: number, z: number) => number
+): THREE.BufferGeometry {
+  // Right normal (-tz, tx) spans width; Forward tangent (tx, tz) spans length
+  const nx = -tz;
+  const nz = tx;
+  const hw = width / 2;
+  const hl = length / 2;
+
+  const corners: Array<[number, number, number, number]> = [
+    [cx - nx * hw - tx * hl, cz - nz * hw - tz * hl, 0, 0], // Back-Left
+    [cx + nx * hw - tx * hl, cz + nz * hw - tz * hl, 1, 0], // Back-Right
+    [cx + nx * hw + tx * hl, cz + nz * hw + tz * hl, 1, 1], // Front-Right
+    [cx - nx * hw + tx * hl, cz - nz * hw + tz * hl, 0, 1], // Front-Left
+  ];
+
+  const positions = new Float32Array(12);
+  const uvs = new Float32Array(8);
+  for (let i = 0; i < 4; i++) {
+    const [wx, wz, u, v] = corners[i];
+    positions[i * 3] = wx;
+    positions[i * 3 + 1] = heightFn(wx, wz) + yOffset;
+    positions[i * 3 + 2] = wz;
+    uvs[i * 2] = u;
+    uvs[i * 2 + 1] = v;
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geom.setIndex([0, 1, 2, 0, 2, 3]);
   geom.computeVertexNormals();
   return geom;
 }

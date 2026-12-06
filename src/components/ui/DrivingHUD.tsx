@@ -9,9 +9,11 @@ import {
   Globe,
   Map as MapIcon,
   Maximize2,
+  Minus,
   Mountain,
   Navigation,
   ParkingSquare,
+  Plus,
   RotateCcw,
   Settings,
   ShieldAlert,
@@ -55,6 +57,8 @@ export const DrivingHUD: React.FC = () => {
   const [viewportW, setViewportW] = useState(
     typeof window !== 'undefined' ? window.innerWidth : 1280
   );
+  // Bottom-right mini-map zoom span in meters (smaller = zoomed in, larger = zoomed out)
+  const [miniMapSpan, setMiniMapSpan] = useState(330);
 
   useEffect(() => {
     const onResize = () => setViewportW(window.innerWidth);
@@ -368,115 +372,160 @@ export const DrivingHUD: React.FC = () => {
           </div>
         )}
 
-      {/* GTA-STYLE BOTTOM-RIGHT MINI-MAP (Click to open Interactive Full Map & Colored GPS Route!) */}
+      {/* GTA-STYLE BOTTOM-RIGHT MINI-MAP (Wheel & +/- Zoomable! Click to open Full Map & GPS Route!) */}
       {mode !== 'parking' && (
-        <div className="fixed right-4 bottom-[132px] z-25 rounded-2xl bg-slate-950/95 border border-slate-700 p-2 shadow-2xl backdrop-blur-md w-[212px]">
-          <div className="flex items-center justify-between text-[10px] text-slate-300 px-1 mb-1">
-            <span className="font-bold text-emerald-300 truncate max-w-[130px]">
+        <div
+          onWheel={(e) => {
+            e.stopPropagation();
+            setMiniMapSpan((prev) =>
+              Math.max(140, Math.min(840, Math.round(prev * (e.deltaY < 0 ? 0.8 : 1.25))))
+            );
+          }}
+          className="fixed right-4 bottom-[132px] z-25 rounded-2xl bg-slate-950/95 border border-slate-700 p-2 shadow-2xl backdrop-blur-md w-[224px]"
+        >
+          <div className="flex items-center justify-between text-[10px] text-slate-300 px-0.5 mb-1 gap-1">
+            <span className="font-bold text-emerald-300 truncate max-w-[100px]">
               {telemetry.currentRoadName}
             </span>
-            <button
-              onClick={() => setShowWorldMapModal(true)}
-              className="flex items-center gap-0.5 text-fuchsia-300 hover:text-fuchsia-200 font-semibold"
-              title="展開互動地圖設路線 (Tab)"
-            >
-              <Maximize2 className="w-3 h-3" /> 大地圖
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMiniMapSpan((prev) => Math.max(140, Math.round(prev * 0.76)));
+                }}
+                className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center"
+                title="放大小地圖"
+                aria-label="放大小地圖"
+              >
+                <Plus className="w-3 h-3" />
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMiniMapSpan((prev) => Math.min(840, Math.round(prev * 1.32)));
+                }}
+                className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center"
+                title="縮小地圖範圍"
+                aria-label="縮小地圖範圍"
+              >
+                <Minus className="w-3 h-3" />
+              </button>
+              <button
+                onClick={() => setShowWorldMapModal(true)}
+                className="flex items-center gap-0.5 px-1.5 h-5 rounded bg-fuchsia-500/20 hover:bg-fuchsia-500/35 text-fuchsia-300 font-semibold"
+                title="展開互動大地圖設路線 (Tab)"
+              >
+                <Maximize2 className="w-2.5 h-2.5" /> 大圖
+              </button>
+            </div>
           </div>
 
-          <button
-            onClick={() => setShowWorldMapModal(true)}
-            className="block w-full rounded-xl overflow-hidden border border-slate-800 hover:border-fuchsia-400/70 transition relative group"
-            title="點擊打開大地圖設定彩色導航路線"
-          >
-            <svg
-              width="194"
-              height="142"
-              viewBox={`${Math.round(telemetry.x - 165)} ${Math.round(telemetry.z - 125)} 330 250`}
-              className="bg-[#0b1220] w-full"
-            >
-              {/* Roads */}
-              {activeMap.roads.map((r) => (
-                <polyline
-                  key={r.id}
-                  fill="none"
-                  stroke={
-                    r.cycleway !== 'none'
-                      ? '#22c55e'
-                      : r.highway === 'secondary'
-                        ? '#94a3b8'
-                        : '#64748b'
-                  }
-                  strokeWidth={r.lanes >= 4 ? 7.5 : 4.5}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  points={r.points.map((p) => `${p.x},${p.z}`).join(' ')}
-                />
-              ))}
-
-              {/* GTA Colored GPS Route Line on Mini-Map! */}
-              {activeRoute && activeRoute.points.length >= 2 && (
-                <g>
-                  <polyline
-                    fill="none"
-                    stroke={routeColor}
-                    strokeWidth="10"
-                    strokeOpacity="0.35"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    points={activeRoute.points.map((p) => `${p.x},${p.z}`).join(' ')}
-                  />
-                  <polyline
-                    fill="none"
-                    stroke={routeColor}
-                    strokeWidth="5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    points={activeRoute.points.map((p) => `${p.x},${p.z}`).join(' ')}
-                  />
-                  <circle
-                    cx={activeRoute.destination.x}
-                    cy={activeRoute.destination.z}
-                    r="6.5"
-                    fill={routeColor}
-                    stroke="#ffffff"
-                    strokeWidth="2"
-                  />
-                </g>
-              )}
-
-              {/* Signals */}
-              {activeMap.intersections.map((inter) => {
-                const sig = liveWorldRefs.signals.get(inter.id);
-                const dotColor =
-                  inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop'
-                    ? '#ef4444'
-                    : sig?.ewAspect === 'green' || sig?.ewAspect === 'flashing_green'
-                      ? '#22c55e'
-                      : sig?.ewAspect === 'amber'
-                        ? '#f59e0b'
-                        : '#f43f5e';
-                return <circle key={inter.id} cx={inter.x} cy={inter.z} r={4.5} fill={dotColor} />;
-              })}
-
-              {/* AI Cars */}
-              {liveWorldRefs.aiCars.map((ai) => (
-                <circle key={ai.id} cx={ai.x} cy={ai.z} r={3} fill="#facc15" />
-              ))}
-
-              {/* Player Arrow */}
-              <g
-                transform={`translate(${telemetry.x}, ${telemetry.z}) rotate(${
-                  (-telemetry.rotationY * 180) / Math.PI
-                })`}
+          {(() => {
+            const mmH = Math.round(miniMapSpan * 0.75);
+            const mmScale = miniMapSpan / 330;
+            return (
+              <button
+                onClick={() => setShowWorldMapModal(true)}
+                className="block w-full rounded-xl overflow-hidden border border-slate-800 hover:border-fuchsia-400/70 transition relative group"
+                title="滾輪縮放或點擊打開大地圖設定彩色導航路線"
               >
-                <polygon points="0,-9 6,7 0,3 -6,7" fill="#38bdf8" stroke="#ffffff" strokeWidth="1.6" />
-              </g>
-            </svg>
-            <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[9px] font-mono text-slate-300">
-              {gps.lat.toFixed(4)}, {gps.lng.toFixed(4)}
-            </div>
-          </button>
+                <svg
+                  width="206"
+                  height="150"
+                  viewBox={`${Math.round(telemetry.x - miniMapSpan / 2)} ${Math.round(
+                    telemetry.z - mmH / 2
+                  )} ${miniMapSpan} ${mmH}`}
+                  className="bg-[#0b1220] w-full"
+                >
+                  {/* Roads */}
+                  {activeMap.roads.map((r) => (
+                    <polyline
+                      key={r.id}
+                      fill="none"
+                      stroke={
+                        r.cycleway !== 'none'
+                          ? '#22c55e'
+                          : r.highway === 'secondary' || r.highway === 'primary'
+                            ? '#94a3b8'
+                            : '#64748b'
+                      }
+                      strokeWidth={(r.lanes >= 4 ? 7.5 : 4.5) * Math.max(0.75, mmScale)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      points={r.points.map((p) => `${p.x},${p.z}`).join(' ')}
+                    />
+                  ))}
+
+                  {/* GTA Colored GPS Route Line on Mini-Map! */}
+                  {activeRoute && activeRoute.points.length >= 2 && (
+                    <g>
+                      <polyline
+                        fill="none"
+                        stroke={routeColor}
+                        strokeWidth={10 * mmScale}
+                        strokeOpacity="0.35"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        points={activeRoute.points.map((p) => `${p.x},${p.z}`).join(' ')}
+                      />
+                      <polyline
+                        fill="none"
+                        stroke={routeColor}
+                        strokeWidth={5 * mmScale}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        points={activeRoute.points.map((p) => `${p.x},${p.z}`).join(' ')}
+                      />
+                      <circle
+                        cx={activeRoute.destination.x}
+                        cy={activeRoute.destination.z}
+                        r={6.5 * mmScale}
+                        fill={routeColor}
+                        stroke="#ffffff"
+                        strokeWidth={2 * mmScale}
+                      />
+                    </g>
+                  )}
+
+                  {/* Signals */}
+                  {activeMap.intersections.map((inter) => {
+                    const sig = liveWorldRefs.signals.get(inter.id);
+                    const dotColor =
+                      inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop'
+                        ? '#ef4444'
+                        : sig?.ewAspect === 'green' || sig?.ewAspect === 'flashing_green'
+                          ? '#22c55e'
+                          : sig?.ewAspect === 'amber'
+                            ? '#f59e0b'
+                            : '#f43f5e';
+                    return (
+                      <circle key={inter.id} cx={inter.x} cy={inter.z} r={4.2 * mmScale} fill={dotColor} />
+                    );
+                  })}
+
+                  {/* AI Cars */}
+                  {liveWorldRefs.aiCars.map((ai) => (
+                    <circle key={ai.id} cx={ai.x} cy={ai.z} r={3 * mmScale} fill="#facc15" />
+                  ))}
+
+                  {/* Player Arrow */}
+                  <g
+                    transform={`translate(${telemetry.x}, ${telemetry.z}) rotate(${
+                      (-telemetry.rotationY * 180) / Math.PI
+                    }) scale(${mmScale})`}
+                  >
+                    <polygon points="0,-9 6,7 0,3 -6,7" fill="#38bdf8" stroke="#ffffff" strokeWidth="1.6" />
+                  </g>
+                </svg>
+                <div className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[9px] font-mono text-sky-300">
+                  {miniMapSpan}m
+                </div>
+                <div className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-slate-950/80 text-[9px] font-mono text-slate-300">
+                  {gps.lat.toFixed(4)}, {gps.lng.toFixed(4)}
+                </div>
+              </button>
+            );
+          })()}
 
           {/* Active GTA GPS Turn Instruction Strip */}
           {activeRoute ? (

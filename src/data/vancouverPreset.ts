@@ -23,6 +23,7 @@ const intersections: IntersectionNode[] = [
     controlType: 'traffic_signal',
     signalTypeLabel: 'Semi-Actuated Traffic Signal',
     streetNames: ['W 8TH AVE', 'MACDONALD ST'],
+    leftRestrictions: { NB: 'NLT ExBike', SB: 'NLT ExBike', EB: 'NLT ExBike', WB: 'NLT ExBike' },
   },
   {
     id: 'i_8_steph',
@@ -57,6 +58,8 @@ const intersections: IntersectionNode[] = [
     signalTypeLabel: 'Full-Actuated Traffic Signal (ICBC Area)',
     latLng: { lat: 49.2640, lng: -123.1680 },
     streetNames: ['W BROADWAY', 'MACDONALD ST'],
+    leftTurnBays: ['NB', 'SB'],
+    leftRestrictions: { EB: 'NLT M/F 7/930 3/6', WB: 'NLT M/F 7/930 3/6' },
   },
   {
     id: 'i_bway_steph',

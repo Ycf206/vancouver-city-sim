@@ -6,12 +6,14 @@ import {
   RoadClass,
   RoadMapData,
   RoadSegment,
+  RoadSignDef,
+  SidewalkSegment,
   Vec2,
 } from '../types/map';
 import { latLngToMeters, VANCOUVER_ORIGIN } from '../utils/geoProjection';
 
 /**
- * All 8 City of Vancouver Open Data v2.1 endpoints + property-addresses autocomplete API
+ * All 11 City of Vancouver Open Data v2.1 endpoints (incl. Sidewalk Condition Rating + Property Addresses)
  */
 export const VANCOUVER_OPENDATA_ENDPOINTS = {
   publicStreets: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/public-streets/records',
@@ -23,8 +25,28 @@ export const VANCOUVER_OPENDATA_ENDPOINTS = {
   nonCityStreets: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/non-city-streets/records',
   rightOfWayWidths: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/right-of-way-widths/records',
   elevationContours: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/elevation-contour-lines-1-metre-contours/records',
+  sidewalkConditionRating: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/sidewalk-condition-rating/records',
   propertyAddresses: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/property-addresses/records',
 } as const;
+
+interface CityTurnRestrictionEntry {
+  loc: string;
+  lat: number;
+  lng: number;
+  lt?: Record<string, string>;
+  rt?: Record<string, string>;
+}
+
+let cachedCityTurnRestrictions: CityTurnRestrictionEntry[] | null = null;
+async function loadCityTurnRestrictions(): Promise<CityTurnRestrictionEntry[]> {
+  if (cachedCityTurnRestrictions) return cachedCityTurnRestrictions;
+  const data = await fetchJsonSafe<CityTurnRestrictionEntry[]>(
+    '/maps/vancouver-turn-restrictions.json',
+    5000
+  );
+  cachedCityTurnRestrictions = Array.isArray(data) ? data : [];
+  return cachedCityTurnRestrictions;
+}
 
 export interface VancouverAreaPreset {
   id: string;
@@ -284,21 +306,26 @@ export async function fetchLiveVancouverBlock(
   const overpassQuery = `[out:json][timeout:14];(way["highway"~"^(primary|secondary|tertiary|residential|unclassified)$"](${bbox}););out body;>;out skel qt;`;
   const overpassUrl = `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(overpassQuery)}`;
 
-  const [signalsData, buildingsData, bikewaysData, oneWayData, osmData] = await Promise.all([
-    fetchJsonSafe<OpenDataResponse>(
-      `${VANCOUVER_OPENDATA_ENDPOINTS.trafficSignals}?where=${whereClause}&limit=35`
-    ),
-    fetchJsonSafe<OpenDataResponse>(
-      `${VANCOUVER_OPENDATA_ENDPOINTS.buildingFootprints}?where=${whereClause}&limit=55`
-    ),
-    fetchJsonSafe<OpenDataResponse>(
-      `${VANCOUVER_OPENDATA_ENDPOINTS.bikeways}?where=${whereClause}&limit=30`
-    ),
-    fetchJsonSafe<OpenDataResponse>(
-      `${VANCOUVER_OPENDATA_ENDPOINTS.oneWayStreets}?where=${whereClause}&limit=30`
-    ),
-    fetchJsonSafe<OverpassResponse>(overpassUrl, 13000),
-  ]);
+  const [signalsData, buildingsData, bikewaysData, oneWayData, sidewalksData, cityTurnRestrictions, osmData] =
+    await Promise.all([
+      fetchJsonSafe<OpenDataResponse>(
+        `${VANCOUVER_OPENDATA_ENDPOINTS.trafficSignals}?where=${whereClause}&limit=35`
+      ),
+      fetchJsonSafe<OpenDataResponse>(
+        `${VANCOUVER_OPENDATA_ENDPOINTS.buildingFootprints}?where=${whereClause}&limit=55`
+      ),
+      fetchJsonSafe<OpenDataResponse>(
+        `${VANCOUVER_OPENDATA_ENDPOINTS.bikeways}?where=${whereClause}&limit=30`
+      ),
+      fetchJsonSafe<OpenDataResponse>(
+        `${VANCOUVER_OPENDATA_ENDPOINTS.oneWayStreets}?where=${whereClause}&limit=30`
+      ),
+      fetchJsonSafe<OpenDataResponse>(
+        `${VANCOUVER_OPENDATA_ENDPOINTS.sidewalkConditionRating}?where=${whereClause}&limit=80`
+      ),
+      loadCityTurnRestrictions(),
+      fetchJsonSafe<OverpassResponse>(overpassUrl, 13000),
+    ]);
 
   // 1. Parse Traffic Signals from City of Vancouver Open Data
   const intersections: IntersectionNode[] = [];
@@ -447,11 +474,23 @@ export async function fetchLiveVancouverBlock(
           : 50;
 
       const findInter = (p: Vec2) => {
+        let best: IntersectionNode | null = null;
+        let bestD = 18;
         for (const inter of intersections) {
-          if (Math.hypot(p.x - inter.x, p.z - inter.z) < 18) return inter.id;
+          const d = Math.hypot(p.x - inter.x, p.z - inter.z);
+          if (d < bestD) {
+            bestD = d;
+            best = inter;
+          }
         }
-        return undefined;
+        return best;
       };
+
+      const startInter = findInter(pts[0]);
+      const endInter = findInter(pts[pts.length - 1]);
+      // Snap road endpoints cleanly into intersection centers so zero gaps occur!
+      if (startInter) pts[0] = { x: startInter.x, z: startInter.z };
+      if (endInter) pts[pts.length - 1] = { x: endInter.x, z: endInter.z };
 
       roads.push({
         id: `osm_way_${el.id}_${roadIdx++}`,
@@ -465,8 +504,8 @@ export async function fetchLiveVancouverBlock(
         speedLimitKmh,
         cycleway,
         points: pts,
-        startIntersectionId: findInter(pts[0]),
-        endIntersectionId: findInter(pts[pts.length - 1]),
+        startIntersectionId: startInter?.id,
+        endIntersectionId: endInter?.id,
         streetParking: highway === 'residential',
       });
     }
@@ -507,6 +546,103 @@ export async function fetchLiveVancouverBlock(
       height,
       style: height > 18 ? 'glass' : look.style,
       color: look.color,
+    });
+  });
+
+  // 4b. Attach real City of Vancouver Turn Restrictions & Generate 3D Turn Prohibition Signs
+  const roadSigns: RoadSignDef[] = [];
+  let turnRestrictionCount = 0;
+  for (const tr of cityTurnRestrictions) {
+    const pt = latLngToMeters({ lat: tr.lat, lng: tr.lng }, origin);
+    if (Math.hypot(pt.x, pt.z) > r + 40) continue;
+    let targetInter: IntersectionNode | null = null;
+    let minD = 30;
+    for (const inter of intersections) {
+      const d = Math.hypot(inter.x - pt.x, inter.z - pt.z);
+      if (d < minD) {
+        minD = d;
+        targetInter = inter;
+      }
+    }
+    if (!targetInter) continue;
+    if (tr.lt && Object.keys(tr.lt).length > 0) {
+      targetInter.leftRestrictions = tr.lt;
+      turnRestrictionCount++;
+      for (const [dir, desc] of Object.entries(tr.lt)) {
+        const off = targetInter.setback + 1.5;
+        const pos =
+          dir === 'NB'
+            ? { x: targetInter.x + off, z: targetInter.z + off, rotY: 0 }
+            : dir === 'SB'
+              ? { x: targetInter.x - off, z: targetInter.z - off, rotY: Math.PI }
+              : dir === 'EB'
+                ? { x: targetInter.x - off, z: targetInter.z + off, rotY: -Math.PI / 2 }
+                : { x: targetInter.x + off, z: targetInter.z - off, rotY: Math.PI / 2 };
+        roadSigns.push({
+          id: `tr_l_${targetInter.id}_${dir}`,
+          kind: 'no_left_turn',
+          x: pos.x,
+          z: pos.z,
+          rotY: pos.rotY,
+          label: `${dir}: ${desc}`,
+        });
+      }
+    }
+    if (tr.rt && Object.keys(tr.rt).length > 0) {
+      targetInter.rightRestrictions = tr.rt;
+      turnRestrictionCount++;
+      for (const [dir, desc] of Object.entries(tr.rt)) {
+        const off = targetInter.setback + 1.5;
+        const pos =
+          dir === 'NB'
+            ? { x: targetInter.x + off, z: targetInter.z + off, rotY: 0 }
+            : dir === 'SB'
+              ? { x: targetInter.x - off, z: targetInter.z - off, rotY: Math.PI }
+              : dir === 'EB'
+                ? { x: targetInter.x - off, z: targetInter.z + off, rotY: -Math.PI / 2 }
+                : { x: targetInter.x + off, z: targetInter.z - off, rotY: Math.PI / 2 };
+        roadSigns.push({
+          id: `tr_r_${targetInter.id}_${dir}`,
+          kind: desc.toUpperCase().includes('NRTOR') ? 'no_right_on_red' : 'no_right_turn',
+          x: pos.x,
+          z: pos.z,
+          rotY: pos.rotY,
+          label: `${dir}: ${desc}`,
+        });
+      }
+    }
+  }
+
+  // 4c. Parse real City of Vancouver Sidewalks (sidewalk-condition-rating API)
+  const sidewalks: SidewalkSegment[] = [];
+  (sidewalksData?.results ?? []).forEach((rec, idx) => {
+    const geom = rec.geom as {
+      geometry?: { type?: string; coordinates?: number[][] | number[][][] };
+    } | undefined;
+    const rawCoords = geom?.geometry?.coordinates;
+    if (!rawCoords) return;
+    const lines: number[][][] =
+      geom?.geometry?.type === 'MultiLineString'
+        ? (rawCoords as number[][][])
+        : geom?.geometry?.type === 'LineString'
+          ? [rawCoords as number[][]]
+          : [];
+    const ratingStr = String(rec.condition_rating || rec.rating || 'good').toLowerCase();
+    const condition: SidewalkSegment['condition'] =
+      ratingStr.includes('poor') || ratingStr.includes('bad') || ratingStr.includes('1') || ratingStr.includes('2')
+        ? 'poor'
+        : ratingStr.includes('fair') || ratingStr.includes('moderate') || ratingStr.includes('3')
+          ? 'fair'
+          : 'good';
+    lines.forEach((line, lIdx) => {
+      if (!Array.isArray(line) || line.length < 2) return;
+      const pts = line.map((c) => latLngToMeters({ lat: c[1], lng: c[0] }, origin));
+      sidewalks.push({
+        id: `cov_sw_${idx}_${lIdx}`,
+        points: pts,
+        width: 1.9,
+        condition,
+      });
     });
   });
 
@@ -559,6 +695,8 @@ export async function fetchLiveVancouverBlock(
     intersections,
     buildings,
     parkedCars: [],
+    roadSigns,
+    sidewalks,
     sourceMeta: {
       source: 'live_vancouver_osm',
       fetchedAt: new Date().toISOString(),
@@ -567,11 +705,13 @@ export async function fetchLiveVancouverBlock(
         signals: intersections.length,
         buildings: buildings.length,
         bikeways: roads.filter((rd) => rd.cycleway !== 'none').length,
+        sidewalks: sidewalks.length,
+        turnRestrictions: turnRestrictionCount,
       },
     },
   };
 
-  const summary = `成功載入 ${roads.length} 條 OSM 道路、${intersections.length} 組路口/交通燈、${buildings.length} 棟建築物`;
+  const summary = `成功載入 ${roads.length} 條 OSM 道路、${intersections.length} 組路口、${buildings.length} 棟建築、${sidewalks.length} 條人行道、${turnRestrictionCount} 組轉彎限制`;
   try {
     localStorage.setItem(cacheKey, JSON.stringify({ savedAt: Date.now(), map, summary }));
   } catch {

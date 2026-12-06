@@ -423,7 +423,7 @@ export const useSimStore = create<SimStore>((set, get) => ({
       const rc = map.sourceMeta?.recordCounts;
       get().setVancouverMap(
         map,
-        `已載入 1:1 Point Grey ICBC 真實考區（${rc?.streets ?? map.roads.length} 條真實道路 · ${rc?.buildings ?? map.buildings.length} 棟建築 · 1米等高線地形）`
+        `已載入 1:1 Point Grey ICBC 真實考區（${rc?.streets ?? map.roads.length} 條道路 · ${rc?.buildings ?? map.buildings.length} 棟建築 · ${rc?.sidewalks ?? map.sidewalks?.length ?? 0} 條人行道 · 官方轉彎限制與 1m 等高線）`
       );
     } catch {
       // Keep Kitsilano preset seamlessly if offline

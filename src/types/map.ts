@@ -59,6 +59,11 @@ export interface IntersectionNode {
   latLng?: LatLng;
   /** Cross street names for Vancouver green street signs */
   streetNames: [string, string];
+  /** Dedicated turn bays & turn restrictions from TrafficTurnRestriction GeoJSON */
+  leftTurnBays?: string[];
+  rightTurnBays?: string[];
+  leftRestrictions?: Record<string, string>;
+  rightRestrictions?: Record<string, string>;
 }
 
 export type SignalAspect = 'green' | 'amber' | 'red' | 'flashing_green';
@@ -96,7 +101,10 @@ export type RoadSignKind =
   | 'one_way'
   | 'school_zone'
   | 'pedestrian_crossing'
-  | 'yield';
+  | 'yield'
+  | 'no_left_turn'
+  | 'no_right_turn'
+  | 'no_right_on_red';
 
 export interface RoadSignDef {
   id: string;
@@ -105,6 +113,13 @@ export interface RoadSignDef {
   z: number;
   rotY: number;
   label: string;
+}
+
+export interface SidewalkSegment {
+  id: string;
+  condition: 'good' | 'fair' | 'poor';
+  width: number;
+  points: Vec2[];
 }
 
 export interface ElevationGrid {
@@ -134,6 +149,7 @@ export interface RoadMapData {
   buildings: BuildingFootprint[];
   parkedCars: ParkedCarDef[];
   roadSigns?: RoadSignDef[];
+  sidewalks?: SidewalkSegment[];
   elevationGrid?: ElevationGrid | null;
   sourceMeta: {
     source: 'preset' | 'live_vancouver_osm' | 'json_tester';
@@ -144,6 +160,8 @@ export interface RoadMapData {
       buildings: number;
       bikeways: number;
       signs?: number;
+      sidewalks?: number;
+      turnRestrictions?: number;
     };
   };
 }

@@ -1,10 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, RigidBody } from '@react-three/rapier';
-import { IntersectionNode, SignalAspect, SignalPhaseState } from '../../types/map';
+import { IntersectionNode, RoadSignKind, SignalAspect, SignalPhaseState } from '../../types/map';
 import { liveWorldRefs, useSimStore } from '../../store/useSimStore';
-import { getStopSignTexture } from '../../utils/roadTextures';
+import { getBCRoadSignTexture, getStopSignTexture } from '../../utils/roadTextures';
 import { getTerrainHeight } from '../../utils/terrain';
 
 interface TrafficSignals3DProps {
@@ -168,80 +168,104 @@ const SignalizedIntersection: React.FC<{
   const off = inter.setback - 0.5;
   const heads: Array<{
     key: string;
+    dir: 'EB' | 'WB' | 'NB' | 'SB';
     axis: 'ew' | 'ns';
     polePos: [number, number, number];
     rotY: number;
   }> = [
-    { key: 'eb', axis: 'ew', polePos: [off, 0, off], rotY: -Math.PI / 2 },
-    { key: 'wb', axis: 'ew', polePos: [-off, 0, -off], rotY: Math.PI / 2 },
-    { key: 'nb', axis: 'ns', polePos: [off, 0, -off], rotY: 0 },
-    { key: 'sb', axis: 'ns', polePos: [-off, 0, off], rotY: Math.PI },
+    { key: 'eb', dir: 'EB', axis: 'ew', polePos: [off, 0, off], rotY: -Math.PI / 2 },
+    { key: 'wb', dir: 'WB', axis: 'ew', polePos: [-off, 0, -off], rotY: Math.PI / 2 },
+    { key: 'nb', dir: 'NB', axis: 'ns', polePos: [off, 0, -off], rotY: 0 },
+    { key: 'sb', dir: 'SB', axis: 'ns', polePos: [-off, 0, off], rotY: Math.PI },
   ];
+
+  const getRestrictionSignKind = (dir: 'EB' | 'WB' | 'NB' | 'SB'): RoadSignKind | null => {
+    const lr = inter.leftRestrictions?.[dir];
+    if (lr) return 'no_left_turn';
+    const rr = inter.rightRestrictions?.[dir];
+    if (rr) return rr.toUpperCase().includes('NRTOR') ? 'no_right_on_red' : 'no_right_turn';
+    return null;
+  };
 
   return (
     <group position={[inter.x, baseY, inter.z]}>
-      {heads.map((h) => (
-        <RigidBody
-          key={h.key}
-          type="fixed"
-          position={h.polePos}
-          rotation={[0, h.rotY, 0]}
-          onCollisionEnter={() => registerCollision('交通燈柱')}
-        >
-          <CuboidCollider args={[0.18, 3.0, 0.18]} position={[0, 3.0, 0]} />
-          <mesh position={[0, 3.1, 0]}>
-            <cylinderGeometry args={[0.1, 0.14, 6.2, 8]} />
-            <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.35} />
-          </mesh>
-          <mesh position={[-2.4, 5.95, 0]} rotation={[0, 0, Math.PI / 2]}>
-            <cylinderGeometry args={[0.07, 0.09, 4.9, 6]} />
-            <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.35} />
-          </mesh>
-          <group position={[-3.3, 5.65, 0.08]}>
-            <mesh>
-              <boxGeometry args={[0.72, 1.48, 0.08]} />
-              <meshStandardMaterial color="#facc15" roughness={0.4} />
+      {heads.map((h) => {
+        const signKind = getRestrictionSignKind(h.dir);
+        return (
+          <RigidBody
+            key={h.key}
+            type="fixed"
+            position={h.polePos}
+            rotation={[0, h.rotY, 0]}
+            onCollisionEnter={() => registerCollision('交通燈柱')}
+          >
+            <CuboidCollider args={[0.18, 3.0, 0.18]} position={[0, 3.0, 0]} />
+            <mesh position={[0, 2.9, 0]}>
+              <cylinderGeometry args={[0.1, 0.14, 6.8, 8]} />
+              <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.35} />
             </mesh>
-            <mesh position={[0, 0, 0.06]}>
-              <boxGeometry args={[0.52, 1.32, 0.22]} />
-              <meshStandardMaterial color="#18181b" roughness={0.6} />
+            <mesh position={[-2.4, 5.95, 0]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.07, 0.09, 4.9, 6]} />
+              <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.35} />
             </mesh>
-            <mesh position={[0, 0.4, 0.19]}>
-              <sphereGeometry args={[0.15, 10, 10]} />
-              <meshStandardMaterial
-                ref={(mat) => {
-                  if (mat) (h.axis === 'ew' ? bulbsRef.current.ewRed : bulbsRef.current.nsRed).push(mat);
-                }}
-                color="#7f1d1d"
-                emissive="#ef4444"
-                emissiveIntensity={0.08}
-              />
-            </mesh>
-            <mesh position={[0, 0, 0.19]}>
-              <sphereGeometry args={[0.15, 10, 10]} />
-              <meshStandardMaterial
-                ref={(mat) => {
-                  if (mat) (h.axis === 'ew' ? bulbsRef.current.ewAmber : bulbsRef.current.nsAmber).push(mat);
-                }}
-                color="#78350f"
-                emissive="#f59e0b"
-                emissiveIntensity={0.08}
-              />
-            </mesh>
-            <mesh position={[0, -0.4, 0.19]}>
-              <sphereGeometry args={[0.15, 10, 10]} />
-              <meshStandardMaterial
-                ref={(mat) => {
-                  if (mat) (h.axis === 'ew' ? bulbsRef.current.ewGreen : bulbsRef.current.nsGreen).push(mat);
-                }}
-                color="#14532d"
-                emissive="#22c55e"
-                emissiveIntensity={0.08}
-              />
-            </mesh>
-          </group>
-        </RigidBody>
-      ))}
+            {/* Official BC Turn Restriction Sign mounted directly on the Traffic Signal Mast Arm! */}
+            {signKind && (
+              <mesh position={[-1.45, 5.55, 0.12]}>
+                <planeGeometry args={[0.92, 0.92]} />
+                <meshStandardMaterial
+                  map={getBCRoadSignTexture(signKind)}
+                  transparent
+                  side={THREE.DoubleSide}
+                  roughness={0.35}
+                />
+              </mesh>
+            )}
+            <group position={[-3.3, 5.65, 0.08]}>
+              <mesh>
+                <boxGeometry args={[0.72, 1.48, 0.08]} />
+                <meshStandardMaterial color="#facc15" roughness={0.4} />
+              </mesh>
+              <mesh position={[0, 0, 0.06]}>
+                <boxGeometry args={[0.52, 1.32, 0.22]} />
+                <meshStandardMaterial color="#18181b" roughness={0.6} />
+              </mesh>
+              <mesh position={[0, 0.4, 0.19]}>
+                <sphereGeometry args={[0.15, 10, 10]} />
+                <meshStandardMaterial
+                  ref={(mat) => {
+                    if (mat) (h.axis === 'ew' ? bulbsRef.current.ewRed : bulbsRef.current.nsRed).push(mat);
+                  }}
+                  color="#7f1d1d"
+                  emissive="#ef4444"
+                  emissiveIntensity={0.08}
+                />
+              </mesh>
+              <mesh position={[0, 0, 0.19]}>
+                <sphereGeometry args={[0.15, 10, 10]} />
+                <meshStandardMaterial
+                  ref={(mat) => {
+                    if (mat) (h.axis === 'ew' ? bulbsRef.current.ewAmber : bulbsRef.current.nsAmber).push(mat);
+                  }}
+                  color="#78350f"
+                  emissive="#f59e0b"
+                  emissiveIntensity={0.08}
+                />
+              </mesh>
+              <mesh position={[0, -0.4, 0.19]}>
+                <sphereGeometry args={[0.15, 10, 10]} />
+                <meshStandardMaterial
+                  ref={(mat) => {
+                    if (mat) (h.axis === 'ew' ? bulbsRef.current.ewGreen : bulbsRef.current.nsGreen).push(mat);
+                  }}
+                  color="#14532d"
+                  emissive="#22c55e"
+                  emissiveIntensity={0.08}
+                />
+              </mesh>
+            </group>
+          </RigidBody>
+        );
+      })}
     </group>
   );
 };
@@ -313,6 +337,10 @@ export const TrafficSignals3D: React.FC<TrafficSignals3DProps> = ({ intersection
   const [visibleInters, setVisibleInters] = useState<Array<{ inter: IntersectionNode; idx: number }>>(
     () => intersections.slice(0, 32).map((inter, idx) => ({ inter, idx }))
   );
+
+  useEffect(() => {
+    lastSamplePos.current = { x: 999999, z: 999999 };
+  }, [intersections]);
 
   useFrame(({ clock }) => {
     const px = liveWorldRefs.playerPos.x;

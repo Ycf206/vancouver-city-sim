@@ -177,8 +177,25 @@ export const TrafficDataPanel: React.FC = () => {
           </span>
         </div>
 
-        <div className="text-[11px] text-slate-300 bg-slate-900 p-2 rounded-lg border border-slate-800">
-          {openDataStatus}
+        <div className="text-[11px] text-slate-300 bg-slate-900 p-2 rounded-lg border border-slate-800 space-y-1">
+          <div>{openDataStatus}</div>
+          {activeMap.sourceMeta?.recordCounts && (
+            <div className="flex flex-wrap gap-1.5 text-[10px] font-mono text-slate-400">
+              <span>道路 {activeMap.sourceMeta.recordCounts.streets}</span>
+              <span>· 路口 {activeMap.intersections.length}</span>
+              <span>· 建築 {activeMap.sourceMeta.recordCounts.buildings}</span>
+              {activeMap.sourceMeta.recordCounts.sidewalks ? (
+                <span className="text-emerald-300">
+                  · 人行道 {activeMap.sourceMeta.recordCounts.sidewalks}
+                </span>
+              ) : null}
+              {activeMap.sourceMeta.recordCounts.turnRestrictions ? (
+                <span className="text-amber-300">
+                  · 轉彎限制 {activeMap.sourceMeta.recordCounts.turnRestrictions}
+                </span>
+              ) : null}
+            </div>
+          )}
         </div>
 
         <div className="space-y-2">
@@ -234,7 +251,7 @@ export const TrafficDataPanel: React.FC = () => {
 
         <details className="text-[10px] text-slate-400 bg-slate-950/60 rounded-lg p-2 border border-slate-800">
           <summary className="cursor-pointer text-slate-300 font-medium">
-            已配置 9 組 City of Vancouver Open Data API 端點
+            已配置 {Object.keys(VANCOUVER_OPENDATA_ENDPOINTS).length} 組 City of Vancouver Open Data API 端點 + 轉彎限制 GeoJSON
           </summary>
           <ul className="mt-1.5 space-y-1 font-mono text-[9.5px] break-all text-slate-400">
             {Object.entries(VANCOUVER_OPENDATA_ENDPOINTS).map(([k, url]) => (

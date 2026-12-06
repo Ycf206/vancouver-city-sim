@@ -273,8 +273,31 @@ export function getStopLineTexture(): THREE.CanvasTexture {
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
-  ctx.fillRect(10, 22, w - 20, h - 44);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.98)';
+  ctx.fillRect(6, 16, w - 12, h - 32);
+  const tex = finalizeTexture(canvas, false, 8);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/** Bold white "STOP" pavement stencil painted behind Stop Bars at STOP-sign intersections */
+export function getStopPavementTextTexture(): THREE.CanvasTexture {
+  const key = 'decal_stop_pavement_text';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+  ctx.font = '900 160px Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('STOP', w / 2, h / 2 + 6);
   const tex = finalizeTexture(canvas, false, 8);
   textureCache.set(key, tex);
   return tex;
@@ -447,7 +470,15 @@ export function getSpeedLimitSignTexture(limit: number): THREE.CanvasTexture {
  * Authentic BC/Vancouver Road Signs: MERGE, ONE WAY, SCHOOL ZONE 30, PEDESTRIAN CROSSING, YIELD
  */
 export function getBCRoadSignTexture(
-  kind: 'merge' | 'one_way' | 'school_zone' | 'pedestrian_crossing' | 'yield'
+  kind:
+    | 'merge'
+    | 'one_way'
+    | 'school_zone'
+    | 'pedestrian_crossing'
+    | 'yield'
+    | 'no_left_turn'
+    | 'no_right_turn'
+    | 'no_right_on_red'
 ): THREE.CanvasTexture {
   const key = `bc_sign_${kind}`;
   const cached = textureCache.get(key);
@@ -459,6 +490,69 @@ export function getBCRoadSignTexture(
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, size, size);
+
+  if (kind === 'no_left_turn' || kind === 'no_right_turn' || kind === 'no_right_on_red') {
+    // Official BC White Regulatory Prohibition Sign (Red circle + diagonal slash over turn arrow!)
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(14, 14, size - 28, size - 28);
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(18, 18, size - 36, size - 36);
+
+    const cy = kind === 'no_right_on_red' ? 104 : 128;
+    const isLeft = kind === 'no_left_turn';
+
+    // Black turn arrow
+    ctx.strokeStyle = '#0f172a';
+    ctx.fillStyle = '#0f172a';
+    ctx.lineWidth = 18;
+    ctx.lineCap = 'butt';
+    ctx.beginPath();
+    ctx.moveTo(isLeft ? 152 : 104, cy + 56);
+    ctx.lineTo(isLeft ? 152 : 104, cy - 8);
+    ctx.quadraticCurveTo(isLeft ? 152 : 104, cy - 28, isLeft ? 128 : 128, cy - 28);
+    ctx.lineTo(isLeft ? 98 : 158, cy - 28);
+    ctx.stroke();
+
+    ctx.beginPath();
+    if (isLeft) {
+      ctx.moveTo(64, cy - 28);
+      ctx.lineTo(106, cy - 54);
+      ctx.lineTo(106, cy - 2);
+    } else {
+      ctx.moveTo(192, cy - 28);
+      ctx.lineTo(150, cy - 54);
+      ctx.lineTo(150, cy - 2);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    // Red prohibition circle & diagonal slash
+    const r = kind === 'no_right_on_red' ? 68 : 80;
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 18;
+    ctx.beginPath();
+    ctx.arc(128, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(128 - r * 0.72, cy - r * 0.72);
+    ctx.lineTo(128 + r * 0.72, cy + r * 0.72);
+    ctx.stroke();
+
+    if (kind === 'no_right_on_red') {
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(28, 184, size - 56, 42);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 28px Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('ON RED', 128, 206);
+    }
+
+    const tex = finalizeTexture(canvas, false, 8);
+    textureCache.set(key, tex);
+    return tex;
+  }
 
   if (kind === 'merge' || kind === 'pedestrian_crossing') {
     // Yellow/Lime Diamond Warning Sign

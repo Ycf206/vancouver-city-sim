@@ -3,6 +3,8 @@ import { IntersectionNode, RoadMapData } from '../types/map';
 import { normalizeAngle } from '../utils/geoProjection';
 import { queryRoadSemantics, RoadSemanticMatch } from '../utils/roadGeometry';
 
+type CompassDir = 'NB' | 'SB' | 'EB' | 'WB';
+
 interface StopSignTracker {
   intersectionId: string;
   stoppedDuration: number;
@@ -10,17 +12,41 @@ interface StopSignTracker {
   evaluated: boolean;
 }
 
+interface RedLightStopTracker {
+  intersectionId: string;
+  stoppedDuration: number;
+  fullyStopped: boolean;
+}
+
+interface PendingRightOnRed {
+  inter: IntersectionNode;
+  dir: CompassDir;
+  stoppedFirst: boolean;
+  hadSignal: boolean;
+}
+
+function getCompassApproach(vfx: number, vfz: number): CompassDir {
+  if (Math.abs(vfz) >= Math.abs(vfx)) {
+    return vfz < 0 ? 'NB' : 'SB';
+  }
+  return vfx > 0 ? 'EB' : 'WB';
+}
+
 /**
  * Stateful ICBC Real-Time Rule Evaluator.
- * Runs inside the simulation tick (throttled ~10 Hz) to detect Vancouver ICBC road test errors.
+ * Runs inside the simulation tick (throttled ~10 Hz) to detect Vancouver ICBC road test errors,
+ * including BC Right-Turn-on-Red rules and City of Vancouver official Turn Restrictions.
  */
 export class ICBCRuleEvaluator {
   private lastRoadId: string | null = null;
   private lastLaneSign = 0;
   private lastInIntersection = false;
   private entryHeadingY = 0;
+  private entryApproachDir: CompassDir = 'NB';
   private entryIntersection: IntersectionNode | null = null;
   private stopTracker: StopSignTracker | null = null;
+  private redLightStopTracker: RedLightStopTracker | null = null;
+  private pendingRightOnRed: PendingRightOnRed | null = null;
   private doubleYellowTimer = 0;
   private laneDriftTimer = 0;
   private speedingTimer = 0;
@@ -32,7 +58,10 @@ export class ICBCRuleEvaluator {
     this.lastLaneSign = 0;
     this.lastInIntersection = false;
     this.entryIntersection = null;
+    this.entryApproachDir = 'NB';
     this.stopTracker = null;
+    this.redLightStopTracker = null;
+    this.pendingRightOnRed = null;
     this.doubleYellowTimer = 0;
     this.laneDriftTimer = 0;
     this.speedingTimer = 0;
@@ -177,19 +206,20 @@ export class ICBCRuleEvaluator {
       this.lastRoadId = sem.road.id;
     }
 
-    // 7. Stop Sign Approach & Complete Stop Tracking
+    // 7. Stop Sign & Traffic Signal (incl. BC Right-Turn-on-Red & Official Turn Restrictions)
     const inter = sem.nearestIntersection;
     if (inter) {
       const vfx = -Math.sin(rotY);
       const vfz = -Math.cos(rotY);
       const travelAxis: 'ns' | 'ew' = Math.abs(vfz) >= Math.abs(vfx) ? 'ns' : 'ew';
+      const approachDir = getCompassApproach(vfx, vfz);
 
       const mustStopAtSign =
         inter.controlType === 'all_way_stop' ||
         (inter.controlType === 'two_way_stop' && inter.stopAxis === travelAxis);
 
-      const stopZoneOuter = inter.setback + 8.5;
-      const stopZoneInner = inter.setback + 0.5;
+      const stopZoneOuter = inter.setback + 9.5;
+      const stopZoneInner = inter.setback + 0.4;
 
       if (mustStopAtSign && sem.distanceToIntersection <= stopZoneOuter && sem.distanceToIntersection >= stopZoneInner) {
         if (!this.stopTracker || this.stopTracker.intersectionId !== inter.id) {
@@ -208,7 +238,7 @@ export class ICBCRuleEvaluator {
         }
       }
 
-      // Check Stop Position: stopped past the stop line onto crosswalk at red light
+      // Track complete stop before RED light (required before performing legal BC Right Turn on Red!)
       const sig = liveWorldRefs.signals.get(inter.id);
       if (
         sig &&
@@ -217,6 +247,33 @@ export class ICBCRuleEvaluator {
         const aspect = travelAxis === 'ns' ? sig.nsAspect : sig.ewAspect;
         if (
           aspect === 'red' &&
+          sem.distanceToIntersection <= inter.setback + 11.0 &&
+          sem.distanceToIntersection >= inter.setback + 0.3
+        ) {
+          if (!this.redLightStopTracker || this.redLightStopTracker.intersectionId !== inter.id) {
+            this.redLightStopTracker = {
+              intersectionId: inter.id,
+              stoppedDuration: 0,
+              fullyStopped: false,
+            };
+          }
+          if (speedKmh < 0.8) {
+            this.redLightStopTracker.stoppedDuration += dt;
+            if (this.redLightStopTracker.stoppedDuration >= 0.75) {
+              this.redLightStopTracker.fullyStopped = true;
+            }
+          }
+        }
+
+        // Check Stop Position: stopped past the stop line onto crosswalk at red light
+        // (Allow brief creeping forward to check cross-traffic if already fully stopped for legal Right-on-Red)
+        const legalRightCreep =
+          t.turnSignal === 'right' &&
+          this.redLightStopTracker?.intersectionId === inter.id &&
+          this.redLightStopTracker.fullyStopped;
+        if (
+          aspect === 'red' &&
+          !legalRightCreep &&
           speedKmh < 1.5 &&
           sem.distanceToIntersection < inter.setback + 1.1 &&
           sem.distanceToIntersection > inter.setback - 2.2
@@ -235,20 +292,62 @@ export class ICBCRuleEvaluator {
       // Detect entering intersection box!
       if (sem.inIntersectionBox && !this.lastInIntersection) {
         this.entryHeadingY = rotY;
+        this.entryApproachDir = approachDir;
         this.entryIntersection = inter;
+        this.pendingRightOnRed = null;
 
-        // A) Check Red Light / Amber Light violation
+        // A) Check Red Light (with BC Legal Right-Turn-on-Red!) / Amber Light violation
         if (sig && (inter.controlType === 'traffic_signal' || inter.controlType === 'pedestrian_signal')) {
           const aspect = travelAxis === 'ns' ? sig.nsAspect : sig.ewAspect;
-          if (aspect === 'red' && speedKmh > 5) {
-            store.recordICBCIncident({
-              itemKey: 'rp_fails_yield',
-              titleZh: `衝紅燈！(${inter.name})`,
-              titleEn: 'Red Light Violation (V)',
-              tipZh: '衝紅燈屬交通違例 (Violation)，ICBC 路試會即時判定不合格！見黃燈即應準備減速停定。',
-              severity: 'violation',
-              location: inter.name,
-            });
+          if (aspect === 'red' && speedKmh > 3) {
+            const rightRestr = inter.rightRestrictions?.[approachDir];
+            const upperRR = rightRestr?.toUpperCase() || '';
+            const blocksRightOnRed =
+              Boolean(rightRestr) && (upperRR.includes('NRTOR') || upperRR.includes('NRT'));
+            const wantsRightTurn = t.turnSignal === 'right' || t.steeringAngle < -0.18;
+
+            if (wantsRightTurn) {
+              if (blocksRightOnRed) {
+                store.recordICBCIncident({
+                  itemKey: 'rt_fails_yield',
+                  titleZh: `違反禁止紅燈右轉標誌 (${inter.name})`,
+                  titleEn: 'No Right Turn on Red Violation (V)',
+                  tipZh: `此路口設有官方限制標誌（${approachDir}: ${rightRestr}），紅燈期間嚴禁右轉！`,
+                  severity: 'violation',
+                  location: inter.name,
+                });
+              } else {
+                // Legal BC Right Turn on Red! Must have come to a complete stop first behind the stop line.
+                const stoppedFirst =
+                  this.redLightStopTracker?.intersectionId === inter.id &&
+                  this.redLightStopTracker.fullyStopped;
+                this.pendingRightOnRed = {
+                  inter,
+                  dir: approachDir,
+                  stoppedFirst,
+                  hadSignal: t.turnSignal === 'right',
+                };
+                if (!stoppedFirst) {
+                  store.recordICBCIncident({
+                    itemKey: 'rt_rolling_stop',
+                    titleZh: `紅燈右轉未先完全停定 (Rolling Stop on Red)`,
+                    titleEn: 'Right Turn on Red Without Complete Stop',
+                    tipZh: '卑詩省允許紅燈右轉，但必須先在白色停車線前完全停定至 0 km/h、望右盲點 (C) 並禮讓行人與橫向車流，才可安全右轉！',
+                    severity: 'major',
+                    location: inter.name,
+                  });
+                }
+              }
+            } else {
+              store.recordICBCIncident({
+                itemKey: 'rp_fails_yield',
+                titleZh: `衝紅燈！(${inter.name})`,
+                titleEn: 'Red Light Violation (V)',
+                tipZh: '衝紅燈屬交通違例 (Violation)，ICBC 路試會即時判定不合格！只有無禁止標誌且完全停定後，方可打右燈 (E) 安全紅燈右轉。',
+                severity: 'violation',
+                location: inter.name,
+              });
+            }
           } else if (aspect === 'amber' && speedKmh > 12 && sig.secondsRemaining < 1.8) {
             store.recordICBCIncident({
               itemKey: 'lt_amber_light',
@@ -279,14 +378,43 @@ export class ICBCRuleEvaluator {
         }
       }
 
-      // Detect exiting intersection box -> Check if driver made a Left or Right Turn!
+      // Detect exiting intersection box -> Verify Right-on-Red completion, Official Turn Restrictions & Turn Skills!
       if (!sem.inIntersectionBox && this.lastInIntersection && this.entryIntersection) {
         const turnDelta = normalizeAngle(rotY - this.entryHeadingY);
         const turnDeg = (turnDelta * 180) / Math.PI;
         const now = Date.now();
+        const entryInter = this.entryIntersection;
+        const entryDir = this.entryApproachDir;
+
+        // 1) Resolve Pending BC Right-Turn-on-Red
+        if (this.pendingRightOnRed) {
+          if (turnDeg > -45) {
+            // Driver entered on RED with right blinker/steering, then drove STRAIGHT or LEFT instead of right!
+            store.recordICBCIncident({
+              itemKey: 'rp_fails_yield',
+              titleZh: `衝紅燈！(${this.pendingRightOnRed.inter.name})`,
+              titleEn: 'Red Light Violation - Proceeded Straight/Left on Red (V)',
+              tipZh: '紅燈期間僅允許完全停定後安全右轉，直行或左轉均屬嚴重衝紅燈違規 (Violation)！',
+              severity: 'violation',
+              location: this.pendingRightOnRed.inter.name,
+            });
+          }
+          this.pendingRightOnRed = null;
+        }
 
         if (turnDeg > 52) {
           // Completed a LEFT TURN (+rotY is counter-clockwise = Left!)
+          const leftRestr = entryInter.leftRestrictions?.[entryDir];
+          if (leftRestr) {
+            store.recordICBCIncident({
+              itemKey: 'lt_improper_turn',
+              titleZh: `違反禁止左轉標誌 (${entryInter.name})`,
+              titleEn: `Prohibited Left Turn Violation (${entryDir}: ${leftRestr})`,
+              tipZh: `溫哥華官方轉彎限制：此路口 ${entryDir} 方向設有「禁止左轉」(${leftRestr})，違規左轉將即時不合格 (V)！`,
+              severity: 'violation',
+              location: entryInter.name,
+            });
+          }
           if (t.turnSignal !== 'left') {
             store.recordICBCIncident({
               itemKey: 'lt_signal',
@@ -294,7 +422,7 @@ export class ICBCRuleEvaluator {
               titleEn: 'Left Turn - No Signal',
               tipZh: '左轉進入路口前應提早打左指揮燈 (Q)。',
               severity: 'minor',
-              location: this.entryIntersection.name,
+              location: entryInter.name,
             });
           }
           if (now - t.lastLeftShoulderCheckAt > 7500) {
@@ -304,13 +432,25 @@ export class ICBCRuleEvaluator {
               titleEn: 'Left Turn - Insufficient Observation',
               tipZh: '左轉前必須觀察左盲點 (Z) 及斑馬線行人。',
               severity: 'major',
-              location: this.entryIntersection.name,
+              location: entryInter.name,
             });
           }
           // Auto-cancel left turn signal after completing left turn
           if (t.turnSignal === 'left') store.setTurnSignal('off');
         } else if (turnDeg < -52) {
           // Completed a RIGHT TURN (-rotY is clockwise = Right!)
+          const rightRestr = entryInter.rightRestrictions?.[entryDir];
+          const upperRR = rightRestr?.toUpperCase() || '';
+          if (rightRestr && upperRR.includes('NRT') && !upperRR.includes('NRTOR')) {
+            store.recordICBCIncident({
+              itemKey: 'rt_improper_turn',
+              titleZh: `違反禁止右轉標誌 (${entryInter.name})`,
+              titleEn: `Prohibited Right Turn Violation (${entryDir}: ${rightRestr})`,
+              tipZh: `溫哥華官方轉彎限制：此路口 ${entryDir} 方向設有「禁止右轉」(${rightRestr})，違規右轉屬交通違例 (V)！`,
+              severity: 'violation',
+              location: entryInter.name,
+            });
+          }
           if (t.turnSignal !== 'right') {
             store.recordICBCIncident({
               itemKey: 'rt_signal',
@@ -318,7 +458,7 @@ export class ICBCRuleEvaluator {
               titleEn: 'Right Turn - No Signal',
               tipZh: '右轉前應提早打右指揮燈 (E)。',
               severity: 'minor',
-              location: this.entryIntersection.name,
+              location: entryInter.name,
             });
           }
           if (now - t.lastRightShoulderCheckAt > 7500) {
@@ -328,13 +468,14 @@ export class ICBCRuleEvaluator {
               titleEn: 'Right Turn - Missed Right Shoulder Check',
               tipZh: '溫哥華右轉必考重點：右轉前必須做右盲點檢查 (按 C 或拖曳滑鼠) 提防單車徑單車！',
               severity: 'major',
-              location: this.entryIntersection.name,
+              location: entryInter.name,
             });
           }
           // Auto-cancel right turn signal after completing right turn
           if (t.turnSignal === 'right') store.setTurnSignal('off');
         }
         this.entryIntersection = null;
+        this.redLightStopTracker = null;
       }
 
       this.lastInIntersection = sem.inIntersectionBox;
