@@ -120,24 +120,9 @@ interface SignalBulbRefs {
   nsGreen: THREE.MeshStandardMaterial[];
 }
 
-/**
- * Computes exact sidewalk corner coordinates for an intersection pole (Signal or Stop Sign)
- * using road-width-aware ewHalfW/nsHalfW + spatial.pushOffRoads so ZERO poles EVER stand
- * on asphalt or green bike lanes!
- */
-function placeCornerOnSidewalk(
-  inter: IntersectionNode,
-  signX: 1 | -1,
-  signZ: 1 | -1,
-  spatial: MapSpatialIndex,
-  extraSetback = 1.2
-): [number, number] {
-  const offX = Math.max(inter.nsHalfW ?? inter.setback - 1.5, 4.5) + extraSetback;
-  const offZ = Math.max(inter.ewHalfW ?? inter.setback - 1.5, 4.5) + extraSetback;
-  const candX = inter.x + signX * offX;
-  const candZ = inter.z + signZ * offZ;
-  const pushed = spatial.pushOffRoads(candX, candZ, inter.x, inter.z, 0.85, 11);
-  return [pushed.x - inter.x, pushed.z - inter.z];
+function compassFromIncoming(inTx: number, inTz: number): 'NB' | 'SB' | 'EB' | 'WB' {
+  if (Math.abs(inTz) >= Math.abs(inTx)) return inTz < 0 ? 'NB' : 'SB';
+  return inTx > 0 ? 'EB' : 'WB';
 }
 
 const SignalizedIntersection: React.FC<{
@@ -187,17 +172,82 @@ const SignalizedIntersection: React.FC<{
     applyAspect(state.nsAspect, bulbsRef.current.nsRed, bulbsRef.current.nsAmber, bulbsRef.current.nsGreen);
   });
 
+  /**
+   * TRUE GEOMETRIC CORNER BISECTOR PLACEMENT (Fixes Screenshots 1 & 6 — Downtown 45° streets & angled junctions!):
+   * Computes exact sidewalk corners strictly BETWEEN actual outgoing road arms, pushes clear of ALL roads
+   * & intersection aprons via spatial.pushOffRoads, and SKIPS any corner that cannot clear asphalt!
+   */
   const heads = useMemo(() => {
-    const specs: Array<{ key: string; dir: 'EB' | 'WB' | 'NB' | 'SB'; axis: 'ew' | 'ns'; sx: 1 | -1; sz: 1 | -1; rotY: number }> = [
+    const arms = spatial.getConnectedArms(inter.id);
+    const out: Array<{
+      key: string;
+      dir: 'EB' | 'WB' | 'NB' | 'SB';
+      axis: 'ew' | 'ns';
+      polePos: [number, number, number];
+      rotY: number;
+    }> = [];
+
+    if (arms.length >= 2) {
+      const sorted = [...arms].sort((a, b) => a.angle - b.angle);
+      for (let i = 0; i < sorted.length && out.length < 4; i++) {
+        const a0 = sorted[i];
+        const a1 = sorted[(i + 1) % sorted.length];
+        let gap = a1.angle - a0.angle;
+        if (gap <= 0) gap += Math.PI * 2;
+        if (gap < 0.65) continue; // Tight acute gore — never squeeze a pole inside a narrow merge!
+
+        const midA = a0.angle + gap * 0.5;
+        const maxHW = Math.max(a0.halfW, a1.halfW, 4.5);
+        const cornerR = Math.max(
+          inter.setback + 1.55,
+          maxHW / Math.sin(Math.min(Math.PI / 2, gap * 0.5)) + 1.5
+        );
+        const candX = inter.x + Math.cos(midA) * cornerR;
+        const candZ = inter.z + Math.sin(midA) * cornerR;
+        const placed = spatial.pushOffRoads(candX, candZ, inter.x, inter.z, 1.0, 16);
+        if (!placed.clear) continue;
+
+        // Orient mast arm facing oncoming traffic along arm a0 (approaching from -a0.outT -> faces +a0.outT!)
+        const inTx = -a0.outTx;
+        const inTz = -a0.outTz;
+        const axis: 'ew' | 'ns' = Math.abs(inTz) >= Math.abs(inTx) ? 'ns' : 'ew';
+        const dir = compassFromIncoming(inTx, inTz);
+        // Mesh mast arm extends along local -X, bulbs face local +Z -> orient local +Z toward approaching drivers (along a0.outT)!
+        const rotY = Math.atan2(a0.outTx, a0.outTz);
+
+        out.push({
+          key: `arm_${i}`,
+          dir,
+          axis,
+          polePos: [placed.x - inter.x, 0, placed.z - inter.z],
+          rotY,
+        });
+      }
+      return out;
+    }
+
+    // Fallback for tiny synthetic preset maps without arm links
+    const offX = Math.max(inter.nsHalfW ?? inter.setback - 1, 5.0) + 1.4;
+    const offZ = Math.max(inter.ewHalfW ?? inter.setback - 1, 5.0) + 1.4;
+    const fallbacks: Array<{ key: string; dir: 'EB' | 'WB' | 'NB' | 'SB'; axis: 'ew' | 'ns'; sx: number; sz: number; rotY: number }> = [
       { key: 'eb', dir: 'EB', axis: 'ew', sx: 1, sz: 1, rotY: -Math.PI / 2 },
       { key: 'wb', dir: 'WB', axis: 'ew', sx: -1, sz: -1, rotY: Math.PI / 2 },
       { key: 'nb', dir: 'NB', axis: 'ns', sx: 1, sz: -1, rotY: 0 },
       { key: 'sb', dir: 'SB', axis: 'ns', sx: -1, sz: 1, rotY: Math.PI },
     ];
-    return specs.map((s) => {
-      const [lx, lz] = placeCornerOnSidewalk(inter, s.sx, s.sz, spatial, 1.15);
-      return { ...s, polePos: [lx, 0, lz] as [number, number, number] };
-    });
+    for (const f of fallbacks) {
+      const placed = spatial.pushOffRoads(inter.x + f.sx * offX, inter.z + f.sz * offZ, inter.x, inter.z, 1.0, 14);
+      if (placed.clear) {
+        out.push({
+          key: f.key,
+          dir: f.dir,
+          axis: f.axis,
+          polePos: [placed.x - inter.x, 0, placed.z - inter.z],
+          rotY: f.rotY,
+        });
+      }
+    }
+    return out;
   }, [inter, spatial]);
 
   const getRestrictionSignKind = (dir: 'EB' | 'WB' | 'NB' | 'SB'): RoadSignKind | null => {
@@ -230,15 +280,16 @@ const SignalizedIntersection: React.FC<{
               <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.35} />
             </mesh>
             {signKind && (
-              <mesh position={[-1.55, 5.55, 0.12]}>
-                <planeGeometry args={[0.92, 0.92]} />
-                <meshStandardMaterial
-                  map={getBCRoadSignTexture(signKind)}
-                  transparent
-                  side={THREE.DoubleSide}
-                  roughness={0.35}
-                />
-              </mesh>
+              <group position={[-1.55, 5.55, 0.12]}>
+                <mesh>
+                  <planeGeometry args={[0.92, 0.92]} />
+                  <meshStandardMaterial map={getBCRoadSignTexture(signKind)} transparent roughness={0.35} />
+                </mesh>
+                <mesh position={[0, 0, -0.02]}>
+                  <boxGeometry args={[0.88, 0.88, 0.02]} />
+                  <meshStandardMaterial color="#94a3b8" roughness={0.5} />
+                </mesh>
+              </group>
             )}
             <group position={[-3.5, 5.65, 0.08]}>
               <mesh>
@@ -298,30 +349,49 @@ const StopSignIntersection: React.FC<{
   const stopTex = useMemo(() => getStopSignTexture(), []);
   const registerCollision = useSimStore((s) => s.registerCollision);
 
-  // Every STOP sign pole is placed strictly ON THE CONCRETE SIDEWALK corner behind the curb!
-  const corners = useMemo(() => {
+  /**
+   * Places each STOP sign strictly on the RIGHT-HAND SIDEWALK of each controlled approaching arm,
+   * facing directly toward the approaching driver with a metallic backing plate (never backwards "POTS"!).
+   */
+  const posts = useMemo(() => {
     const out: Array<{ key: string; pos: [number, number, number]; rotY: number }> = [];
+    const arms = spatial.getConnectedArms(inter.id);
     const hasEW = inter.controlType === 'all_way_stop' || inter.stopAxis === 'ew';
     const hasNS = inter.controlType === 'all_way_stop' || inter.stopAxis === 'ns';
 
-    if (hasEW) {
-      const [lx1, lz1] = placeCornerOnSidewalk(inter, -1, 1, spatial, 1.35);
-      const [lx2, lz2] = placeCornerOnSidewalk(inter, 1, -1, spatial, 1.35);
-      out.push({ key: 'ew_eb', pos: [lx1, 0, lz1], rotY: -Math.PI / 2 });
-      out.push({ key: 'ew_wb', pos: [lx2, 0, lz2], rotY: Math.PI / 2 });
-    }
-    if (hasNS) {
-      const [lx3, lz3] = placeCornerOnSidewalk(inter, -1, -1, spatial, 1.35);
-      const [lx4, lz4] = placeCornerOnSidewalk(inter, 1, 1, spatial, 1.35);
-      out.push({ key: 'ns_sb', pos: [lx3, 0, lz3], rotY: Math.PI });
-      out.push({ key: 'ns_nb', pos: [lx4, 0, lz4], rotY: 0 });
+    for (let i = 0; i < arms.length; i++) {
+      const arm = arms[i];
+      // Skip one-way outgoing arms (no traffic approaches the intersection from them!)
+      if (arm.road.oneway && arm.startsHere) continue;
+
+      const armAxis: 'ns' | 'ew' = Math.abs(arm.outTz) >= Math.abs(arm.outTx) ? 'ns' : 'ew';
+      if (armAxis === 'ew' && !hasEW) continue;
+      if (armAxis === 'ns' && !hasNS) continue;
+
+      // Approaching driver travels INWARD along (-outTx, -outTz); driver's RIGHT side is (outTz, -outTx)
+      const rightX = arm.outTz;
+      const rightZ = -arm.outTx;
+      const anchorX = inter.x + arm.outTx * (inter.setback + 3.4);
+      const anchorZ = inter.z + arm.outTz * (inter.setback + 3.4);
+      const candX = anchorX + rightX * (arm.halfW + 1.15);
+      const candZ = anchorZ + rightZ * (arm.halfW + 1.15);
+      const placed = spatial.pushOffRoads(candX, candZ, anchorX, anchorZ, 0.85, 12);
+      if (!placed.clear) continue;
+
+      // Plane front (+Z) faces outward along (arm.outTx, arm.outTz) directly toward oncoming driver!
+      const rotY = Math.atan2(arm.outTx, arm.outTz);
+      out.push({
+        key: `stop_${i}`,
+        pos: [placed.x - inter.x, 0, placed.z - inter.z],
+        rotY,
+      });
     }
     return out;
   }, [inter, spatial]);
 
   return (
     <group position={[inter.x, baseY, inter.z]}>
-      {corners.map((c) => (
+      {posts.map((c) => (
         <RigidBody
           key={c.key}
           type="fixed"
@@ -334,9 +404,15 @@ const StopSignIntersection: React.FC<{
             <cylinderGeometry args={[0.04, 0.04, 3.0, 6]} />
             <meshStandardMaterial color="#94a3b8" metalness={0.6} roughness={0.4} />
           </mesh>
-          <mesh position={[0, 2.45, 0.045]}>
+          {/* Front STOP face (FrontSide ONLY — never mirrored "POTS" from behind!) */}
+          <mesh position={[0, 2.45, 0.05]}>
             <planeGeometry args={[0.88, 0.88]} />
-            <meshStandardMaterial map={stopTex} transparent side={THREE.DoubleSide} roughness={0.4} />
+            <meshStandardMaterial map={stopTex} transparent side={THREE.FrontSide} roughness={0.4} />
+          </mesh>
+          {/* Solid octagonal aluminum backing plate visible from behind */}
+          <mesh position={[0, 2.45, 0.035]} rotation={[Math.PI / 2, Math.PI / 8, 0]}>
+            <cylinderGeometry args={[0.42, 0.42, 0.02, 8]} />
+            <meshStandardMaterial color="#94a3b8" metalness={0.55} roughness={0.5} />
           </mesh>
           {inter.controlType === 'all_way_stop' && (
             <mesh position={[0, 1.88, 0.045]}>
@@ -350,10 +426,6 @@ const StopSignIntersection: React.FC<{
   );
 };
 
-/**
- * Spatial-hashed Traffic Signals & STOP Signs:
- * O(1) lookup of closest 28 intersections within 270m of player across all 5,979 City of Vancouver intersections!
- */
 export const TrafficSignals3D: React.FC<TrafficSignals3DProps> = ({ mapData }) => {
   const mode = useSimStore((s) => s.mode);
   const enableHills = useSimStore((s) => s.settings.enableHills);
@@ -378,7 +450,6 @@ export const TrafficSignals3D: React.FC<TrafficSignals3DProps> = ({ mapData }) =
     const pz = liveWorldRefs.playerPos.z;
     const elapsed = clock.getElapsedTime();
 
-    // Update signal phase states for all nearby intersections (for HUD mini-map, AI cars & ICBC evaluator!)
     const nearSignals = spatial.queryIntersectionsInRadius(px, pz, 480);
     for (let i = 0; i < nearSignals.length; i++) {
       const inter = nearSignals[i];

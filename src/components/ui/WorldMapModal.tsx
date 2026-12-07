@@ -15,7 +15,7 @@ import { Vec2 } from '../../types/map';
 import { AddressSearchBar } from './AddressSearchBar';
 
 const ROUTE_COLORS: Array<{ hex: '#d946ef' | '#22d3ee' | '#facc15'; label: string }> = [
-  { hex: '#d946ef', label: 'GTA 霓虹紫' },
+  { hex: '#d946ef', label: '霓虹紫' },
   { hex: '#22d3ee', label: '極光青藍' },
   { hex: '#facc15', label: '黃金路線' },
 ];
@@ -300,33 +300,84 @@ export const WorldMapModal: React.FC = () => {
       ctx.stroke();
     };
 
-    const resW = Math.max(0.85, Math.min(5.5, 4.2 * pxPerMeter));
-    const colW = Math.max(1.3, Math.min(7.2, 5.8 * pxPerMeter));
-    const artW = Math.max(2.1, Math.min(11.0, 9.5 * pxPerMeter));
+    const resW = Math.max(0.8, Math.min(5.2, 4.0 * pxPerMeter));
+    const colW = Math.max(1.2, Math.min(6.8, 5.4 * pxPerMeter));
+    const artW = Math.max(1.9, Math.min(10.5, 8.8 * pxPerMeter));
 
-    drawRoadLayer((r) => r.highway === 'residential' && r.cycleway !== 'lane' && r.cycleway !== 'protected', '#334155', resW);
-    drawRoadLayer((r) => (r.highway === 'tertiary' || r.highway === 'oneway') && r.cycleway !== 'lane' && r.cycleway !== 'protected', '#4e6078', colW);
-    drawRoadLayer((r) => (r.highway === 'primary' || r.highway === 'secondary') && r.cycleway !== 'lane' && r.cycleway !== 'protected', '#7b8fa8', artW);
-    // Real Active Painted / Protected Bikeways in crisp emerald!
-    drawRoadLayer((r) => r.cycleway === 'lane' || r.cycleway === 'protected', '#16a34a', Math.max(2.2, colW * 1.05));
+    // Base road network (dimmed cleanly so official Vancouver Bikeways overlay pops like the OpenData map!)
+    drawRoadLayer((r) => !r.bridge && r.highway === 'residential', '#263348', resW);
+    drawRoadLayer((r) => !r.bridge && (r.highway === 'tertiary' || r.highway === 'oneway'), '#3b4c66', colW);
+    drawRoadLayer((r) => !r.bridge && (r.highway === 'primary' || r.highway === 'secondary'), '#5c708a', artW);
+
+    // Bridges & overpasses drawn cleanly on top of surface streets with dark casing
+    drawRoadLayer((r) => Boolean(r.bridge), '#09111f', artW + 2.4);
+    drawRoadLayer((r) => Boolean(r.bridge), '#7c93b0', artW);
 
     // Subtle yellow centerline on arterials when zoomed in
     if (viewMetersW < 2600) {
       drawRoadLayer(
         (r) => !r.oneway && (r.highway === 'primary' || r.highway === 'secondary'),
-        'rgba(245, 158, 11, 0.55)',
+        'rgba(245, 158, 11, 0.5)',
         Math.max(0.8, 0.85 * pxPerMeter)
       );
     }
 
-    // 3. Official Vancouver Marked Crosswalks (when zoomed < 2.2km)
-    if (viewMetersW < 2200 && activeMap.crosswalks?.length) {
-      ctx.fillStyle = '#e2e8f0';
+    // 2B. EXACT Official City of Vancouver OpenData Bikeways Overlay (3,726 Active polylines!)
+    if (activeMap.bikewayLines && activeMap.bikewayLines.length > 0) {
+      const bikeW = Math.max(1.75, Math.min(5.2, 2.8 * pxPerMeter + 1.25));
+      const bikeLayers: Array<{ type: 'local' | 'shared' | 'painted' | 'protected'; color: string; width: number }> = [
+        { type: 'local', color: '#cbd5e1', width: bikeW * 0.92 },
+        { type: 'shared', color: '#fb7185', width: bikeW },
+        { type: 'painted', color: '#38bdf8', width: bikeW * 1.08 },
+        { type: 'protected', color: '#22c55e', width: bikeW * 1.2 },
+      ];
+      for (const layer of bikeLayers) {
+        ctx.strokeStyle = layer.color;
+        ctx.lineWidth = layer.width;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (let i = 0; i < activeMap.bikewayLines.length; i++) {
+          const bw = activeMap.bikewayLines[i];
+          if (bw.type !== layer.type || bw.points.length < 2) continue;
+          const p0 = bw.points[0];
+          const pLast = bw.points[bw.points.length - 1];
+          if (
+            Math.max(p0.x, pLast.x) < viewMinX - 180 ||
+            Math.min(p0.x, pLast.x) > viewMaxX + 180 ||
+            Math.max(p0.z, pLast.z) < viewMinZ - 180 ||
+            Math.min(p0.z, pLast.z) > viewMaxZ + 180
+          ) {
+            continue;
+          }
+          const [sx0, sy0] = worldToScreen(p0.x, p0.z);
+          ctx.moveTo(sx0, sy0);
+          for (let k = 1; k < bw.points.length; k++) {
+            const [sx, sy] = worldToScreen(bw.points[k].x, bw.points[k].z);
+            ctx.lineTo(sx, sy);
+          }
+        }
+        ctx.stroke();
+      }
+    } else {
+      // Fallback for small preset/tester maps without separate bikewayLines
+      drawRoadLayer((r) => r.cycleway === 'lane' || r.cycleway === 'protected', '#22c55e', Math.max(2.2, colW * 1.05));
+    }
+
+    // 3. Official Vancouver Marked Crosswalks — rendered as CRISP CIRCULAR POINT DOTS (NOT lines/bars!)
+    if (viewMetersW < 4200 && activeMap.crosswalks?.length) {
+      const dotR = Math.max(2.0, Math.min(4.0, viewMetersW > 2200 ? 2.2 : 3.2));
       for (let i = 0; i < activeMap.crosswalks.length; i++) {
         const cw = activeMap.crosswalks[i];
         if (cw.x < viewMinX || cw.x > viewMaxX || cw.z < viewMinZ || cw.z > viewMaxZ) continue;
         const [sx, sy] = worldToScreen(cw.x, cw.z);
-        ctx.fillRect(sx - 2.5, sy - 1.5, 5, 3);
+        ctx.beginPath();
+        ctx.arc(sx, sy, dotR, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
       }
     }
 
@@ -400,7 +451,7 @@ export const WorldMapModal: React.FC = () => {
       }
     }
 
-    // 5. Glowing GTA GPS Route Line
+    // 5. Glowing GPS Navigation Route Line
     if (activeRoute && activeRoute.points.length >= 2) {
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
@@ -543,7 +594,7 @@ export const WorldMapModal: React.FC = () => {
           <div className="flex items-center gap-2.5">
             <MapIcon className="w-5 h-5 text-fuchsia-400" />
             <div>
-              <h2 className="text-sm font-bold">全溫哥華市互動導航地圖 (GTA GPS 模式)</h2>
+              <h2 className="text-sm font-bold">全溫哥華市互動導航地圖</h2>
               <p className="text-[11px] text-slate-400">
                 涵蓋溫哥華市全境（不含 North Van／Richmond／Burnaby）· 滾輪或 +/- 縮放、拖曳瀏覽、單擊設導航路線
               </p>
@@ -561,7 +612,7 @@ export const WorldMapModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Interactive 60 FPS Canvas GTA Map */}
+        {/* Interactive 60 FPS Canvas Map */}
         <div ref={containerRef} className="relative flex-1 bg-[#09111f] overflow-hidden">
           <canvas
             ref={canvasRef}
@@ -616,16 +667,25 @@ export const WorldMapModal: React.FC = () => {
             </button>
           </div>
 
-          {/* Map Legend — Traffic Lights & STOP Signs CLEARLY SEPARATED (Item #5)! */}
-          <div className="absolute left-3 bottom-3 rounded-xl bg-[#0b1220] border border-slate-700 px-3 py-2 text-[11px] flex flex-wrap items-center gap-3 shadow-lg">
+          {/* Map Legend — Official Bikeways Categories, Traffic Lights, STOP Signs & Crosswalk Point Dots */}
+          <div className="absolute left-3 bottom-3 rounded-xl bg-[#0b1220] border border-slate-700 px-3 py-2 text-[11px] flex flex-wrap items-center gap-x-3 gap-y-1.5 shadow-lg max-w-[92%]">
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-sky-400 border border-white" /> 我的車輛
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-yellow-400" /> AI 車流
             </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-3.5 h-1.5 rounded bg-emerald-500" /> 真實單車徑
+            <span className="flex items-center gap-1.5 text-emerald-300">
+              <span className="w-3.5 h-1.5 rounded bg-[#22c55e]" /> 實體單車徑
+            </span>
+            <span className="flex items-center gap-1.5 text-sky-300">
+              <span className="w-3.5 h-1.5 rounded bg-[#38bdf8]" /> 劃線單車道
+            </span>
+            <span className="flex items-center gap-1.5 text-slate-300">
+              <span className="w-3.5 h-1 rounded bg-[#cbd5e1]" /> 社區單車街
+            </span>
+            <span className="flex items-center gap-1.5 text-rose-300">
+              <span className="w-3.5 h-1 rounded bg-[#fb7185]" /> 共用單車道
             </span>
             <span className="flex items-center gap-1.5 text-emerald-300">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-1 ring-emerald-200" /> 交通燈
@@ -641,8 +701,8 @@ export const WorldMapModal: React.FC = () => {
               </svg>
               STOP 標誌
             </span>
-            <span className="flex items-center gap-1.5 text-slate-200">
-              <span className="w-3 h-1.5 bg-slate-200 rounded-[1px]" /> 斑馬線
+            <span className="flex items-center gap-1.5 text-slate-100">
+              <span className="w-2.5 h-2.5 rounded-full bg-white border-2 border-sky-400" /> 斑馬線 (點位)
             </span>
             <span className="flex items-center gap-1.5 text-yellow-300">
               <span className="font-bold">⊘</span> 禁止左/右轉

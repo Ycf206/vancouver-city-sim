@@ -75,16 +75,21 @@ export function sampleRoadWithSetback(
   const fullLen = cumDist[cumDist.length - 1];
   if (fullLen < 1) return [];
 
-  // Slightly overlap into intersection apron (-0.9m) so roads NEVER show a disconnected gap!
+  // Trim road cleanly right to intersection apron edge (-0.15m) so neighboring roads NEVER overlap & Z-fight!
   const rawStartSetback = road.startIntersectionId
-    ? Math.max(0, (intersections.get(road.startIntersectionId)?.setback ?? 0) - 0.9)
+    ? Math.max(0, (intersections.get(road.startIntersectionId)?.setback ?? 0) - 0.15)
     : 0;
   const rawEndSetback = road.endIntersectionId
-    ? Math.max(0, (intersections.get(road.endIntersectionId)?.setback ?? 0) - 0.9)
+    ? Math.max(0, (intersections.get(road.endIntersectionId)?.setback ?? 0) - 0.15)
     : 0;
 
-  const minD = Math.min(rawStartSetback, fullLen * 0.28);
-  const maxD = Math.max(minD + 2, fullLen - Math.min(rawEndSetback, fullLen * 0.28));
+  if (fullLen < rawStartSetback + rawEndSetback + 1.5 && rawStartSetback > 0 && rawEndSetback > 0) {
+    // Very short stub between two adjacent intersections -> skip overlapping ribbon so apron covers cleanly!
+    return [];
+  }
+
+  const minD = Math.min(rawStartSetback, fullLen * 0.36);
+  const maxD = Math.max(minD + 2, fullLen - Math.min(rawEndSetback, fullLen * 0.36));
 
   const interpolateAt = (targetD: number): Vec2 => {
     for (let i = 1; i < cumDist.length; i++) {
@@ -139,12 +144,14 @@ export function buildRoadMeshGeometry(
   samples: SampledPoint[],
   roadWidth: number,
   yOffset = 0.082,
-  heightFn: (x: number, z: number) => number = () => 0
+  heightFn: (x: number, z: number) => number = () => 0,
+  isBridge = false
 ): THREE.BufferGeometry {
   const geom = new THREE.BufferGeometry();
   if (samples.length < 2) return geom;
 
   const halfW = roadWidth / 2;
+  const totalLen = samples[samples.length - 1].dist || 1;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
@@ -157,26 +164,32 @@ export function buildRoadMeshGeometry(
     const rx = s.x + s.nx * halfW;
     const rz = s.z + s.nz * halfW;
 
-    const ly = heightFn(lx, lz) + yOffset;
-    const ry = heightFn(rx, rz) + yOffset;
+    // Smoothly elevate grade-separated bridge/viaduct decks (+6.8m overhead) so they NEVER collide with roads below!
+    let bridgeLift = 0;
+    if (isBridge) {
+      const t = s.dist / totalLen;
+      const ramp = Math.min(1, Math.min(t, 1 - t) / 0.16);
+      bridgeLift = 6.8 * (ramp * ramp * (3 - 2 * ramp));
+    }
+
+    const ly = heightFn(lx, lz) + yOffset + bridgeLift;
+    const ry = heightFn(rx, rz) + yOffset + bridgeLift;
+    const skirtDepth = isBridge ? 1.1 : 0.72;
     const v = s.dist / TEXTURE_CYCLE_METERS;
 
     positions.push(
-      lx, ly - 0.72, lz, // 0: left skirt bottom
-      lx, ly, lz,        // 1: left road top
-      rx, ry, rz,        // 2: right road top
-      rx, ry - 0.72, rz  // 3: right skirt bottom
+      lx, ly - skirtDepth, lz, // 0: left skirt / bridge deck bottom
+      lx, ly, lz,              // 1: left road top
+      rx, ry, rz,              // 2: right road top
+      rx, ry - skirtDepth, rz  // 3: right skirt / bridge deck bottom
     );
     uvs.push(0.01, v, 0, v, 1, v, 0.99, v);
 
     if (i < samples.length - 1) {
       const b = i * 4;
       const n = (i + 1) * 4;
-      // Top road surface
       indices.push(b + 1, b + 2, n + 1, b + 2, n + 2, n + 1);
-      // Left downward roadbed skirt
       indices.push(b + 0, b + 1, n + 0, b + 1, n + 1, n + 0);
-      // Right downward roadbed skirt
       indices.push(b + 2, b + 3, n + 2, b + 3, n + 3, n + 2);
     }
   }
@@ -189,16 +202,18 @@ export function buildRoadMeshGeometry(
 }
 
 /**
- * Builds a raised 0.20m concrete sidewalk + curb strip following the 3D terrain heightfield
- * with deep foundation skirts extending into terrain so sidewalks never float on hills.
+ * Builds raised concrete sidewalk + curb strips strictly OUTSIDE the road curb,
+ * automatically clipping/splitting wherever a neighboring/merging road crosses so sidewalks
+ * NEVER slice across merge lanes or overpasses (fixes Screenshots 3 & 4)!
  */
 export function buildSidewalkGeometry(
   samples: SampledPoint[],
   roadWidth: number,
   side: 'left' | 'right',
-  sidewalkWidth = 2.2,
-  curbHeight = 0.2,
-  heightFn: (x: number, z: number) => number = () => 0
+  sidewalkWidth = 2.0,
+  curbHeight = 0.19,
+  heightFn: (x: number, z: number) => number = () => 0,
+  isBlockedFn?: (x: number, z: number) => boolean
 ): THREE.BufferGeometry {
   const geom = new THREE.BufferGeometry();
   if (samples.length < 2) return geom;
@@ -211,14 +226,18 @@ export function buildSidewalkGeometry(
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
+  const blocked: boolean[] = new Array(samples.length);
 
-  // 4 vertices: 0=curb bottom, 1=curb top, 2=outer top, 3=outer skirt bottom
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
     const ix = s.x + s.nx * innerOff;
     const iz = s.z + s.nz * innerOff;
     const ox = s.x + s.nx * outerOff;
     const oz = s.z + s.nz * outerOff;
+    const mx = (ix + ox) * 0.5;
+    const mz = (iz + oz) * 0.5;
+    blocked[i] = isBlockedFn ? isBlockedFn(mx, mz) || isBlockedFn(ox, oz) : false;
+
     const ih = heightFn(ix, iz);
     const oh = heightFn(ox, oz);
     const v = s.dist / 4;
@@ -232,20 +251,26 @@ export function buildSidewalkGeometry(
     uvs.push(0, v, 0.15, v, 0.85, v, 1, v);
 
     if (i < samples.length - 1) {
-      const b = i * 4;
-      const n = (i + 1) * 4;
-      if (side === 'right') {
-        indices.push(b + 0, n + 0, b + 1, n + 0, n + 1, b + 1);
-        indices.push(b + 1, n + 1, b + 2, n + 1, n + 2, b + 2);
-        indices.push(b + 2, n + 2, b + 3, n + 2, n + 3, b + 3);
-      } else {
-        indices.push(b + 0, b + 1, n + 0, n + 0, b + 1, n + 1);
-        indices.push(b + 1, b + 2, n + 1, n + 1, b + 2, n + 2);
-        indices.push(b + 2, b + 3, n + 2, n + 2, b + 3, n + 3);
-      }
+      // Wait until next vertex is checked below
     }
   }
 
+  for (let i = 0; i < samples.length - 1; i++) {
+    if (blocked[i] || blocked[i + 1]) continue;
+    const b = i * 4;
+    const n = (i + 1) * 4;
+    if (side === 'right') {
+      indices.push(b + 0, n + 0, b + 1, n + 0, n + 1, b + 1);
+      indices.push(b + 1, n + 1, b + 2, n + 1, n + 2, b + 2);
+      indices.push(b + 2, n + 2, b + 3, n + 2, n + 3, b + 3);
+    } else {
+      indices.push(b + 0, b + 1, n + 0, n + 0, b + 1, n + 1);
+      indices.push(b + 1, b + 2, n + 1, n + 1, b + 2, n + 2);
+      indices.push(b + 2, b + 3, n + 2, n + 2, b + 3, n + 3);
+    }
+  }
+
+  if (indices.length === 0) return geom;
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geom.setIndex(indices);
@@ -516,6 +541,7 @@ export function queryRoadSemantics(
   const nearRoads = spatial.queryRoadsInRadius(x, z, 65);
   for (let rIdx = 0; rIdx < nearRoads.length; rIdx++) {
     const road = nearRoads[rIdx];
+    if (road.bridge) continue; // Surface vehicle ignores overhead bridge decks!
     const pts = road.points;
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i];

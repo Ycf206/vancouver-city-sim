@@ -7,7 +7,6 @@ import {
   SchoolZoneDef,
 } from '../types/map';
 
-/** Compute rendered road width matching roadGeometry.ts */
 function calcRoadHalfWidth(road: RoadSegment): number {
   const base = road.lanes * (road.laneWidth || 3.4);
   const bikeExtra =
@@ -19,10 +18,22 @@ function calcRoadHalfWidth(road: RoadSegment): number {
   return (base + bikeExtra) / 2;
 }
 
+export interface ConnectedRoadArm {
+  road: RoadSegment;
+  /** True if road starts at this intersection (points go outward from inter) */
+  startsHere: boolean;
+  /** Unit vector pointing OUTWARD from intersection along this road */
+  outTx: number;
+  outTz: number;
+  /** Angle atan2(outTz, outTx) in [-PI, PI] */
+  angle: number;
+  halfW: number;
+}
+
 /**
  * Ultra-fast O(1) spatial hash index over a full City of Vancouver RoadMapData.
- * Enables 60 FPS driving, semantic evaluation, 3D neighborhood streaming,
- * mini-map culling, and guaranteed sidewalk-only object placement across 14,000+ streets!
+ * Provides instant road/intersection queries, sidewalk-only obstacle verification,
+ * intersection arm geometry (for exact 45-degree Downtown corners!), and road graph traversal!
  */
 export class MapSpatialIndex {
   private readonly cellSize = 120;
@@ -33,19 +44,19 @@ export class MapSpatialIndex {
   private readonly schoolCells = new Map<string, SchoolZoneDef[]>();
   public readonly interById = new Map<string, IntersectionNode>();
   public readonly roadHalfWidthById = new Map<string, number>();
+  public readonly armsByInterId = new Map<string, ConnectedRoadArm[]>();
 
   constructor(mapData: RoadMapData) {
     for (const inter of mapData.intersections) {
       this.interById.set(inter.id, inter);
+      this.armsByInterId.set(inter.id, []);
       this.insertPoint(this.interCells, inter.x, inter.z, inter);
     }
 
     for (const road of mapData.roads) {
-      this.roadHalfWidthById.set(road.id, calcRoadHalfWidth(road));
-      let minX = Infinity,
-        maxX = -Infinity,
-        minZ = Infinity,
-        maxZ = -Infinity;
+      const hw = calcRoadHalfWidth(road);
+      this.roadHalfWidthById.set(road.id, hw);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
       for (const p of road.points) {
         if (p.x < minX) minX = p.x;
         if (p.x > maxX) maxX = p.x;
@@ -53,25 +64,50 @@ export class MapSpatialIndex {
         if (p.z > maxZ) maxZ = p.z;
       }
       this.insertBbox(this.roadCells, minX, minZ, maxX, maxZ, road);
+
+      // Register exact outgoing arm geometry at start & end intersections (non-bridge roads)
+      if (!road.bridge && road.points.length >= 2) {
+        if (road.startIntersectionId && this.armsByInterId.has(road.startIntersectionId)) {
+          const p0 = road.points[0];
+          const p1 = road.points[1];
+          const dx = p1.x - p0.x;
+          const dz = p1.z - p0.z;
+          const len = Math.hypot(dx, dz) || 1;
+          this.armsByInterId.get(road.startIntersectionId)!.push({
+            road,
+            startsHere: true,
+            outTx: dx / len,
+            outTz: dz / len,
+            angle: Math.atan2(dz, dx),
+            halfW: hw,
+          });
+        }
+        if (road.endIntersectionId && this.armsByInterId.has(road.endIntersectionId)) {
+          const pLast = road.points[road.points.length - 1];
+          const pPrev = road.points[road.points.length - 2];
+          const dx = pPrev.x - pLast.x;
+          const dz = pPrev.z - pLast.z;
+          const len = Math.hypot(dx, dz) || 1;
+          this.armsByInterId.get(road.endIntersectionId)!.push({
+            road,
+            startsHere: false,
+            outTx: dx / len,
+            outTz: dz / len,
+            angle: Math.atan2(dz, dx),
+            halfW: hw,
+          });
+        }
+      }
     }
 
     if (mapData.crosswalks) {
-      for (const cw of mapData.crosswalks) {
-        this.insertPoint(this.cwCells, cw.x, cw.z, cw);
-      }
+      for (const cw of mapData.crosswalks) this.insertPoint(this.cwCells, cw.x, cw.z, cw);
     }
-
     if (mapData.schools) {
-      for (const sc of mapData.schools) {
-        this.insertPoint(this.schoolCells, sc.x, sc.z, sc);
-      }
+      for (const sc of mapData.schools) this.insertPoint(this.schoolCells, sc.x, sc.z, sc);
     }
-
     for (const b of mapData.buildings) {
-      let minX = Infinity,
-        maxX = -Infinity,
-        minZ = Infinity,
-        maxZ = -Infinity;
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
       for (const p of b.polygon) {
         if (p.x < minX) minX = p.x;
         if (p.x > maxX) maxX = p.x;
@@ -164,15 +200,33 @@ export class MapSpatialIndex {
     return this.queryGrid(this.schoolCells, x, z, radius);
   }
 
+  public getConnectedArms(interId: string): ConnectedRoadArm[] {
+    return this.armsByInterId.get(interId) || [];
+  }
+
   /**
-   * Returns true if world point (x, z) overlaps ANY drivable road surface or bike lane
-   * (with optional extra curb margin). Used to guarantee Stop Signs, poles, trees & buildings
-   * NEVER stand on asphalt or bike lanes!
+   * True if world point (x, z) overlaps ANY ground-level road surface, bike lane, OR intersection apron!
+   * Ignores elevated bridge decks (bridge === true) so surface sidewalks underneath bridges work cleanly.
    */
-  public isPointOnAnyRoad(x: number, z: number, extraMargin = 0.55): boolean {
+  public isPointOnAnyRoad(x: number, z: number, extraMargin = 0.65, excludeRoadId?: string): boolean {
+    // 1. Check all nearby ground-level intersection aprons
+    if (!excludeRoadId) {
+      const nearInters = this.queryIntersectionsInRadius(x, z, 32);
+      for (let i = 0; i < nearInters.length; i++) {
+        const it = nearInters[i];
+        const r = it.setback + extraMargin;
+        const dx = x - it.x;
+        const dz = z - it.z;
+        if (dx * dx + dz * dz < r * r) return true;
+      }
+    }
+
+    // 2. Check all nearby ground-level road segments
     const nearRoads = this.queryRoadsInRadius(x, z, 28);
     for (let i = 0; i < nearRoads.length; i++) {
       const road = nearRoads[i];
+      if (road.bridge) continue;
+      if (excludeRoadId && road.id === excludeRoadId) continue;
       const hw = (this.roadHalfWidthById.get(road.id) ?? 5.0) + extraMargin;
       const pts = road.points;
       for (let k = 0; k < pts.length - 1; k++) {
@@ -193,16 +247,16 @@ export class MapSpatialIndex {
   }
 
   /**
-   * Pushes a candidate roadside object (Stop Sign, signal pole, street sign, tree) cleanly
-   * radially away from an anchor center until it stands safely on the sidewalk (outside all roads).
+   * Pushes a candidate roadside pole/sign radially outward from anchor until strictly outside
+   * ALL road surfaces, bike lanes, AND intersection aprons!
    */
   public pushOffRoads(
     x: number,
     z: number,
     anchorX: number,
     anchorZ: number,
-    extraMargin = 0.75,
-    maxPush = 10
+    extraMargin = 0.85,
+    maxPush = 14
   ): { x: number; z: number; clear: boolean } {
     if (!this.isPointOnAnyRoad(x, z, extraMargin)) return { x, z, clear: true };
     const dx = x - anchorX;
@@ -210,7 +264,7 @@ export class MapSpatialIndex {
     const mag = Math.hypot(dx, dz) || 1;
     const ux = dx / mag;
     const uz = dz / mag;
-    for (let step = 1.0; step <= maxPush; step += 1.0) {
+    for (let step = 0.8; step <= maxPush; step += 0.8) {
       const nx = x + ux * step;
       const nz = z + uz * step;
       if (!this.isPointOnAnyRoad(nx, nz, extraMargin)) {

@@ -135,11 +135,17 @@ export const DrivingHUD: React.FC = () => {
   const spatial = useMemo(() => getMapSpatialIndex(activeMap), [activeMap]);
   const miniMapLocal = useMemo(() => {
     const rad = Math.max(240, miniMapSpan * 0.85);
+    const localBikeways = (activeMap.bikewayLines || []).filter((bw) => {
+      const p0 = bw.points[0];
+      return p0 && Math.abs(p0.x - telemetry.x) < rad + 120 && Math.abs(p0.z - telemetry.z) < rad + 120;
+    });
     return {
       roads: spatial.queryRoadsInRadius(telemetry.x, telemetry.z, rad),
       inters: spatial.queryIntersectionsInRadius(telemetry.x, telemetry.z, rad),
+      crosswalks: spatial.queryCrosswalksInRadius(telemetry.x, telemetry.z, rad),
+      bikeways: localBikeways,
     };
-  }, [spatial, Math.round(telemetry.x / 35), Math.round(telemetry.z / 35), miniMapSpan]);
+  }, [activeMap.bikewayLines, spatial, Math.round(telemetry.x / 35), Math.round(telemetry.z / 35), miniMapSpan]);
 
   const sideW = Math.min(200, Math.round(viewportW * 0.155));
   const sideH = Math.round(sideW * 0.54);
@@ -437,7 +443,7 @@ export const DrivingHUD: React.FC = () => {
           </div>
         )}
 
-      {/* GTA-STYLE BOTTOM-RIGHT MINI-MAP (Spatial-culled O(1) + Separate Signal/STOP icons + Wheel & +/- Zoom!) */}
+      {/* BOTTOM-RIGHT INTERACTIVE MINI-MAP (Spatial-culled O(1) + Separate Signal/STOP/Crosswalk Dots + Wheel & +/- Zoom!) */}
       {mode !== 'parking' && (
         <div
           onWheel={(e) => {
@@ -508,11 +514,11 @@ export const DrivingHUD: React.FC = () => {
                       key={r.id}
                       fill="none"
                       stroke={
-                        r.cycleway === 'lane' || r.cycleway === 'protected'
-                          ? '#22c55e'
+                        r.bridge
+                          ? '#94a3b8'
                           : r.highway === 'secondary' || r.highway === 'primary'
-                            ? '#94a3b8'
-                            : '#52637a'
+                            ? '#64748b'
+                            : '#3b4a62'
                       }
                       strokeWidth={(r.lanes >= 4 ? 7.2 : 4.2) * Math.max(0.75, mmScale)}
                       strokeLinecap="round"
@@ -521,7 +527,41 @@ export const DrivingHUD: React.FC = () => {
                     />
                   ))}
 
-                  {/* GTA Colored GPS Route Line */}
+                  {/* Official Vancouver Bikeway Overlay */}
+                  {miniMapLocal.bikeways.map((bw, bi) => (
+                    <polyline
+                      key={`mm_bw_${bi}`}
+                      fill="none"
+                      stroke={
+                        bw.type === 'protected'
+                          ? '#22c55e'
+                          : bw.type === 'painted'
+                            ? '#38bdf8'
+                            : bw.type === 'shared'
+                              ? '#fb7185'
+                              : '#cbd5e1'
+                      }
+                      strokeWidth={3.2 * Math.max(0.75, mmScale)}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      points={bw.points.map((p) => `${p.x},${p.z}`).join(' ')}
+                    />
+                  ))}
+
+                  {/* Crosswalks as Crisp Circular Point Dots */}
+                  {miniMapLocal.crosswalks.map((cw) => (
+                    <circle
+                      key={cw.id}
+                      cx={cw.x}
+                      cy={cw.z}
+                      r={2.4 * mmScale}
+                      fill="#ffffff"
+                      stroke="#38bdf8"
+                      strokeWidth={0.9 * mmScale}
+                    />
+                  ))}
+
+                  {/* Colored GPS Navigation Route Line */}
                   {activeRoute && activeRoute.points.length >= 2 && (
                     <g>
                       <polyline

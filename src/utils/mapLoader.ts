@@ -6,6 +6,7 @@ import {
   IntersectionControlType,
   IntersectionNode,
   LatLng,
+  OfficialBikewayLine,
   RoadClass,
   RoadMapData,
   RoadSegment,
@@ -13,8 +14,8 @@ import {
   Vec2,
 } from '../types/map';
 
-interface PackedCityMapV3 {
-  v: 3;
+interface PackedCityMap {
+  v: 3 | 4;
   id: string;
   title: string;
   description: string;
@@ -39,6 +40,7 @@ interface PackedCityMapV3 {
         { l?: Record<string, string>; r?: Record<string, string> },
       ]
   >;
+  bikewayLines?: Array<number[]>;
   crosswalks?: Array<[number, number, string]>;
   schools?: Array<[number, number, string]>;
   buildings?: Array<[number, number, number, number, number, number]>;
@@ -54,11 +56,13 @@ interface PackedCityMapV3 {
     turnRestrictions: number;
     schools: number;
     buildings: number;
+    buildingTiles?: number;
   };
 }
 
 const HW_DECODE: RoadClass[] = ['primary', 'secondary', 'tertiary', 'residential', 'oneway'];
 const CW_DECODE: CyclewayType[] = ['none', 'shared', 'lane', 'protected'];
+const BIKE_LINE_DECODE: OfficialBikewayLine['type'][] = ['local', 'shared', 'painted', 'protected'];
 const SW_DECODE: Array<'good' | 'fair' | 'poor'> = ['good', 'fair', 'poor'];
 const CTRL_DECODE: IntersectionControlType[] = [
   'traffic_signal',
@@ -67,16 +71,37 @@ const CTRL_DECODE: IntersectionControlType[] = [
   'two_way_stop',
   'uncontrolled',
 ];
-const BLDG_STYLES: Array<{ style: BuildingFootprint['style']; color: string }> = [
+export const BLDG_STYLES: Array<{ style: BuildingFootprint['style']; color: string }> = [
   { style: 'wood_vancouver', color: '#7c6552' },
   { style: 'brick', color: '#8f4f3f' },
   { style: 'concrete', color: '#64748b' },
   { style: 'glass', color: '#4c758a' },
 ];
 
+export function unpackBuildingTuples(
+  tuples: Array<[number, number, number, number, number, number]>,
+  prefix: string
+): BuildingFootprint[] {
+  return tuples.map((b, idx) => {
+    const look = BLDG_STYLES[b[5]] ?? BLDG_STYLES[0];
+    return {
+      id: `${prefix}_${idx}`,
+      polygon: [
+        { x: b[0], z: b[1] },
+        { x: b[2], z: b[1] },
+        { x: b[2], z: b[3] },
+        { x: b[0], z: b[3] },
+      ],
+      height: b[4],
+      style: look.style,
+      color: look.color,
+    };
+  });
+}
+
 export function unpackCityMap(raw: unknown): RoadMapData {
-  const packed = raw as PackedCityMapV3;
-  if (!packed || packed.v !== 3 || !Array.isArray(packed.names)) {
+  const packed = raw as PackedCityMap;
+  if (!packed || (packed.v !== 3 && packed.v !== 4) || !Array.isArray(packed.names)) {
     return raw as RoadMapData;
   }
 
@@ -105,7 +130,9 @@ export function unpackCityMap(raw: unknown): RoadMapData {
             ? 'Pedestrian Signal'
             : ctrl === 'all_way_stop'
               ? '4-Way Stop'
-              : 'Two-Way Stop',
+              : ctrl === 'uncontrolled'
+                ? 'Merge Junction'
+                : 'Two-Way Stop',
       streetNames: [nameA, nameB],
       leftRestrictions: extra?.l,
       rightRestrictions: extra?.r,
@@ -114,7 +141,9 @@ export function unpackCityMap(raw: unknown): RoadMapData {
 
   const roads: RoadSegment[] = packed.roads.map((r, idx) => {
     const highway = HW_DECODE[r[1]] ?? 'residential';
-    const oneway = r[2] === 1;
+    const flags = r[2];
+    const oneway = (flags & 1) !== 0;
+    const bridge = (flags & 2) !== 0;
     const lanes = r[3];
     const lanesForward = oneway ? lanes : Math.ceil(lanes / 2);
     const lanesBackward = oneway ? 0 : Math.max(1, lanes - lanesForward);
@@ -134,6 +163,7 @@ export function unpackCityMap(raw: unknown): RoadMapData {
       name: names[r[0]] || 'Vancouver St',
       highway,
       oneway,
+      bridge,
       lanes,
       lanesForward,
       lanesBackward,
@@ -145,9 +175,18 @@ export function unpackCityMap(raw: unknown): RoadMapData {
       endIntersectionId: r[7] >= 0 ? `v_i_${r[7]}` : undefined,
       leftSidewalkCondition: leftSw,
       rightSidewalkCondition: rightSw,
-      streetParking: highway === 'residential',
-      turnArrows: lanes >= 4 ? ['left', 'straight'] : undefined,
+      streetParking: highway === 'residential' && !bridge,
+      turnArrows: lanes >= 4 && !bridge ? ['left', 'straight'] : undefined,
     };
+  });
+
+  const bikewayLines: OfficialBikewayLine[] = (packed.bikewayLines || []).map((arr) => {
+    const type = BIKE_LINE_DECODE[arr[0]] ?? 'local';
+    const points: Vec2[] = [];
+    for (let k = 1; k < arr.length; k += 2) {
+      points.push({ x: arr[k], z: arr[k + 1] });
+    }
+    return { type, points };
   });
 
   const crosswalks: CrosswalkDef[] = (packed.crosswalks || []).map((c, idx) => ({
@@ -164,21 +203,7 @@ export function unpackCityMap(raw: unknown): RoadMapData {
     name: s[2],
   }));
 
-  const buildings: BuildingFootprint[] = (packed.buildings || []).map((b, idx) => {
-    const look = BLDG_STYLES[b[5]] ?? BLDG_STYLES[0];
-    return {
-      id: `v_b_${idx}`,
-      polygon: [
-        { x: b[0], z: b[1] },
-        { x: b[2], z: b[1] },
-        { x: b[2], z: b[3] },
-        { x: b[0], z: b[3] },
-      ],
-      height: b[4],
-      style: look.style,
-      color: look.color,
-    };
-  });
+  const buildings = unpackBuildingTuples(packed.buildings || [], 'v_b');
 
   return {
     id: packed.id,
@@ -192,6 +217,7 @@ export function unpackCityMap(raw: unknown): RoadMapData {
     parkedCars: [],
     crosswalks,
     schools,
+    bikewayLines,
     elevationGrid: packed.elevationGrid || undefined,
     sourceMeta: {
       source: 'live_vancouver_osm',
@@ -201,7 +227,8 @@ export function unpackCityMap(raw: unknown): RoadMapData {
         signals: packed.meta?.signals ?? 0,
         stops: packed.meta?.stops ?? 0,
         buildings: packed.meta?.buildings ?? buildings.length,
-        bikeways: packed.meta?.bikeways ?? 0,
+        buildingTiles: packed.meta?.buildingTiles,
+        bikeways: packed.meta?.bikeways ?? bikewayLines.length,
         sidewalks: packed.meta?.sidewalks ?? 0,
         crosswalks: packed.meta?.crosswalks ?? crosswalks.length,
         schools: packed.meta?.schools ?? schools.length,
@@ -211,12 +238,11 @@ export function unpackCityMap(raw: unknown): RoadMapData {
   };
 }
 
-/** Streams map JSON with real download byte progress for the full-screen Loading Overlay! */
 export async function fetchCityMapWithProgress(
   url: string,
   onProgress: (percent: number, stage: string) => void
 ): Promise<RoadMapData> {
-  onProgress(12, '連線載入溫哥華市 1:1 道路網與交通設施...');
+  onProgress(12, '連線載入全溫哥華市 1:1 道路網、橋樑與單車徑...');
   const res = await fetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
@@ -240,11 +266,11 @@ export async function fetchCityMapWithProgress(
     }
     rawText += decoder.decode();
   } else {
-    onProgress(45, '下載溫哥華道路、單車徑與斑馬線資料...');
+    onProgress(45, '下載溫哥華街道、單車徑、斑馬線與建築資料...');
     rawText = await res.text();
   }
 
-  onProgress(80, '解析全溫哥華街道、交通燈、斑馬線與等高線地形...');
+  onProgress(80, '解析全溫哥華街道、交通燈、官方單車徑與等高線地形...');
   const parsed = JSON.parse(rawText);
   const map = unpackCityMap(parsed);
   onProgress(92, '建立空間索引與 3D 實景路段...');

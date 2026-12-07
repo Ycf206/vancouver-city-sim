@@ -210,7 +210,7 @@ export const AddressSearchBar: React.FC<AddressSearchBarProps> = ({
                       <button
                         onClick={() => handleSelectAddress(item, 'route')}
                         className="p-1.5 rounded-lg bg-[#2e1065] hover:bg-[#4c1d95] border border-fuchsia-400/70 text-fuchsia-200"
-                        title="設為 GTA 導航終點"
+                        title="設為導航終點"
                       >
                         <Navigation className="w-3 h-3" />
                       </button>

@@ -397,7 +397,7 @@ export const SettingsModal: React.FC = () => {
               <span className="font-mono text-emerald-300 font-bold">Z (左盲點) · X (望車尾) · C (右盲點)</span>
               <span className="text-slate-400">滑鼠自由望前後左右</span>
               <span className="font-mono text-white">按住滑鼠左/右鍵拖曳（鬆開回正）</span>
-              <span className="text-slate-400">展開 GTA 導航大地圖</span>
+              <span className="text-slate-400">展開互動導航大地圖</span>
               <span className="font-mono text-fuchsia-300 font-bold">Tab 或點擊右下角小地圖</span>
               <span className="text-slate-400">轉波 (自動 P/R/N/D 或手波 1-5)</span>
               <span className="font-mono text-white">1 / 2 / 3 / 4 或 F / G</span>

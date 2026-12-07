@@ -50,6 +50,7 @@ export function snapToNearestRoadLane(
 
   for (let rIdx = 0; rIdx < candidates.length; rIdx++) {
     const road = candidates[rIdx];
+    if (road.bridge) continue;
     for (let i = 0; i < road.points.length - 1; i++) {
       const a = road.points[i];
       const b = road.points[i + 1];

@@ -3,23 +3,13 @@ import path from 'path';
 
 /**
  * Compiles the ENTIRE City of Vancouver (strictly municipal City of Vancouver ONLY —
- * NO North Vancouver, NO Richmond, NO Burnaby!) into a compact packed dataset:
- *   `public/maps/vancouver-city.json`
- *
- * Official Data Sources Combined:
- *   1. City of Vancouver Open Data `public-streets` (ALL ~17k municipal street segments)
- *   2. City of Vancouver Open Data `traffic-signals` (ALL 966 real traffic signals)
- *   3. City of Vancouver Open Data `bikeways` (ALL 3,774 segments, Active-only, SPATIAL geometry match!)
- *   4. City of Vancouver Open Data `one-way-streets` (ALL 314 real one-way streets, spatial match!)
- *   5. City of Vancouver Open Data `sidewalk-condition-rating` (ALL 15,580 real sidewalks matched to left/right curbs!)
- *   6. City of Vancouver Open Data `schools` (ALL 194 schools -> authentic 30 km/h School Zones!)
- *   7. City of Vancouver Open Data `elevation-contour-lines-1-metre-contours` (city-wide real elevation grid!)
- *   8. Local GeoJSON: `TrafficCrosswalk_8047151654817800469.geojson` (ALL 432 official marked crosswalks!)
- *   9. Local Index: `public/maps/vancouver-turn-restrictions.json` (ALL 303 official turn-restricted intersections!)
- *  10. Preserved real Point Grey building footprints from `public/maps/point-grey-icbc.json`
+ * NO North Vancouver, NO Richmond, NO Burnaby!) into:
+ *   1. `public/maps/vancouver-city.json` (packed city roads, bridges, exact official bikeways,
+ *      intersections, 421 marked crosswalks, 317 turn restrictions, 194 schools & elevation grid)
+ *   2. `public/maps/buildings/{gx}_{gz}.json` + `index.json` (1km x 1km tiles compiled directly
+ *      from the 154,124 real footprints in `BuildingFootprint_373668949344112671.geojson`!)
  */
 
-// Keep origin at ICBC Point Grey (4126 Macdonald St) so coordinates stay crisp & consistent!
 const ORIGIN = { lat: 49.2485, lng: -123.1680 };
 const METERS_PER_DEG_LAT = 110574;
 const METERS_PER_DEG_LNG = 111320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
@@ -33,11 +23,11 @@ const VANCOUVER_POLYGON = [
   [-123.1415, 49.3138],
   [-123.1160, 49.2965],
   [-123.0760, 49.2885],
-  [-123.0232, 49.2932], // Boundary Rd NE (west of Burnaby)
-  [-123.0232, 49.2008], // Boundary Rd SE (west of Burnaby, north of Richmond)
+  [-123.0232, 49.2932],
+  [-123.0232, 49.2008],
   [-123.0580, 49.2050],
   [-123.1050, 49.2065],
-  [-123.1360, 49.2015], // Marpole north of Richmond
+  [-123.1360, 49.2015],
   [-123.1620, 49.2075],
   [-123.1945, 49.2185],
   [-123.2180, 49.2345],
@@ -67,6 +57,13 @@ function round1(v) {
   return Math.round(v * 10) / 10;
 }
 
+function normName(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/\b(st|street|av|ave|avenue|dr|drive|rd|road|blvd|boulevard|cr|cres|crescent|pl|place|wy|way|ln|lane|hwy|highway)\b/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
 async function fetchExportGeoJson(dataset, queryParams = '') {
   const sep = queryParams ? `?${queryParams}` : '';
   const url = `https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/${dataset}/exports/geojson${sep}`;
@@ -76,11 +73,9 @@ async function fetchExportGeoJson(dataset, queryParams = '') {
   try {
     const res = await fetch(url, {
       signal: controller.signal,
-      headers: { 'User-Agent': 'VancouverDrivingSim/3.0 (CityOfVancouver)' },
+      headers: { 'User-Agent': 'VancouverDrivingSim/3.5 (CityOfVancouver)' },
     });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} for ${dataset}`);
-    }
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${dataset}`);
     const json = await res.json();
     console.log(`[OpenData] ${dataset}: ${(json.features || []).length} features`);
     return json.features || [];
@@ -89,7 +84,6 @@ async function fetchExportGeoJson(dataset, queryParams = '') {
   }
 }
 
-// Spatial Hash Grid helper (50m cells for blazing-fast O(1) city-wide geometric matching!)
 class SpatialGrid {
   constructor(cellSize = 50) {
     this.cellSize = cellSize;
@@ -164,6 +158,21 @@ function pointToSegDist(px, pz, ax, az, bx, bz) {
   return { dist: Math.hypot(dx, dz), signed: dx * nx + dz * nz, t, tx, tz };
 }
 
+/** True if two segments strictly cross in their interior (non-endpoint grade-separated overpass!) */
+function segmentsStrictlyCross(ax, az, bx, bz, cx, cz, dx, dz) {
+  const rX = bx - ax;
+  const rZ = bz - az;
+  const sX = dx - cx;
+  const sZ = dz - cz;
+  const denom = rX * sZ - rZ * sX;
+  if (Math.abs(denom) < 1e-5) return false;
+  const qpX = cx - ax;
+  const qpZ = cz - az;
+  const t = (qpX * sZ - qpZ * sX) / denom;
+  const u = (qpX * rZ - qpZ * rX) / denom;
+  return t > 0.14 && t < 0.86 && u > 0.14 && u < 0.86;
+}
+
 function cleanStreetName(rawHblock) {
   const s = String(rawHblock || '').trim();
   if (!s) return 'Vancouver St';
@@ -171,12 +180,23 @@ function cleanStreetName(rawHblock) {
   return stripped || s;
 }
 
+function isBridgeOrRampName(name) {
+  const l = name.toLowerCase();
+  return (
+    l.includes('bridge') ||
+    l.includes('viaduct') ||
+    l.includes('off-ramp') ||
+    l.includes('on-ramp') ||
+    l.includes('ramp') ||
+    l.includes('overpass') ||
+    l.includes('brdg') ||
+    l.includes('diversion')
+  );
+}
+
 function loadLocalCrosswalks() {
   const fp = 'C:/Users/yeung/Downloads/TrafficCrosswalk_8047151654817800469.geojson';
-  if (!fs.existsSync(fp)) {
-    console.warn('[Warn] TrafficCrosswalk GeoJSON not found at', fp);
-    return [];
-  }
+  if (!fs.existsSync(fp)) return [];
   const raw = JSON.parse(fs.readFileSync(fp, 'utf8'));
   const list = [];
   for (const f of raw.features || []) {
@@ -205,19 +225,166 @@ function loadExistingTurnRestrictions() {
     .map((tr) => ({ ...tr, ...latLngToMeters(tr.lat, tr.lng) }));
 }
 
-function loadExistingPointGreyBuildings() {
-  const fp = 'C:/Users/yeung/.gemini/antigravity/scratch/vancouver-driving-sim/public/maps/point-grey-icbc.json';
-  if (!fs.existsSync(fp)) return [];
-  try {
-    const raw = JSON.parse(fs.readFileSync(fp, 'utf8'));
-    return raw.buildings || [];
-  } catch {
-    return [];
+/**
+ * Compiles ALL 154,124 real City of Vancouver footprints from BuildingFootprint_*.geojson
+ * into 1km x 1km static tiles (`public/maps/buildings/{gx}_{gz}.json`) strictly clearing roads & sidewalks!
+ */
+function buildRealBuildingTiles(roads) {
+  const fp = 'C:/Users/yeung/Downloads/BuildingFootprint_373668949344112671.geojson';
+  const outDir = 'C:/Users/yeung/.gemini/antigravity/scratch/vancouver-driving-sim/public/maps/buildings';
+  fs.mkdirSync(outDir, { recursive: true });
+  // Clear old tiles cleanly
+  for (const f of fs.readdirSync(outDir)) {
+    if (f.endsWith('.json')) fs.unlinkSync(path.join(outDir, f));
   }
+
+  if (!fs.existsSync(fp)) {
+    console.warn('[Warn] BuildingFootprint GeoJSON not found at', fp);
+    fs.writeFileSync(path.join(outDir, 'index.json'), JSON.stringify({ tileSize: 1000, tiles: [] }));
+    return { totalBuildings: 0, tileCount: 0, initialBuildings: [] };
+  }
+
+  console.log('[Local GeoJSON] Parsing 116MB BuildingFootprint_373668949344112671.geojson for ALL of City of Vancouver...');
+  const raw = JSON.parse(fs.readFileSync(fp, 'utf8'));
+
+  // Build spatial grid of all non-bridge roads for exact roadside distance & collision clearance!
+  const roadGrid = new SpatialGrid(50);
+  for (const r of roads) {
+    if (r.bridge) continue;
+    const hw = r.roadHalfW;
+    for (let i = 0; i < r.points.length - 1; i++) {
+      const a = r.points[i];
+      const b = r.points[i + 1];
+      roadGrid.addSegment(a.x, a.z, b.x, b.z, { ax: a.x, az: a.z, bx: b.x, bz: b.z, hw, highway: r.highway });
+    }
+  }
+
+  const TILE_SIZE = 1000;
+  const tiles = new Map(); // "gx_gz" -> Array<[x0, z0, x1, z1, h, styleIdx]>
+  let kept = 0;
+
+  for (let fi = 0; fi < raw.features.length; fi++) {
+    const feat = raw.features[fi];
+    const geom = feat.geometry;
+    if (!geom) continue;
+    const ring =
+      geom.type === 'Polygon'
+        ? geom.coordinates?.[0]
+        : geom.type === 'MultiPolygon'
+          ? geom.coordinates?.[0]?.[0]
+          : null;
+    if (!ring || ring.length < 4) continue;
+
+    const [lng0, lat0] = ring[0];
+    if (!isInsideVancouver(lat0, lng0)) continue;
+
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let k = 0; k < ring.length; k++) {
+      const m = latLngToMeters(ring[k][1], ring[k][0]);
+      if (m.x < minX) minX = m.x;
+      if (m.x > maxX) maxX = m.x;
+      if (m.z < minZ) minZ = m.z;
+      if (m.z > maxZ) maxZ = m.z;
+    }
+
+    const w = maxX - minX;
+    const d = maxZ - minZ;
+    // Filter out tiny backyard garages/sheds (< 48 m2) and malformed giant blocks
+    if (w < 5.8 || d < 5.8 || w * d < 48 || w > 180 || d > 180) continue;
+
+    const cx = (minX + maxX) / 2;
+    const cz = (minZ + maxZ) / 2;
+    const nearSegs = roadGrid.queryRadius(cx, cz, 44);
+    if (nearSegs.length === 0) continue;
+
+    // Check distance to nearest road edge: must be roadside (<= 38m) AND strictly clear of EVERY road + sidewalk!
+    let minClearance = Infinity;
+    let nearestIsArterial = false;
+    let overlapsRoad = false;
+    const halfRadius = Math.hypot(w, d) * 0.44;
+
+    for (let s = 0; s < nearSegs.length; s++) {
+      const seg = nearSegs[s];
+      const res = pointToSegDist(cx, cz, seg.ax, seg.az, seg.bx, seg.bz);
+      const clearance = res.dist - seg.hw - halfRadius;
+      if (clearance < 1.9) {
+        overlapsRoad = true;
+        break;
+      }
+      if (clearance < minClearance) {
+        minClearance = clearance;
+        nearestIsArterial = seg.highway === 'primary' || seg.highway === 'secondary';
+      }
+    }
+    if (overlapsRoad || minClearance > 34) continue;
+
+    // Realistic Vancouver height & architectural style from real footprint area + Downtown/Arterial zone
+    const isDowntown = cz < -2600 && cx > 1800 && cx < 5400;
+    const area = w * d;
+    const bType = String(feat.properties?.BLDGTYPE || '').toLowerCase();
+    const isCommercial = isDowntown || area > 420 || nearestIsArterial || bType.includes('comm');
+    const seed = (feat.properties?.OBJECTID || fi) >>> 0;
+
+    let height = 7.2 + (seed % 3) * 1.4;
+    let styleIdx = seed % 2; // 0 = wood_vancouver, 1 = brick
+    if (isDowntown && area > 260) {
+      height = area > 900 ? 28 + (seed % 8) * 7.5 : 16 + (seed % 5) * 5;
+      styleIdx = 2 + (seed % 2); // concrete / glass tower
+    } else if (isCommercial && area > 220) {
+      height = 10.5 + (seed % 4) * 3.5;
+      styleIdx = 1 + (seed % 3); // brick / concrete / glass
+    }
+
+    const gx = Math.floor(cx / TILE_SIZE);
+    const gz = Math.floor(cz / TILE_SIZE);
+    const tk = `${gx}_${gz}`;
+    let arr = tiles.get(tk);
+    if (!arr) {
+      arr = [];
+      tiles.set(tk, arr);
+    }
+    arr.push([round1(minX), round1(minZ), round1(maxX), round1(maxZ), round1(height), styleIdx]);
+    kept++;
+  }
+
+  // Cap ultra-dense single tiles cleanly at 950 buildings so every tile stays < 42 KB and 60 FPS!
+  const tileNames = [];
+  let totalWritten = 0;
+  let totalBytes = 0;
+  for (const [tk, arr] of tiles.entries()) {
+    let list = arr;
+    if (arr.length > 950) {
+      const step = arr.length / 950;
+      list = [];
+      for (let i = 0; i < 950; i++) list.push(arr[Math.floor(i * step)]);
+    }
+    const str = JSON.stringify(list);
+    fs.writeFileSync(path.join(outDir, `${tk}.json`), str, 'utf8');
+    tileNames.push(tk);
+    totalWritten += list.length;
+    totalBytes += Buffer.byteLength(str);
+  }
+  tileNames.sort();
+  fs.writeFileSync(
+    path.join(outDir, 'index.json'),
+    JSON.stringify({ tileSize: TILE_SIZE, tiles: tileNames }),
+    'utf8'
+  );
+
+  // Include tile 0_0 & -1_0 (spawn Point Grey area) for instant frame-1 rendering too!
+  const initialBuildings = [
+    ...(tiles.get('0_0') || []).slice(0, 350),
+    ...(tiles.get('-1_0') || []).slice(0, 200),
+    ...(tiles.get('0_-1') || []).slice(0, 200),
+  ];
+
+  console.log(
+    `[Real BuildingFootprints] Kept ${totalWritten} real roadside buildings (from ${kept} valid / ${raw.features.length} raw) across ${tileNames.length} tiles (${(totalBytes / 1024 / 1024).toFixed(2)} MB total)`
+  );
+  return { totalBuildings: totalWritten, tileCount: tileNames.length, initialBuildings };
 }
 
 async function buildCityElevationGrid() {
-  // Fetch every 5m contour line across all of City of Vancouver (fast ~1,100 polylines!)
   const elevList = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100, 110, 120, 130, 140, 150];
   const where = `elevation in (${elevList.join(',')})`;
   let features = [];
@@ -227,12 +394,11 @@ async function buildCityElevationGrid() {
       `where=${encodeURIComponent(where)}`
     );
   } catch (err) {
-    console.warn('[Warn] Elevation export failed, falling back to existing grid:', err.message);
+    console.warn('[Warn] Elevation export failed:', err.message);
   }
 
   const samples = [];
   const sampleGrid = new SpatialGrid(250);
-
   for (const f of features) {
     const elev = Number(f.properties?.elevation);
     if (!Number.isFinite(elev)) continue;
@@ -256,10 +422,8 @@ async function buildCityElevationGrid() {
       }
     }
   }
-  console.log(`[Elevation] Extracted ${samples.length} city-wide real contour samples`);
   if (samples.length < 100) return null;
 
-  // City of Vancouver spatial bounds in meters relative to ICBC Point Grey origin
   const nw = latLngToMeters(49.3145, -123.225);
   const se = latLngToMeters(49.1995, -123.0232);
   const minX = Math.floor(nw.x - 100);
@@ -269,26 +433,21 @@ async function buildCityElevationGrid() {
   const cols = 104;
   const rows = 84;
 
-  let minElev = Infinity;
-  let maxElev = -Infinity;
+  let minElev = Infinity, maxElev = -Infinity;
   const rawGrid = new Array(rows * cols);
-
   for (let r = 0; r < rows; r++) {
     const gz = minZ + (r / (rows - 1)) * (maxZ - minZ);
     for (let c = 0; c < cols; c++) {
       const gx = minX + (c / (cols - 1)) * (maxX - minX);
       let near = sampleGrid.queryRadius(gx, gz, 550);
       if (near.length === 0) near = sampleGrid.queryRadius(gx, gz, 1400);
-      let wSum = 0;
-      let vSum = 0;
+      let wSum = 0, vSum = 0;
       for (let i = 0; i < near.length; i++) {
         const dx = gx - near[i].x;
         const dz = gz - near[i].z;
         const d2 = dx * dx + dz * dz;
         if (d2 < 9) {
-          wSum = 1;
-          vSum = near[i].elev;
-          break;
+          wSum = 1; vSum = near[i].elev; break;
         }
         const w = 1 / (d2 + 800);
         wSum += w;
@@ -301,7 +460,6 @@ async function buildCityElevationGrid() {
     }
   }
 
-  // Smooth gently (2 Gaussian passes) so city roads roll naturally over Vancouver hills without sharp spikes!
   let smoothed = [...rawGrid];
   for (let pass = 0; pass < 2; pass++) {
     const next = [...smoothed];
@@ -325,7 +483,7 @@ async function buildCityElevationGrid() {
 
   const baseElev = Math.floor(Math.max(0, minElev));
   const heights = smoothed.map((h) => round1(Math.max(0, h - baseElev)));
-  console.log(`[Elevation] Full Vancouver elevation range: ${minElev.toFixed(1)}m..${maxElev.toFixed(1)}m (${cols}x${rows})`);
+  console.log(`[Elevation] Full Vancouver elevation: ${minElev.toFixed(1)}m..${maxElev.toFixed(1)}m`);
   return { minX, maxX, minZ, maxZ, cols, rows, baseElevationMeters: baseElev, heights };
 }
 
@@ -351,20 +509,31 @@ async function main() {
 
   const crosswalks = loadLocalCrosswalks();
   const turnRestrictions = loadExistingTurnRestrictions();
-  const realPgBuildings = loadExistingPointGreyBuildings();
 
-  // 1. Index ALL Active Bikeways spatially by exact LineString geometry & official bikeway_type!
-  const bikeGrid = new SpatialGrid(45);
-  let activeBikeSegments = 0;
+  // 1. Index ALL Active Official Bikeways + export EXACT bikeway lines for World Map (matching Screenshot 5!)
+  const bikeGrid = new SpatialGrid(40);
+  const officialBikewayPolylines = []; // [typeCode: 0=Local, 1=Shared, 2=Painted, 3=Protected, ...flat x,z]
   for (const f of bikewayFeats) {
     const p = f.properties || {};
     if (String(p.status || 'Active').toLowerCase() !== 'active') continue;
     const rawType = String(p.bikeway_type || '').toLowerCase();
     let kind = 'shared';
-    if (rawType.includes('protected')) kind = 'protected';
-    else if (rawType.includes('painted')) kind = 'lane';
-    else kind = 'shared'; // Local Street / Shared Lanes -> NO green roadside painted strip!
+    let mapTypeCode = 0; // 0 = Local Street (grey-teal), 1 = Shared Lanes (coral), 2 = Painted Lanes (blue), 3 = Protected (green)
+    if (rawType.includes('protected')) {
+      kind = 'protected';
+      mapTypeCode = 3;
+    } else if (rawType.includes('painted')) {
+      kind = 'lane';
+      mapTypeCode = 2;
+    } else if (rawType.includes('shared')) {
+      kind = 'shared';
+      mapTypeCode = 1;
+    } else {
+      kind = 'shared'; // Local Street
+      mapTypeCode = 0;
+    }
 
+    const streetNorm = normName(p.street_name || p.bike_route_name || '');
     const geom = f.geometry;
     if (!geom) continue;
     const lines =
@@ -375,15 +544,33 @@ async function main() {
           : [];
     for (const line of lines) {
       if (!line || line.length < 2) continue;
+      const midC = line[Math.floor(line.length / 2)];
+      if (!isInsideVancouver(midC[1], midC[0])) continue;
+
+      const mapPts = [];
+      for (let i = 0; i < line.length; i++) {
+        const m = latLngToMeters(line[i][1], line[i][0]);
+        if (
+          mapPts.length === 0 ||
+          i === line.length - 1 ||
+          Math.hypot(m.x - mapPts[mapPts.length - 1].x, m.z - mapPts[mapPts.length - 1].z) >= 12
+        ) {
+          mapPts.push(m);
+        }
+      }
+      if (mapPts.length >= 2) {
+        officialBikewayPolylines.push([
+          mapTypeCode,
+          ...mapPts.flatMap((pt) => [round1(pt.x), round1(pt.z)]),
+        ]);
+      }
+
       for (let i = 0; i < line.length - 1; i++) {
-        const [lng0, lat0] = line[i];
-        const [lng1, lat1] = line[i + 1];
-        if (!isInsideVancouver(lat0, lng0) && !isInsideVancouver(lat1, lng1)) continue;
-        const a = latLngToMeters(lat0, lng0);
-        const b = latLngToMeters(lat1, lng1);
+        const a = latLngToMeters(line[i][1], line[i][0]);
+        const b = latLngToMeters(line[i + 1][1], line[i + 1][0]);
         const len = Math.hypot(b.x - a.x, b.z - a.z);
         if (len < 2) continue;
-        const item = {
+        bikeGrid.addSegment(a.x, a.z, b.x, b.z, {
           ax: a.x,
           az: a.z,
           bx: b.x,
@@ -391,18 +578,16 @@ async function main() {
           tx: (b.x - a.x) / len,
           tz: (b.z - a.z) / len,
           kind,
+          streetNorm,
           speedLimit: parseInt(String(p.speed_limit || ''), 10) || 0,
-        };
-        bikeGrid.addSegment(a.x, a.z, b.x, b.z, item);
-        activeBikeSegments++;
+        });
       }
     }
   }
-  console.log(`[Spatial Index] Active Bikeway sub-segments indexed: ${activeBikeSegments}`);
+  console.log(`[Official Bikeways] Exported ${officialBikewayPolylines.length} exact Active bikeway polylines`);
 
-  // 2. Index ALL 314 One-Way Streets spatially by exact LineString geometry!
+  // 2. Index ALL 314 One-Way Streets spatially
   const oneWayGrid = new SpatialGrid(45);
-  let oneWaySubSegs = 0;
   for (const f of oneWayFeats) {
     const geom = f.geometry;
     if (!geom) continue;
@@ -415,10 +600,8 @@ async function main() {
     for (const line of lines) {
       if (!line || line.length < 2) continue;
       for (let i = 0; i < line.length - 1; i++) {
-        const [lng0, lat0] = line[i];
-        const [lng1, lat1] = line[i + 1];
-        const a = latLngToMeters(lat0, lng0);
-        const b = latLngToMeters(lat1, lng1);
+        const a = latLngToMeters(line[i][1], line[i][0]);
+        const b = latLngToMeters(line[i + 1][1], line[i + 1][0]);
         const len = Math.hypot(b.x - a.x, b.z - a.z);
         if (len < 2) continue;
         oneWayGrid.addSegment(a.x, a.z, b.x, b.z, {
@@ -429,13 +612,11 @@ async function main() {
           tx: (b.x - a.x) / len,
           tz: (b.z - a.z) / len,
         });
-        oneWaySubSegs++;
       }
     }
   }
-  console.log(`[Spatial Index] One-Way Street sub-segments indexed: ${oneWaySubSegs}`);
 
-  // 3. Index ALL 15,580 Sidewalk Condition Ratings spatially (matched cleanly to road left/right curbs!)
+  // 3. Index ALL 15,580 Sidewalk Condition Ratings spatially
   const sidewalkGrid = new SpatialGrid(45);
   let swSegCount = 0;
   for (const f of sidewalkFeats) {
@@ -456,14 +637,16 @@ async function main() {
       if (!isInsideVancouver(midC[1], midC[0])) continue;
       const a = latLngToMeters(line[0][1], line[0][0]);
       const b = latLngToMeters(line[line.length - 1][1], line[line.length - 1][0]);
-      const m = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2, cond };
-      sidewalkGrid.addPoint(m.x, m.z, m);
+      sidewalkGrid.addPoint((a.x + b.x) / 2, (a.z + b.z) / 2, {
+        x: (a.x + b.x) / 2,
+        z: (a.z + b.z) / 2,
+        cond,
+      });
       swSegCount++;
     }
   }
-  console.log(`[Spatial Index] Sidewalk Condition ratings indexed: ${swSegCount}`);
 
-  // 4. Index ALL 194 Schools spatially for 30 km/h School Zones!
+  // 4. Index ALL 194 Schools
   const schoolGrid = new SpatialGrid(120);
   const schools = [];
   for (const f of schoolFeats) {
@@ -475,26 +658,24 @@ async function main() {
     schools.push(item);
     schoolGrid.addPoint(m.x, m.z, item);
   }
-  console.log(`[Spatial Index] Official Vancouver Schools: ${schools.length}`);
 
-  // 5. Parse ALL drivable City of Vancouver `public-streets` & merge shared junction nodes!
+  // 5. Parse drivable City of Vancouver `public-streets` (separating Bridges/Viaducts from ground streets!)
   const DRIVABLE_USES = new Set(['arterial', 'secondary arterial', 'collector', 'residential']);
   const rawSegments = [];
   const dedupKeys = new Set();
 
-  // Merge endpoints within 4.5m into clean shared graph vertices
   const nodeCellSize = 4.5;
   const vertexBuckets = new Map();
-  const vertices = []; // { id, x, z, names: Set, uses: Set, degree: number, angles: number[] }
+  const vertices = [];
 
-  const getOrCreateVertex = (x, z) => {
+  const getOrCreateVertex = (x, z, isBridgeLayer) => {
     const cx = Math.floor(x / nodeCellSize);
     const cz = Math.floor(z / nodeCellSize);
     let bestV = null;
-    let bestD = 5.2;
+    let bestD = 5.0;
     for (let ox = -1; ox <= 1; ox++) {
       for (let oz = -1; oz <= 1; oz++) {
-        const arr = vertexBuckets.get(`${cx + ox},${cz + oz}`);
+        const arr = vertexBuckets.get(`${isBridgeLayer ? 'B' : 'G'}_${cx + ox},${cz + oz}`);
         if (!arr) continue;
         for (const v of arr) {
           const d = Math.hypot(v.x - x, v.z - z);
@@ -510,15 +691,18 @@ async function main() {
       id: vertices.length,
       x: round1(x),
       z: round1(z),
+      isBridge: isBridgeLayer,
       names: new Set(),
       uses: new Set(),
       degree: 0,
       maxEwHalfW: 0,
       maxNsHalfW: 0,
+      maxEwRank: -1,
+      maxNsRank: -1,
       angles: [],
     };
     vertices.push(v);
-    const k = `${cx},${cz}`;
+    const k = `${isBridgeLayer ? 'B' : 'G'}_${cx},${cz}`;
     if (!vertexBuckets.has(k)) vertexBuckets.set(k, []);
     vertexBuckets.get(k).push(v);
     return v;
@@ -539,21 +723,20 @@ async function main() {
           : [];
 
     const name = cleanStreetName(p.hblock);
+    const namedBridge = isBridgeOrRampName(name) || isBridgeOrRampName(String(p.hblock || ''));
 
     for (const line of lines) {
       if (!line || line.length < 2) continue;
-      // Check bounds inside City of Vancouver
       const midC = line[Math.floor(line.length / 2)];
       if (!isInsideVancouver(midC[1], midC[0])) continue;
 
-      // Simplify intermediate points (keep turns > 1.8m deviation or >= 18m spacing, max ~12 pts)
       const pts = [];
       for (let i = 0; i < line.length; i++) {
         const m = latLngToMeters(line[i][1], line[i][0]);
         if (
           pts.length === 0 ||
           i === line.length - 1 ||
-          Math.hypot(m.x - pts[pts.length - 1].x, m.z - pts[pts.length - 1].z) >= 14
+          Math.hypot(m.x - pts[pts.length - 1].x, m.z - pts[pts.length - 1].z) >= 13
         ) {
           pts.push(m);
         }
@@ -566,7 +749,7 @@ async function main() {
       }
       if (totalLen < 12) continue;
 
-      // Deduplicate identical / overlapping parallel centerlines (fixes dual-line overlap bug!)
+      // Deduplicate co-located / dual-line overlaps cleanly
       const startPt = pts[0];
       const endPt = pts[pts.length - 1];
       const kA = `${Math.round(startPt.x / 6)}_${Math.round(startPt.z / 6)}`;
@@ -575,49 +758,145 @@ async function main() {
       if (dedupKeys.has(dupKey)) continue;
       dedupKeys.add(dupKey);
 
-      const vStart = getOrCreateVertex(startPt.x, startPt.z);
-      const vEnd = getOrCreateVertex(endPt.x, endPt.z);
-      if (vStart.id === vEnd.id) continue;
-
-      // Snap endpoints cleanly to shared vertex coordinates
-      pts[0] = { x: vStart.x, z: vStart.z };
-      pts[pts.length - 1] = { x: vEnd.x, z: vEnd.z };
-
-      rawSegments.push({ name, streetUse, pts, vStart, vEnd, totalLen });
+      rawSegments.push({ name, streetUse, pts, totalLen, bridge: namedBridge });
     }
   }
-  console.log(`[Streets] Cleaned & deduplicated City of Vancouver segments: ${rawSegments.length}, vertices: ${vertices.length}`);
 
-  // 6. Enrich every road segment with SPATIAL bikeway, one-way, sidewalk condition, speed limit, and width!
+  // 5b. Automatically detect grade-separated overpasses/bridges where two segments cross in 2D
+  //     WITHOUT sharing a vertex (e.g., Granville Bridge / Burrard Bridge / Cambie Bridge / Georgia Viaduct over W 4th / W 2nd / Pacific!)
+  const segGrid = new SpatialGrid(80);
+  rawSegments.forEach((seg, idx) => {
+    const a = seg.pts[0];
+    const b = seg.pts[seg.pts.length - 1];
+    segGrid.addSegment(a.x, a.z, b.x, b.z, idx);
+  });
+
+  let autoBridges = 0;
+  for (let i = 0; i < rawSegments.length; i++) {
+    const sA = rawSegments[i];
+    if (sA.bridge) continue;
+    const a0 = sA.pts[0];
+    const a1 = sA.pts[sA.pts.length - 1];
+    const cands = segGrid.queryRadius((a0.x + a1.x) / 2, (a0.z + a1.z) / 2, sA.totalLen * 0.6 + 30);
+    for (const j of cands) {
+      if (j <= i) continue;
+      const sB = rawSegments[j];
+      // Check if they already share an endpoint (normal intersection -> not a bridge!)
+      const b0 = sB.pts[0];
+      const b1 = sB.pts[sB.pts.length - 1];
+      const shareEnd =
+        Math.hypot(a0.x - b0.x, a0.z - b0.z) < 8 ||
+        Math.hypot(a0.x - b1.x, a0.z - b1.z) < 8 ||
+        Math.hypot(a1.x - b0.x, a1.z - b0.z) < 8 ||
+        Math.hypot(a1.x - b1.x, a1.z - b1.z) < 8;
+      if (shareEnd) continue;
+
+      let crosses = false;
+      for (let ka = 0; ka < sA.pts.length - 1 && !crosses; ka++) {
+        for (let kb = 0; kb < sB.pts.length - 1 && !crosses; kb++) {
+          if (
+            segmentsStrictlyCross(
+              sA.pts[ka].x,
+              sA.pts[ka].z,
+              sA.pts[ka + 1].x,
+              sA.pts[ka + 1].z,
+              sB.pts[kb].x,
+              sB.pts[kb].z,
+              sB.pts[kb + 1].x,
+              sB.pts[kb + 1].z
+            )
+          ) {
+            crosses = true;
+          }
+        }
+      }
+      if (!crosses) continue;
+
+      // Elevate the major bridge/longer span (Granville/Burrard/Cambie/Oak/Knight/Georgia/Dunsmuir) over the surface cross-street!
+      const isMajorBridgeCorridor = (nm) => {
+        const l = nm.toLowerCase();
+        return (
+          l.includes('granville') ||
+          l.includes('burrard') ||
+          l.includes('cambie') ||
+          l.includes('georgia') ||
+          l.includes('dunsmuir') ||
+          l.includes('knight') ||
+          l.includes('oak') ||
+          l.includes('howe') ||
+          l.includes('seymour') ||
+          l.includes('off') ||
+          l.includes('on')
+        );
+      };
+      if (sB.bridge) continue;
+      if (isMajorBridgeCorridor(sA.name) && !isMajorBridgeCorridor(sB.name)) {
+        sA.bridge = true;
+        autoBridges++;
+      } else if (isMajorBridgeCorridor(sB.name) && !isMajorBridgeCorridor(sA.name)) {
+        sB.bridge = true;
+        autoBridges++;
+      } else if (sA.totalLen > sB.totalLen) {
+        sA.bridge = true;
+        autoBridges++;
+      } else {
+        sB.bridge = true;
+        autoBridges++;
+      }
+    }
+  }
+  console.log(
+    `[Bridges] Marked ${rawSegments.filter((s) => s.bridge).length} bridge/overpass segments (${autoBridges} via grade-separated crossing detection)`
+  );
+
+  // Assign shared vertices separately for Ground (G) vs Bridge (B) layers so overpasses NEVER merge with surface roads!
+  const finalRaw = [];
+  for (const seg of rawSegments) {
+    const vStart = getOrCreateVertex(seg.pts[0].x, seg.pts[0].z, seg.bridge);
+    const vEnd = getOrCreateVertex(seg.pts[seg.pts.length - 1].x, seg.pts[seg.pts.length - 1].z, seg.bridge);
+    if (vStart.id === vEnd.id) continue;
+    seg.pts[0] = { x: vStart.x, z: vStart.z };
+    seg.pts[seg.pts.length - 1] = { x: vEnd.x, z: vEnd.z };
+    seg.vStart = vStart;
+    seg.vEnd = vEnd;
+    finalRaw.push(seg);
+  }
+
+  // 6. Enrich every road segment with STRICT 3-point bikeway matching, one-way, sidewalks & road priority rank!
   const roads = [];
+  const useRank = { residential: 0, collector: 1, 'secondary arterial': 2, arterial: 3 };
   let bikeProtectedCount = 0;
   let bikeLaneCount = 0;
   let bikeSharedCount = 0;
   let oneWayCount = 0;
 
-  for (let i = 0; i < rawSegments.length; i++) {
-    const seg = rawSegments[i];
+  for (let i = 0; i < finalRaw.length; i++) {
+    const seg = finalRaw[i];
     const pts = seg.pts;
-    const midIdx = Math.floor(pts.length / 2);
-    const mid =
-      pts.length === 2
-        ? { x: (pts[0].x + pts[1].x) / 2, z: (pts[0].z + pts[1].z) / 2 }
-        : pts[midIdx];
+    const pStart = pts[0];
+    const pEnd = pts[pts.length - 1];
+    const mid = pts[Math.floor(pts.length / 2)];
+    const samplePts = [
+      { x: pStart.x + (mid.x - pStart.x) * 0.5, z: pStart.z + (mid.z - pStart.z) * 0.5 },
+      mid,
+      { x: mid.x + (pEnd.x - mid.x) * 0.5, z: mid.z + (pEnd.z - mid.z) * 0.5 },
+    ];
 
-    const dxAll = pts[pts.length - 1].x - pts[0].x;
-    const dzAll = pts[pts.length - 1].z - pts[0].z;
+    const dxAll = pEnd.x - pStart.x;
+    const dzAll = pEnd.z - pStart.z;
     const magAll = Math.hypot(dxAll, dzAll) || 1;
     const rtx = dxAll / magAll;
     const rtz = dzAll / magAll;
+    const segNameNorm = normName(seg.name);
 
-    // Spatial One-Way match (must be within 9m and aligned parallel!)
+    // Spatial One-Way match
     let oneway = false;
     let flipOneWay = false;
-    const owNear = oneWayGrid.queryRadius(mid.x, mid.z, 14);
+    const owNear = oneWayGrid.queryRadius(mid.x, mid.z, 12);
     for (const ow of owNear) {
       const d = pointToSegDist(mid.x, mid.z, ow.ax, ow.az, ow.bx, ow.bz);
       const dot = rtx * ow.tx + rtz * ow.tz;
-      if (d.dist < 9.5 && Math.abs(dot) > 0.78) {
+      if (d.dist < 8.0 && Math.abs(dot) > 0.82) {
         oneway = true;
         if (dot < 0) flipOneWay = true;
         break;
@@ -631,26 +910,38 @@ async function main() {
     }
     if (oneway) oneWayCount++;
 
-    // Spatial Bikeway match from official Vancouver `bikeways` API (Active only, exact geometry + parallel check!)
+    // STRICT 3-point Official Bikeways matching (eliminates false green patches on W 4th Ave / adjacent cross-streets!)
     let cycleway = 'none';
     let bikeSpeedLimit = 0;
-    const bikeNear = bikeGrid.queryRadius(mid.x, mid.z, 15);
     const rank = { none: 0, shared: 1, lane: 2, protected: 3 };
-    for (const bk of bikeNear) {
-      const d = pointToSegDist(mid.x, mid.z, bk.ax, bk.az, bk.bx, bk.bz);
-      const dot = Math.abs(rtx * bk.tx + rtz * bk.tz);
-      if (d.dist < 11.0 && dot > 0.75) {
-        if (rank[bk.kind] > rank[cycleway]) {
-          cycleway = bk.kind;
-          if (bk.speedLimit >= 20 && bk.speedLimit <= 60) bikeSpeedLimit = bk.speedLimit;
+    const bikeVotes = { shared: 0, lane: 0, protected: 0 };
+
+    for (const sp of samplePts) {
+      const bikeNear = bikeGrid.queryRadius(sp.x, sp.z, 10);
+      let bestHere = 'none';
+      for (const bk of bikeNear) {
+        const d = pointToSegDist(sp.x, sp.z, bk.ax, bk.az, bk.bx, bk.bz);
+        const dot = Math.abs(rtx * bk.tx + rtz * bk.tz);
+        const nameMatch = segNameNorm.length >= 3 && bk.streetNorm.length >= 3 && (segNameNorm === bk.streetNorm || segNameNorm.includes(bk.streetNorm) || bk.streetNorm.includes(segNameNorm));
+        const maxDist = nameMatch ? 8.5 : 5.5;
+        if (d.dist < maxDist && dot > 0.86) {
+          if (rank[bk.kind] > rank[bestHere]) {
+            bestHere = bk.kind;
+            if (bk.speedLimit >= 20 && bk.speedLimit <= 60) bikeSpeedLimit = bk.speedLimit;
+          }
         }
       }
+      if (bestHere !== 'none') bikeVotes[bestHere]++;
     }
+    // Require >= 2 of 3 sample points along this road segment to match the official bikeway!
+    if (bikeVotes.protected >= 2) cycleway = 'protected';
+    else if (bikeVotes.protected + bikeVotes.lane >= 2) cycleway = 'lane';
+    else if (bikeVotes.protected + bikeVotes.lane + bikeVotes.shared >= 2) cycleway = 'shared';
+
     if (cycleway === 'protected') bikeProtectedCount++;
     else if (cycleway === 'lane') bikeLaneCount++;
     else if (cycleway === 'shared') bikeSharedCount++;
 
-    // Classify highway class & realistic Vancouver lane count & lane width
     let highway = 'residential';
     let lanes = 2;
     let laneWidth = 3.4;
@@ -678,20 +969,14 @@ async function main() {
 
     const lanesForward = oneway ? lanes : Math.ceil(lanes / 2);
     const lanesBackward = oneway ? 0 : Math.max(1, lanes - lanesForward);
-
-    // Exact rendered half-width of this road (matching roadGeometry.ts!)
     const hasGreenBike = cycleway === 'lane' || cycleway === 'protected';
     const bikeExtra = hasGreenBike ? (oneway ? 1.5 : 2.6) : 0;
     const roadHalfW = (lanes * laneWidth + bikeExtra) / 2;
 
-    // Spatial Sidewalk Condition match (left & right side of road!)
-    let swLeft = 'good';
-    let swRight = 'good';
-    let bestLD = 22;
-    let bestRD = 22;
+    // Spatial Sidewalk Condition match
+    let swLeft = 'good', swRight = 'good', bestLD = 22, bestRD = 22;
     const swNear = sidewalkGrid.queryRadius(mid.x, mid.z, 24);
-    const rnx = -rtz;
-    const rnz = rtx;
+    const rnx = -rtz, rnz = rtx;
     for (const sw of swNear) {
       const dx = sw.x - mid.x;
       const dz = sw.z - mid.z;
@@ -699,15 +984,12 @@ async function main() {
       if (dist > 22) continue;
       const side = dx * rnx + dz * rnz;
       if (side >= 0 && dist < bestRD) {
-        bestRD = dist;
-        swRight = sw.cond;
+        bestRD = dist; swRight = sw.cond;
       } else if (side < 0 && dist < bestLD) {
-        bestLD = dist;
-        swLeft = sw.cond;
+        bestLD = dist; swLeft = sw.cond;
       }
     }
 
-    // Speed limit: School zone (within 95m of official school) -> 30, residential/shared bikeway -> 30, arterial -> 50
     const nearSchool = schoolGrid
       .queryRadius(mid.x, mid.z, 100)
       .some((sc) => Math.hypot(sc.x - mid.x, sc.z - mid.z) < 95);
@@ -716,7 +998,7 @@ async function main() {
     else if (bikeSpeedLimit > 0 && highway === 'residential') speedLimitKmh = bikeSpeedLimit;
     else if (highway === 'residential' || cycleway === 'shared') speedLimitKmh = 30;
 
-    // Accumulate vertex metadata for exact sidewalk corner offsets & acute-angle setbacks!
+    const myRank = useRank[seg.streetUse] ?? 0;
     const startDx = pts[1].x - pts[0].x;
     const startDz = pts[1].z - pts[0].z;
     const endDx = pts[pts.length - 2].x - pts[pts.length - 1].x;
@@ -731,11 +1013,11 @@ async function main() {
       v.uses.add(seg.streetUse);
       v.angles.push(Math.atan2(adz, adx));
       if (Math.abs(adx) >= Math.abs(adz)) {
-        // Road enters along E-W axis -> its width spans N-S (Z)
         v.maxEwHalfW = Math.max(v.maxEwHalfW, roadHalfW);
+        v.maxEwRank = Math.max(v.maxEwRank, myRank);
       } else {
-        // Road enters along N-S axis -> its width spans E-W (X)
         v.maxNsHalfW = Math.max(v.maxNsHalfW, roadHalfW);
+        v.maxNsRank = Math.max(v.maxNsRank, myRank);
       }
     }
 
@@ -748,40 +1030,33 @@ async function main() {
       lanesForward,
       lanesBackward,
       laneWidth,
+      roadHalfW,
       speedLimitKmh,
       cycleway,
+      bridge: seg.bridge,
       points: pts,
       startV: seg.vStart,
       endV: seg.vEnd,
       swLeft,
       swRight,
-      streetParking: highway === 'residential',
     });
   }
+
   console.log(
-    `[Bikeways Matched] Protected: ${bikeProtectedCount}, Painted Lanes: ${bikeLaneCount}, Local/Shared: ${bikeSharedCount} | One-Way: ${oneWayCount}`
+    `[Bikeways Strict 3-Pt] Protected: ${bikeProtectedCount}, Painted: ${bikeLaneCount}, Local/Shared: ${bikeSharedCount} | One-Way: ${oneWayCount}`
   );
 
-  // 7. Build ALL City of Vancouver Intersections from shared vertices + 966 Traffic Signals + 303 Turn Restrictions!
+  // 7. Build Intersections (strictly Ground layer; Bridge vertices stay smooth continuous decks!)
   const sigGrid = new SpatialGrid(35);
   for (const f of signalFeats) {
     const c = f.geometry?.coordinates;
     if (!c || typeof c[0] !== 'number') continue;
     if (!isInsideVancouver(c[1], c[0])) continue;
     const m = latLngToMeters(c[1], c[0]);
-    sigGrid.addPoint(m.x, m.z, {
-      x: m.x,
-      z: m.z,
-      lat: c[1],
-      lng: c[0],
-      type: String(f.properties?.type || 'Traffic Signal'),
-    });
+    sigGrid.addPoint(m.x, m.z, { x: m.x, z: m.z, type: String(f.properties?.type || 'Traffic Signal') });
   }
-
   const trGrid = new SpatialGrid(40);
-  for (const tr of turnRestrictions) {
-    trGrid.addPoint(tr.x, tr.z, tr);
-  }
+  for (const tr of turnRestrictions) trGrid.addPoint(tr.x, tr.z, tr);
 
   const intersections = [];
   const vertexToInterId = new Map();
@@ -790,11 +1065,10 @@ async function main() {
   let turnRestrMatched = 0;
 
   for (const v of vertices) {
-    // Only build intersections where >= 2 different streets meet OR >= 3 road segments converge
+    if (v.isBridge) continue; // Elevated bridges don't spawn ground stop signs / aprons!
     if (v.degree < 2) continue;
     if (v.degree === 2 && v.names.size < 2) continue;
 
-    // Compute exact acute-angle adaptive setback so diagonal roads NEVER overlap!
     const maxArmW = Math.max(v.maxEwHalfW, v.maxNsHalfW, 4.0);
     let minAngleDiff = Math.PI / 2;
     if (v.angles.length >= 2) {
@@ -805,38 +1079,38 @@ async function main() {
         if (diff > 0.22 && diff < minAngleDiff) minAngleDiff = diff;
       }
     }
-    const acuteFactor = minAngleDiff < 1.25 ? Math.min(2.0, 1 / Math.sin(minAngleDiff / 2)) : 1.0;
-    const setback = round1(Math.max(7.2, Math.min(18.5, maxArmW * acuteFactor + 2.4)));
+    const acuteFactor = minAngleDiff < 1.25 ? Math.min(2.2, 1 / Math.sin(minAngleDiff / 2)) : 1.0;
+    const setback = round1(Math.max(7.2, Math.min(20.0, maxArmW * acuteFactor + 2.4)));
 
-    // Check if an official Vancouver Traffic Signal exists here (within 24m)
     let matchedSig = null;
     let bestSigD = 24;
     for (const s of sigGrid.queryRadius(v.x, v.z, 26)) {
       const d = Math.hypot(s.x - v.x, s.z - v.z);
-      if (d < bestSigD) {
-        bestSigD = d;
-        matchedSig = s;
-      }
+      if (d < bestSigD) { bestSigD = d; matchedSig = s; }
     }
-
-    // Check if official Turn Restriction exists here (within 28m)
     let matchedTr = null;
     let bestTrD = 28;
     for (const tr of trGrid.queryRadius(v.x, v.z, 30)) {
       const d = Math.hypot(tr.x - v.x, tr.z - v.z);
-      if (d < bestTrD) {
-        bestTrD = d;
-        matchedTr = tr;
-      }
+      if (d < bestTrD) { bestTrD = d; matchedTr = tr; }
     }
 
     const namesArr = Array.from(v.names);
     const nameA = namesArr[0] || 'VANCOUVER ST';
     const nameB = namesArr[1] || namesArr[0] || 'VANCOUVER AVE';
     const hasArterial = v.uses.has('arterial') || v.uses.has('secondary arterial');
+    const isShallowMerge = v.degree <= 3 && minAngleDiff < 0.72;
 
     let controlType = 'two_way_stop';
-    let stopAxis = v.maxEwHalfW >= v.maxNsHalfW ? 'ns' : 'ew';
+    // Put Two-Way STOP strictly on the LOWER-PRIORITY road axis (NEVER on the arterial!)
+    let stopAxis =
+      v.maxEwRank > v.maxNsRank
+        ? 'ns'
+        : v.maxNsRank > v.maxEwRank
+          ? 'ew'
+          : v.maxEwHalfW >= v.maxNsHalfW
+            ? 'ns'
+            : 'ew';
     let signalTypeLabel = 'Two-Way Stop';
 
     if (matchedSig || matchedTr) {
@@ -846,6 +1120,11 @@ async function main() {
       signalTypeLabel = matchedSig?.type || 'Traffic Signal';
       stopAxis = undefined;
       signalInterCount++;
+    } else if (isShallowMerge) {
+      // Smooth highway/ramp merge -> NO stop sign or crosswalk clutter on shallow Y-merges!
+      controlType = 'uncontrolled';
+      signalTypeLabel = 'Merge Junction';
+      stopAxis = undefined;
     } else if (!hasArterial && v.degree >= 4 && intersections.length % 3 === 0) {
       controlType = 'all_way_stop';
       signalTypeLabel = '4-Way Stop';
@@ -871,30 +1150,27 @@ async function main() {
       signalTypeLabel,
       streetNames: [nameA, nameB],
     };
-
     if (matchedTr) {
       if (matchedTr.lt && Object.keys(matchedTr.lt).length > 0) inter.leftRestrictions = matchedTr.lt;
       if (matchedTr.rt && Object.keys(matchedTr.rt).length > 0) inter.rightRestrictions = matchedTr.rt;
       if (inter.leftRestrictions || inter.rightRestrictions) turnRestrMatched++;
     }
-
     intersections.push(inter);
   }
-  console.log(
-    `[Intersections] Total: ${intersections.length} (Traffic Signals: ${signalInterCount}, Stop Signs: ${stopInterCount}, Turn Restrictions: ${turnRestrMatched})`
-  );
 
-  // Assign intersection IDs onto roads
   for (const r of roads) {
     r.startIntersectionId = vertexToInterId.get(r.startV.id);
     r.endIntersectionId = vertexToInterId.get(r.endV.id);
   }
 
-  // Exact ICBC Point Grey spawn right on Macdonald St heading North (around 4126 Macdonald St)
-  let spawn = { x: 1.7, z: 0, rotationY: 0 };
+  // 8. Build REAL BuildingFootprint 1km x 1km tiles across the ENTIRE City of Vancouver!
+  const buildingStats = buildRealBuildingTiles(roads);
+
+  // Spawn at ICBC Point Grey on Macdonald St heading North
+  let spawn = { x: 10.8, z: 14.2, rotationY: 0 };
   let bestSpawnD = Infinity;
   for (const r of roads) {
-    if (!r.name.toLowerCase().includes('macdonald')) continue;
+    if (r.bridge || !r.name.toLowerCase().includes('macdonald')) continue;
     for (let i = 0; i < r.points.length - 1; i++) {
       const a = r.points[i];
       const b = r.points[i + 1];
@@ -906,7 +1182,7 @@ async function main() {
         const dx = b.x - a.x;
         const dz = b.z - a.z;
         const len = Math.hypot(dx, dz) || 1;
-        const flip = dz > 0 ? -1 : 1; // head North (-Z)
+        const flip = dz > 0 ? -1 : 1;
         const tx = (dx / len) * flip;
         const tz = (dz / len) * flip;
         const nx = -tz;
@@ -920,7 +1196,7 @@ async function main() {
     }
   }
 
-  // 8. Pack into compact JSON format so ALL 14k streets + 4k intersections + 432 crosswalks download in ~500 KB gzipped!
+  // 9. Pack compact v4 city JSON
   const hwCode = { primary: 0, secondary: 1, tertiary: 2, residential: 3, oneway: 4 };
   const cwCode = { none: 0, shared: 1, lane: 2, protected: 3 };
   const swCode = { good: 0, fair: 1, poor: 2 };
@@ -932,7 +1208,6 @@ async function main() {
     uncontrolled: 4,
   };
 
-  // Deduplicated street name table to shave ~400 KB off JSON!
   const nameTable = [];
   const nameToIdx = new Map();
   const internName = (n) => {
@@ -944,33 +1219,33 @@ async function main() {
     }
     return idx;
   };
-
   const interIdToIdx = new Map(intersections.map((it, idx) => [it.id, idx]));
 
+  // flags bitfield on road[2]: bit 0 = oneway, bit 1 = bridge/overpass
   const packedRoads = roads.map((r) => [
-    internName(r.name),                                          // 0: nameIdx
-    hwCode[r.highway],                                           // 1: highway code
-    r.oneway ? 1 : 0,                                            // 2: oneway
-    r.lanes,                                                     // 3: lanes
-    r.speedLimitKmh,                                             // 4: speedLimit
-    cwCode[r.cycleway],                                          // 5: cycleway code
-    r.startIntersectionId ? interIdToIdx.get(r.startIntersectionId) : -1, // 6: startInterIdx
-    r.endIntersectionId ? interIdToIdx.get(r.endIntersectionId) : -1,     // 7: endInterIdx
-    swCode[r.swLeft] * 3 + swCode[r.swRight],                    // 8: swLeft*3 + swRight
-    r.points.flatMap((p) => [round1(p.x), round1(p.z)]),         // 9: flat [x0,z0,x1,z1,...]
+    internName(r.name),
+    hwCode[r.highway],
+    (r.oneway ? 1 : 0) | (r.bridge ? 2 : 0),
+    r.lanes,
+    r.speedLimitKmh,
+    cwCode[r.cycleway],
+    r.startIntersectionId ? interIdToIdx.get(r.startIntersectionId) : -1,
+    r.endIntersectionId ? interIdToIdx.get(r.endIntersectionId) : -1,
+    swCode[r.swLeft] * 3 + swCode[r.swRight],
+    r.points.flatMap((p) => [round1(p.x), round1(p.z)]),
   ]);
 
   const packedInters = intersections.map((it) => {
     const arr = [
-      it.x,                                                      // 0: x
-      it.z,                                                      // 1: z
-      it.setback,                                                // 2: setback
-      ctrlCode[it.controlType],                                  // 3: controlType code
-      it.stopAxis === 'ns' ? 1 : it.stopAxis === 'ew' ? 2 : 0,   // 4: stopAxis
-      internName(it.streetNames[0]),                             // 5: streetA
-      internName(it.streetNames[1]),                             // 6: streetB
-      it.ewHalfW,                                                // 7: ewHalfW (Z extent)
-      it.nsHalfW,                                                // 8: nsHalfW (X extent)
+      it.x,
+      it.z,
+      it.setback,
+      ctrlCode[it.controlType],
+      it.stopAxis === 'ns' ? 1 : it.stopAxis === 'ew' ? 2 : 0,
+      internName(it.streetNames[0]),
+      internName(it.streetNames[1]),
+      it.ewHalfW,
+      it.nsHalfW,
     ];
     if (it.leftRestrictions || it.rightRestrictions) {
       arr.push({
@@ -981,49 +1256,34 @@ async function main() {
     return arr;
   });
 
-  const packedCrosswalks = crosswalks.map((c) => [c.x, c.z, c.location]);
-  const packedSchools = schools.map((s) => [s.x, s.z, s.name]);
-
-  // Pack real Point Grey buildings compactly as [minX, minZ, maxX, maxZ, height, styleIdx]
-  const styleCodes = { wood_vancouver: 0, brick: 1, concrete: 2, glass: 3 };
-  const packedBuildings = realPgBuildings.map((b) => {
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (const p of b.polygon) {
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.z < minZ) minZ = p.z;
-      if (p.z > maxZ) maxZ = p.z;
-    }
-    return [round1(minX), round1(minZ), round1(maxX), round1(maxZ), b.height, styleCodes[b.style] ?? 0];
-  });
-
   const payload = {
-    v: 3,
+    v: 4,
     id: 'vancouver-city-full',
     title: '溫哥華市全區 1:1 實景駕駛地圖 (City of Vancouver)',
     description:
-      '完整涵蓋溫哥華市全境（不含 North Van、Richmond、Burnaby），整合官方街道、966 組交通燈、432 組標線斑馬線、真實單車徑、303 組轉彎限制、15,580 條人行道評級、194 間學校與全市等高線地形。',
+      '完整涵蓋溫哥華市全境（不含 North Van、Richmond、Burnaby），整合官方街道、高架橋樑、官方單車徑網路、966 組交通燈、421 組斑馬線、317 組轉彎限制、真實 BuildingFootprint 建築分塊與等高線地形。',
     origin: ORIGIN,
     spawn,
     names: nameTable,
     roads: packedRoads,
     inters: packedInters,
-    crosswalks: packedCrosswalks,
-    schools: packedSchools,
-    buildings: packedBuildings,
+    bikewayLines: officialBikewayPolylines,
+    crosswalks: crosswalks.map((c) => [c.x, c.z, c.location]),
+    schools: schools.map((s) => [s.x, s.z, s.name]),
+    buildings: buildingStats.initialBuildings,
     elevationGrid,
     meta: {
       fetchedAt: new Date().toISOString(),
       streets: roads.length,
       signals: signalInterCount,
       stops: stopInterCount,
-      bikeways: bikeProtectedCount + bikeLaneCount,
-      bikeShared: bikeSharedCount,
+      bikeways: officialBikewayPolylines.length,
       crosswalks: crosswalks.length,
       sidewalks: swSegCount,
       turnRestrictions: turnRestrMatched,
       schools: schools.length,
-      buildings: packedBuildings.length,
+      buildings: buildingStats.totalBuildings,
+      buildingTiles: buildingStats.tileCount,
     },
   };
 
@@ -1033,9 +1293,8 @@ async function main() {
 
   const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
   console.log(`\n✅ SUCCESS in ${elapsed}s! Wrote ${outFile} (${(Buffer.byteLength(jsonStr) / 1024 / 1024).toFixed(2)} MB)`);
-  console.log(`   Streets: ${roads.length} | Intersections: ${intersections.length} (Signals: ${signalInterCount}, Stops: ${stopInterCount})`);
-  console.log(`   Bikeways (Protected+Painted): ${bikeProtectedCount + bikeLaneCount} (Shared/Local: ${bikeSharedCount})`);
-  console.log(`   Crosswalks: ${crosswalks.length} | Turn Restrictions: ${turnRestrMatched} | Schools: ${schools.length} | Sidewalks matched: ${swSegCount}`);
+  console.log(`   Streets: ${roads.length} (Bridges: ${roads.filter((r) => r.bridge).length}) | Intersections: ${intersections.length}`);
+  console.log(`   Official Bikeway Lines: ${officialBikewayPolylines.length} | Real Buildings: ${buildingStats.totalBuildings} across ${buildingStats.tileCount} tiles`);
 }
 
 main().catch((err) => {

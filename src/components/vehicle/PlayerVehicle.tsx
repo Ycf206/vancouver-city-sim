@@ -65,10 +65,10 @@ export const PlayerVehicle: React.FC = () => {
     roll: 0,
     suspensionPitch: 0,
     rpm: 850,
-    hudTimer: 0,
-    evalTimer: 0,
+    syncTimer: 0,
     routeTimer: 0,
     frameCounter: 0,
+    mirrorIdx: 0,
     blinkTimer: 0,
     lastBlinkState: false,
     prevClutch: 0,
@@ -76,6 +76,11 @@ export const PlayerVehicle: React.FC = () => {
     lastKnockbackHandled: 0,
     lastSlopePercent: 0,
     lastElevation: 0,
+    lastLeftCheck: 0,
+    lastRightCheck: 0,
+    lastRearCheck: 0,
+    snapCameraNextFrame: true,
+    lastCameraMode: 'cockpit' as 'cockpit' | 'chase' | 'topdown',
   });
 
   const icbcEvaluator = useMemo(() => new ICBCRuleEvaluator(), []);
@@ -281,7 +286,310 @@ export const PlayerVehicle: React.FC = () => {
   const tmpQuat = useMemo(() => new THREE.Quaternion(), []);
   const tmpCamPos = useMemo(() => new THREE.Vector3(), []);
   const tmpLookAt = useMemo(() => new THREE.Vector3(), []);
+  const camSmoothPos = useMemo(() => new THREE.Vector3(), []);
+  const camSmoothLook = useMemo(() => new THREE.Vector3(), []);
 
+  // PHASE 1 (priority -1): Pre-physics controls, steering, hill gravity & smooth velocity update BEFORE Rapier steps!
+  useFrame((_state, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.05);
+    const rb = rbRef.current;
+    if (!rb) return;
+
+    const store = useSimStore.getState();
+    const keys = keysRef.current;
+    const phys = physRef.current;
+    const st = store.settings;
+    const slopeMult = st.enableHills ? st.slopeIntensity : 0;
+
+    // Handle pending teleport / spawn reset (ONLY place where setTranslation is called!)
+    if (liveWorldRefs.pendingReset) {
+      const rst = liveWorldRefs.pendingReset;
+      liveWorldRefs.pendingReset = null;
+      const elev = getTerrainSlope(rst.x, rst.z, store.mode, slopeMult).height;
+      rb.setTranslation({ x: rst.x, y: elev + 0.66, z: rst.z }, true);
+      tmpQuat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rst.rotationY);
+      rb.setRotation({ x: tmpQuat.x, y: tmpQuat.y, z: tmpQuat.z, w: tmpQuat.w }, true);
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      phys.speedMs = 0;
+      phys.steering = 0;
+      phys.steerHoldTime = 0;
+      phys.throttleSmooth = 0;
+      phys.brakeSmooth = 0;
+      phys.rotY = rst.rotationY;
+      phys.pitch = 0;
+      phys.roll = 0;
+      phys.rpm = 850;
+      phys.userEngaged = false;
+      phys.snapCameraNextFrame = true;
+      icbcEvaluator.reset();
+    }
+
+    // Sync yaw strictly upright on Rapier RigidBody (pitch/roll applied cleanly to visual & camera!)
+    const q = rb.rotation();
+    tmpQuat.set(q.x, q.y, q.z, q.w);
+    tmpEuler.setFromQuaternion(tmpQuat, 'YXZ');
+    phys.rotY = tmpEuler.y;
+    if (Math.abs(tmpEuler.x) > 0.01 || Math.abs(tmpEuler.z) > 0.01) {
+      tmpQuat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), phys.rotY);
+      rb.setRotation({ x: tmpQuat.x, y: tmpQuat.y, z: tmpQuat.z, w: tmpQuat.w }, true);
+    }
+
+    const pos = rb.translation();
+    const fx = -Math.sin(phys.rotY);
+    const fz = -Math.cos(phys.rotY);
+    const rx = Math.cos(phys.rotY);
+    const rz = -Math.sin(phys.rotY);
+
+    // 1) REAL RAPIER COLLISION RESPONSE FEEDBACK!
+    const actualVel = rb.linvel();
+    const actualForwardSpeed = actualVel.x * fx + actualVel.z * fz;
+    if (
+      Math.abs(phys.speedMs) > 0.8 &&
+      Math.abs(actualForwardSpeed) < Math.abs(phys.speedMs) * 0.52
+    ) {
+      phys.speedMs = -Math.sign(phys.speedMs) * Math.min(1.6, Math.abs(phys.speedMs) * 0.18);
+      liveWorldRefs.impactShake = Math.max(liveWorldRefs.impactShake, 0.14);
+    }
+    if (liveWorldRefs.collisionKnockbackAt > phys.lastKnockbackHandled) {
+      phys.lastKnockbackHandled = liveWorldRefs.collisionKnockbackAt;
+      if (Math.abs(phys.speedMs) > 0.5) {
+        phys.speedMs = -Math.sign(phys.speedMs) * Math.min(1.5, Math.abs(phys.speedMs) * 0.25);
+      }
+    }
+
+    // 2) TRUE 3D HILL SLOPE & ELEVATION GRAVITY PHYSICS!
+    const terrain = getTerrainSlope(pos.x, pos.z, store.mode, slopeMult);
+    const forwardGrade = fx * terrain.dhdx + fz * terrain.dhdz;
+    const lateralGrade = rx * terrain.dhdx + rz * terrain.dhdz;
+    const targetPitch = Math.atan(forwardGrade);
+    const targetRoll = -Math.atan(lateralGrade) * 0.65;
+
+    const tiltAlpha = 1 - Math.exp(-9.0 * dt);
+    phys.pitch = THREE.MathUtils.lerp(phys.pitch, targetPitch, tiltAlpha);
+    phys.roll = THREE.MathUtils.lerp(phys.roll, targetRoll, tiltAlpha);
+    phys.lastSlopePercent = Math.round(forwardGrade * 1000) / 10;
+    phys.lastElevation = Math.round(terrain.seaLevelMeters * 10) / 10;
+
+    // Smooth vertical velocity tracks exact terrain contour WITHOUT setTranslation frame stutter!
+    const desiredY = terrain.height + 0.66;
+    const vy = THREE.MathUtils.clamp((desiredY - pos.y) * 18, -10, 10);
+
+    // 3) SMOOTHED PEDALS & PROGRESSIVE SPEED-SENSITIVE STEERING!
+    const t = store.telemetry;
+    const rawThrottle = keys['KeyW'] || keys['ArrowUp'] ? 1 : 0;
+    const rawBrake = keys['KeyS'] || keys['ArrowDown'] ? 1 : 0;
+    const steerLeft = keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0;
+    const steerRight = keys['KeyD'] || keys['ArrowRight'] ? 1 : 0;
+    const clutch = keys['ShiftLeft'] || keys['ShiftRight'] ? 1 : 0;
+    if (rawThrottle > 0 || rawBrake > 0) phys.userEngaged = true;
+
+    phys.throttleSmooth = THREE.MathUtils.lerp(phys.throttleSmooth, rawThrottle, 1 - Math.exp(-8.5 * dt));
+    phys.brakeSmooth = THREE.MathUtils.lerp(phys.brakeSmooth, rawBrake, 1 - Math.exp(-10.5 * dt));
+
+    const steerInput = steerLeft - steerRight;
+    const speedKmhAbs = Math.abs(phys.speedMs) * 3.6;
+
+    const maxSteerAtSpeed = THREE.MathUtils.lerp(
+      MAX_STEER,
+      MAX_STEER * 0.26,
+      Math.min(1, speedKmhAbs / 58)
+    );
+    const baseSteerRate =
+      THREE.MathUtils.lerp(1.55, 0.72, Math.min(1, speedKmhAbs / 55)) * st.steeringSensitivity;
+
+    if (steerInput !== 0) {
+      phys.steerHoldTime = Math.min(0.45, phys.steerHoldTime + dt);
+      const expoGain = 0.42 + (phys.steerHoldTime / 0.45) * 0.76;
+      phys.steering = THREE.MathUtils.clamp(
+        phys.steering + steerInput * dt * baseSteerRate * expoGain,
+        -maxSteerAtSpeed,
+        maxSteerAtSpeed
+      );
+    } else {
+      phys.steerHoldTime = 0;
+      const returnRate = 2.8 + Math.min(6.0, Math.abs(phys.speedMs) * 0.7);
+      if (Math.abs(phys.steering) <= returnRate * dt) phys.steering = 0;
+      else phys.steering -= Math.sign(phys.steering) * returnRate * dt;
+    }
+
+    // 4) LONGITUDINAL DRIVE + REAL UPHILL/DOWNHILL GRAVITY + ROLLING & AERO DRAG
+    const gear = t.gear;
+    const gripFactor = st.roadCondition === 'wet_rain' ? 0.72 : 1.0;
+    const gravitySlopeAccel = -9.81 * Math.sin(targetPitch) * 1.35;
+    const passiveDrag =
+      Math.abs(phys.speedMs) > 0.05
+        ? -Math.sign(phys.speedMs) * (0.52 + 0.014 * phys.speedMs * phys.speedMs)
+        : 0;
+
+    const prevSpeed = phys.speedMs;
+
+    if (gear === 'P' || !phys.userEngaged) {
+      phys.speedMs = 0;
+      phys.rpm = 850 + phys.throttleSmooth * 1500;
+    } else if (t.handbrake) {
+      const hbDecel = 14 * gripFactor * dt;
+      if (Math.abs(phys.speedMs) <= hbDecel) phys.speedMs = 0;
+      else phys.speedMs -= Math.sign(phys.speedMs) * hbDecel;
+      phys.rpm = 850 + phys.throttleSmooth * 1400;
+    } else if (t.transmission === 'auto') {
+      if (gear === 'N') {
+        const netAccel = gravitySlopeAccel + passiveDrag;
+        if (phys.brakeSmooth > 0.05) {
+          const bDec = 10.5 * gripFactor * phys.brakeSmooth * dt;
+          if (Math.abs(phys.speedMs) <= bDec) phys.speedMs = 0;
+          else phys.speedMs -= Math.sign(phys.speedMs) * bDec;
+        } else {
+          phys.speedMs = THREE.MathUtils.clamp(phys.speedMs + netAccel * dt, -14, 24);
+        }
+        phys.rpm = 850 + phys.throttleSmooth * 3400;
+      } else if (gear === 'D') {
+        let driveAccel = 0;
+        if (phys.throttleSmooth > 0.02) {
+          driveAccel = 5.8 * gripFactor * phys.throttleSmooth;
+        } else if (phys.brakeSmooth < 0.05 && phys.userEngaged) {
+          if (phys.speedMs < 1.25 && forwardGrade < 0.028) {
+            driveAccel = 0.85;
+          }
+        }
+
+        if (phys.brakeSmooth > 0.05) {
+          const bDec = 11.2 * gripFactor * phys.brakeSmooth * dt;
+          if (Math.abs(phys.speedMs) <= bDec) phys.speedMs = 0;
+          else phys.speedMs -= Math.sign(phys.speedMs) * bDec;
+        } else {
+          const netAccel = driveAccel + gravitySlopeAccel + passiveDrag;
+          phys.speedMs = THREE.MathUtils.clamp(phys.speedMs + netAccel * dt, -1.2, 23);
+          if (!phys.userEngaged && Math.abs(forwardGrade) < 0.055 && phys.speedMs < 0.25 && phys.speedMs > -0.25) {
+            phys.speedMs = 0;
+          }
+        }
+        phys.rpm = Math.min(6200, 880 + Math.abs(phys.speedMs) * 190 + phys.throttleSmooth * 1350);
+      } else if (gear === 'R') {
+        let revAccel = 0;
+        if (phys.throttleSmooth > 0.02) {
+          revAccel = -3.8 * gripFactor * phys.throttleSmooth;
+        } else if (phys.brakeSmooth < 0.05 && phys.userEngaged && phys.speedMs > -1.0) {
+          revAccel = -0.65;
+        }
+        if (phys.brakeSmooth > 0.05) {
+          const bDec = 11.0 * gripFactor * phys.brakeSmooth * dt;
+          if (Math.abs(phys.speedMs) <= bDec) phys.speedMs = 0;
+          else phys.speedMs -= Math.sign(phys.speedMs) * bDec;
+        } else {
+          const netAccel = revAccel + gravitySlopeAccel + passiveDrag;
+          phys.speedMs = THREE.MathUtils.clamp(phys.speedMs + netAccel * dt, -6.5, 1.5);
+        }
+        phys.rpm = Math.min(5400, 880 + Math.abs(phys.speedMs) * 240 + phys.throttleSmooth * 1200);
+      }
+    } else {
+      const mg = gear as ManualGear;
+      if (t.stalled) {
+        phys.speedMs += (gravitySlopeAccel + passiveDrag * 2) * dt;
+        if (phys.brakeSmooth > 0.05) phys.speedMs *= Math.max(0, 1 - dt * 8);
+        phys.rpm = 0;
+      } else if (mg === 'N' || clutch > 0.5) {
+        if (phys.brakeSmooth > 0.05) {
+          const dec = 11.2 * gripFactor * phys.brakeSmooth * dt;
+          if (Math.abs(phys.speedMs) <= dec) phys.speedMs = 0;
+          else phys.speedMs -= Math.sign(phys.speedMs) * dec;
+        } else {
+          phys.speedMs = THREE.MathUtils.clamp(
+            phys.speedMs + (gravitySlopeAccel + passiveDrag) * dt,
+            -12,
+            24
+          );
+        }
+        phys.rpm = 850 + phys.throttleSmooth * 4200;
+      } else {
+        const capMs = (MANUAL_GEAR_MAX_KMH[mg] || 30) / 3.6;
+        if (
+          phys.prevClutch > 0.5 &&
+          clutch < 0.5 &&
+          Math.abs(phys.speedMs) < 0.6 &&
+          phys.throttleSmooth < 0.1 &&
+          mg !== '1'
+        ) {
+          store.updateTelemetry({ stalled: true });
+          store.recordICBCIncident({
+            itemKey: 'rp_shifting',
+            titleZh: `手波死火 (Engine Stalled in Gear ${mg})`,
+            titleEn: 'Engine Stall / Improper Shifting',
+            tipZh: '手波起步需用 1 波並配合半離合 (Shift) 與輕踏油門 (W)；按 K 可重新著車。',
+            severity: 'minor',
+          });
+        }
+        if (phys.brakeSmooth > 0.05) {
+          const dec = 11.2 * gripFactor * phys.brakeSmooth * dt;
+          if (Math.abs(phys.speedMs) <= dec) phys.speedMs = 0;
+          else phys.speedMs -= Math.sign(phys.speedMs) * dec;
+        } else if (mg === 'R') {
+          const a = -3.8 * gripFactor * phys.throttleSmooth + gravitySlopeAccel + passiveDrag;
+          phys.speedMs = THREE.MathUtils.clamp(phys.speedMs + a * dt, -capMs, 1.5);
+        } else {
+          const gearNum = parseInt(mg, 10) || 1;
+          const torque = (7.2 / Math.pow(gearNum, 0.45)) * gripFactor * phys.throttleSmooth;
+          const engBrake = phys.throttleSmooth < 0.05 && phys.speedMs > 0.2 ? -(0.45 + 0.35 / gearNum) : 0;
+          phys.speedMs = THREE.MathUtils.clamp(
+            phys.speedMs + (torque + engBrake + gravitySlopeAccel + passiveDrag) * dt,
+            -2.5,
+            capMs
+          );
+        }
+        const ratio = Math.abs(phys.speedMs) / Math.max(1, capMs);
+        phys.rpm = Math.min(6800, 950 + ratio * 4600 + phys.throttleSmooth * 650);
+      }
+      phys.prevClutch = clutch;
+    }
+
+    // Subtle dynamic suspension pitch (squat on acceleration, nose-dive on braking!)
+    const actualAccel = (phys.speedMs - prevSpeed) / Math.max(dt, 0.008);
+    const targetSuspPitch = THREE.MathUtils.clamp(actualAccel * 0.0055, -0.045, 0.035);
+    phys.suspensionPitch = THREE.MathUtils.lerp(
+      phys.suspensionPitch,
+      targetSuspPitch,
+      1 - Math.exp(-8.5 * dt)
+    );
+
+    // Apply visual slope pitch + roll + suspension tilt to the 3D car body group!
+    if (visualTiltRef.current) {
+      visualTiltRef.current.rotation.set(phys.pitch + phys.suspensionPitch, 0, phys.roll);
+    }
+
+    // Ackermann angular velocity & apply smooth 3D velocity (X, Y terrain-tracking, Z) to Rapier RigidBody
+    const angularVelY =
+      Math.abs(phys.speedMs) > 0.05
+        ? (phys.speedMs / WHEELBASE) * Math.tan(phys.steering)
+        : 0;
+
+    rb.setLinvel({ x: fx * phys.speedMs, y: vy, z: fz * phys.speedMs }, true);
+    rb.setAngvel({ x: 0, y: angularVelY, z: 0 }, true);
+
+    // Animate steering wheel & front wheels
+    if (steeringWheelRef.current) {
+      steeringWheelRef.current.rotation.z = phys.steering * 7.2;
+    }
+    if (wheelFLRef.current) wheelFLRef.current.rotation.y = phys.steering;
+    if (wheelFRRef.current) wheelFRRef.current.rotation.y = phys.steering;
+
+    // Blink turn signals + Web Audio click sound!
+    phys.blinkTimer += dt;
+    const blinkOn = Math.floor(phys.blinkTimer * 2.8) % 2 === 0;
+    if (t.turnSignal !== 'off' && blinkOn !== phys.lastBlinkState) {
+      phys.lastBlinkState = blinkOn;
+      playTurnSignalTick(blinkOn, st.soundEnabled);
+    }
+    if (leftTurnIndRef.current) {
+      const active = (t.turnSignal === 'left' || t.turnSignal === 'hazard') && blinkOn;
+      leftTurnIndRef.current.emissiveIntensity = active ? 2.2 : 0.05;
+    }
+    if (rightTurnIndRef.current) {
+      const active = (t.turnSignal === 'right' || t.turnSignal === 'hazard') && blinkOn;
+      rightTurnIndRef.current.emissiveIntensity = active ? 2.2 : 0.05;
+    }
+  }, -1);
+
+  // PHASE 2 (priority 1): Post-physics camera sync, smooth mirrors & unified render AFTER Rapier steps!
   useFrame((_state, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const rb = rbRef.current;
@@ -289,358 +597,71 @@ export const PlayerVehicle: React.FC = () => {
     const keys = keysRef.current;
     const phys = physRef.current;
     const look = mouseLookRef.current;
-    const st = store.settings;
-    const slopeMult = st.enableHills ? st.slopeIntensity : 0;
 
     if (rb) {
-      // Handle pending teleport / spawn reset (with exact terrain elevation!)
-      if (liveWorldRefs.pendingReset) {
-        const rst = liveWorldRefs.pendingReset;
-        liveWorldRefs.pendingReset = null;
-        const elev = getTerrainSlope(rst.x, rst.z, store.mode, slopeMult).height;
-        rb.setTranslation({ x: rst.x, y: elev + 0.66, z: rst.z }, true);
-        tmpQuat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rst.rotationY);
-        rb.setRotation({ x: tmpQuat.x, y: tmpQuat.y, z: tmpQuat.z, w: tmpQuat.w }, true);
-        rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
-        rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
-        phys.speedMs = 0;
-        phys.steering = 0;
-        phys.steerHoldTime = 0;
-        phys.throttleSmooth = 0;
-        phys.brakeSmooth = 0;
-        phys.rotY = rst.rotationY;
-        phys.pitch = 0;
-        phys.roll = 0;
-        phys.rpm = 850;
-        phys.userEngaged = false;
-        icbcEvaluator.reset();
-      }
-
-      // Sync yaw strictly upright on Rapier RigidBody (pitch/roll applied cleanly to visual & camera!)
+      // Read FRESH post-step transform (100% synchronized with rendered car mesh — ZERO phase stutter!)
+      const pos = rb.translation();
       const q = rb.rotation();
       tmpQuat.set(q.x, q.y, q.z, q.w);
       tmpEuler.setFromQuaternion(tmpQuat, 'YXZ');
       phys.rotY = tmpEuler.y;
-      if (Math.abs(tmpEuler.x) > 0.01 || Math.abs(tmpEuler.z) > 0.01) {
-        tmpQuat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), phys.rotY);
-        rb.setRotation({ x: tmpQuat.x, y: tmpQuat.y, z: tmpQuat.z, w: tmpQuat.w }, true);
-      }
-
-      const pos = rb.translation();
-      const fx = -Math.sin(phys.rotY);
-      const fz = -Math.cos(phys.rotY);
-      const rx = Math.cos(phys.rotY);
-      const rz = -Math.sin(phys.rotY);
-
-      // 1) REAL RAPIER COLLISION RESPONSE FEEDBACK!
-      // Read back Rapier's actual post-solver velocity; if an obstacle blocked us, stop/bounce instead of passing through!
-      const actualVel = rb.linvel();
-      const actualForwardSpeed = actualVel.x * fx + actualVel.z * fz;
-      if (
-        Math.abs(phys.speedMs) > 0.8 &&
-        Math.abs(actualForwardSpeed) < Math.abs(phys.speedMs) * 0.52
-      ) {
-        // Obstacle physically arrested our car! Sync & bounce gently back
-        phys.speedMs = -Math.sign(phys.speedMs) * Math.min(1.6, Math.abs(phys.speedMs) * 0.18);
-        liveWorldRefs.impactShake = Math.max(liveWorldRefs.impactShake, 0.14);
-      }
-      if (liveWorldRefs.collisionKnockbackAt > phys.lastKnockbackHandled) {
-        phys.lastKnockbackHandled = liveWorldRefs.collisionKnockbackAt;
-        if (Math.abs(phys.speedMs) > 0.5) {
-          phys.speedMs = -Math.sign(phys.speedMs) * Math.min(1.5, Math.abs(phys.speedMs) * 0.25);
-        }
-      }
-
-      // 2) TRUE 3D HILL SLOPE & ELEVATION GRAVITY PHYSICS!
-      const terrain = getTerrainSlope(pos.x, pos.z, store.mode, slopeMult);
-      // Forward grade > 0 means going UPHILL!
-      const forwardGrade = fx * terrain.dhdx + fz * terrain.dhdz;
-      const lateralGrade = rx * terrain.dhdx + rz * terrain.dhdz;
-      const targetPitch = Math.atan(forwardGrade);
-      const targetRoll = -Math.atan(lateralGrade) * 0.65;
-
-      phys.pitch = THREE.MathUtils.lerp(phys.pitch, targetPitch, Math.min(1, dt * 8));
-      phys.roll = THREE.MathUtils.lerp(phys.roll, targetRoll, Math.min(1, dt * 8));
-      phys.lastSlopePercent = Math.round(forwardGrade * 1000) / 10;
-      phys.lastElevation = Math.round(terrain.seaLevelMeters * 10) / 10;
-
-      // Keep Rapier body smoothly perched at terrain.height + 0.66 (prevents vertical jitter while allowing XZ collisions!)
-      const desiredY = terrain.height + 0.66;
-      if (Math.abs(pos.y - desiredY) > 0.004) {
-        rb.setTranslation({ x: pos.x, y: desiredY, z: pos.z }, true);
-      }
-
-      // 3) SMOOTHED PEDALS & PROGRESSIVE SPEED-SENSITIVE STEERING!
-      const t = store.telemetry;
-      const rawThrottle = keys['KeyW'] || keys['ArrowUp'] ? 1 : 0;
-      const rawBrake = keys['KeyS'] || keys['ArrowDown'] ? 1 : 0;
-      const steerLeft = keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0;
-      const steerRight = keys['KeyD'] || keys['ArrowRight'] ? 1 : 0;
-      const clutch = keys['ShiftLeft'] || keys['ShiftRight'] ? 1 : 0;
-      if (rawThrottle > 0 || rawBrake > 0) phys.userEngaged = true;
-
-      phys.throttleSmooth = THREE.MathUtils.lerp(phys.throttleSmooth, rawThrottle, Math.min(1, dt * 7.5));
-      phys.brakeSmooth = THREE.MathUtils.lerp(phys.brakeSmooth, rawBrake, Math.min(1, dt * 9.5));
-
-      const steerInput = steerLeft - steerRight;
-      const speedKmhAbs = Math.abs(phys.speedMs) * 3.6;
-
-      // Progressive speed-sensitive max steer & smooth keyboard curve for effortless city & hill driving!
-      const maxSteerAtSpeed = THREE.MathUtils.lerp(
-        MAX_STEER,
-        MAX_STEER * 0.26,
-        Math.min(1, speedKmhAbs / 58)
-      );
-      const baseSteerRate =
-        THREE.MathUtils.lerp(1.55, 0.72, Math.min(1, speedKmhAbs / 55)) * st.steeringSensitivity;
-
-      if (steerInput !== 0) {
-        phys.steerHoldTime = Math.min(0.45, phys.steerHoldTime + dt);
-        const expoGain = 0.42 + (phys.steerHoldTime / 0.45) * 0.76;
-        phys.steering = THREE.MathUtils.clamp(
-          phys.steering + steerInput * dt * baseSteerRate * expoGain,
-          -maxSteerAtSpeed,
-          maxSteerAtSpeed
-        );
-      } else {
-        phys.steerHoldTime = 0;
-        const returnRate = 2.8 + Math.min(6.0, Math.abs(phys.speedMs) * 0.7);
-        if (Math.abs(phys.steering) <= returnRate * dt) phys.steering = 0;
-        else phys.steering -= Math.sign(phys.steering) * returnRate * dt;
-      }
-
-      // 4) LONGITUDINAL DRIVE + REAL UPHILL/DOWNHILL GRAVITY + ROLLING & AERO DRAG
-      const gear = t.gear;
-      const gripFactor = st.roadCondition === 'wet_rain' ? 0.72 : 1.0;
-      // Real gravity along slope: positive forwardGrade (uphill) pulls speed backward (-g * sin(theta))!
-      const gravitySlopeAccel = -9.81 * Math.sin(targetPitch) * 1.35;
-      // Rolling resistance + aerodynamic drag so lifting off throttle slows the car naturally!
-      const passiveDrag =
-        Math.abs(phys.speedMs) > 0.05
-          ? -Math.sign(phys.speedMs) * (0.52 + 0.014 * phys.speedMs * phys.speedMs)
-          : 0;
-
-      const prevSpeed = phys.speedMs;
-
-      if (gear === 'P' || !phys.userEngaged) {
-        // Hold smoothly stationary on spawn/teleport (even on steep -6% Point Grey hills!) until driver touches W or S
-        phys.speedMs = 0;
-        phys.rpm = 850 + phys.throttleSmooth * 1500;
-      } else if (t.handbrake) {
-        const hbDecel = 14 * gripFactor * dt;
-        if (Math.abs(phys.speedMs) <= hbDecel) phys.speedMs = 0;
-        else phys.speedMs -= Math.sign(phys.speedMs) * hbDecel;
-        phys.rpm = 850 + phys.throttleSmooth * 1400;
-      } else if (t.transmission === 'auto') {
-        if (gear === 'N') {
-          // Neutral: free coasting + REAL hill gravity rollback/downhill acceleration!
-          let netAccel = gravitySlopeAccel + passiveDrag;
-          if (phys.brakeSmooth > 0.05) {
-            const bDec = 10.5 * gripFactor * phys.brakeSmooth * dt;
-            if (Math.abs(phys.speedMs) <= bDec) phys.speedMs = 0;
-            else phys.speedMs -= Math.sign(phys.speedMs) * bDec;
-          } else {
-            phys.speedMs = THREE.MathUtils.clamp(phys.speedMs + netAccel * dt, -14, 24);
-          }
-          phys.rpm = 850 + phys.throttleSmooth * 3400;
-        } else if (gear === 'D') {
-          let driveAccel = 0;
-          if (phys.throttleSmooth > 0.02) {
-            driveAccel = 5.8 * gripFactor * phys.throttleSmooth;
-          } else if (phys.brakeSmooth < 0.05 && phys.userEngaged) {
-            // Mild torque-converter creep on flat/gentle slopes (still loses speed uphill if no gas!)
-            if (phys.speedMs < 1.25 && forwardGrade < 0.028) {
-              driveAccel = 0.85;
-            }
-          }
-
-          if (phys.brakeSmooth > 0.05) {
-            const bDec = 11.2 * gripFactor * phys.brakeSmooth * dt;
-            if (Math.abs(phys.speedMs) <= bDec) phys.speedMs = 0;
-            else phys.speedMs -= Math.sign(phys.speedMs) * bDec;
-          } else {
-            const netAccel = driveAccel + gravitySlopeAccel + passiveDrag;
-            // Uphill rollback protection only gently slows rollback in Drive, but steep uphill with no throttle WILL drop speed to 0!
-            phys.speedMs = THREE.MathUtils.clamp(phys.speedMs + netAccel * dt, -1.2, 23);
-            if (!phys.userEngaged && Math.abs(forwardGrade) < 0.055 && phys.speedMs < 0.25 && phys.speedMs > -0.25) {
-              phys.speedMs = 0;
-            }
-          }
-          phys.rpm = Math.min(6200, 880 + Math.abs(phys.speedMs) * 190 + phys.throttleSmooth * 1350);
-        } else if (gear === 'R') {
-          let revAccel = 0;
-          if (phys.throttleSmooth > 0.02) {
-            revAccel = -3.8 * gripFactor * phys.throttleSmooth;
-          } else if (phys.brakeSmooth < 0.05 && phys.userEngaged && phys.speedMs > -1.0) {
-            revAccel = -0.65;
-          }
-          if (phys.brakeSmooth > 0.05) {
-            const bDec = 11.0 * gripFactor * phys.brakeSmooth * dt;
-            if (Math.abs(phys.speedMs) <= bDec) phys.speedMs = 0;
-            else phys.speedMs -= Math.sign(phys.speedMs) * bDec;
-          } else {
-            const netAccel = revAccel + gravitySlopeAccel + passiveDrag;
-            phys.speedMs = THREE.MathUtils.clamp(phys.speedMs + netAccel * dt, -6.5, 1.5);
-          }
-          phys.rpm = Math.min(5400, 880 + Math.abs(phys.speedMs) * 240 + phys.throttleSmooth * 1200);
-        }
-      } else {
-        // MANUAL TRANSMISSION MODE with Slope Gravity & Clutch/Stall
-        const mg = gear as ManualGear;
-        if (t.stalled) {
-          phys.speedMs += (gravitySlopeAccel + passiveDrag * 2) * dt;
-          if (phys.brakeSmooth > 0.05) phys.speedMs *= Math.max(0, 1 - dt * 8);
-          phys.rpm = 0;
-        } else if (mg === 'N' || clutch > 0.5) {
-          if (phys.brakeSmooth > 0.05) {
-            const dec = 11.2 * gripFactor * phys.brakeSmooth * dt;
-            if (Math.abs(phys.speedMs) <= dec) phys.speedMs = 0;
-            else phys.speedMs -= Math.sign(phys.speedMs) * dec;
-          } else {
-            phys.speedMs = THREE.MathUtils.clamp(
-              phys.speedMs + (gravitySlopeAccel + passiveDrag) * dt,
-              -12,
-              24
-            );
-          }
-          phys.rpm = 850 + phys.throttleSmooth * 4200;
-        } else {
-          const capMs = (MANUAL_GEAR_MAX_KMH[mg] || 30) / 3.6;
-          if (
-            phys.prevClutch > 0.5 &&
-            clutch < 0.5 &&
-            Math.abs(phys.speedMs) < 0.6 &&
-            phys.throttleSmooth < 0.1 &&
-            mg !== '1'
-          ) {
-            store.updateTelemetry({ stalled: true });
-            store.recordICBCIncident({
-              itemKey: 'rp_shifting',
-              titleZh: `手波死火 (Engine Stalled in Gear ${mg})`,
-              titleEn: 'Engine Stall / Improper Shifting',
-              tipZh: '手波起步需用 1 波並配合半離合 (Shift) 與輕踏油門 (W)；按 K 可重新著車。',
-              severity: 'minor',
-            });
-          }
-          if (phys.brakeSmooth > 0.05) {
-            const dec = 11.2 * gripFactor * phys.brakeSmooth * dt;
-            if (Math.abs(phys.speedMs) <= dec) phys.speedMs = 0;
-            else phys.speedMs -= Math.sign(phys.speedMs) * dec;
-          } else if (mg === 'R') {
-            const a = -3.8 * gripFactor * phys.throttleSmooth + gravitySlopeAccel + passiveDrag;
-            phys.speedMs = THREE.MathUtils.clamp(phys.speedMs + a * dt, -capMs, 1.5);
-          } else {
-            const gearNum = parseInt(mg, 10) || 1;
-            const torque = (7.2 / Math.pow(gearNum, 0.45)) * gripFactor * phys.throttleSmooth;
-            const engBrake = phys.throttleSmooth < 0.05 && phys.speedMs > 0.2 ? -(0.45 + 0.35 / gearNum) : 0;
-            phys.speedMs = THREE.MathUtils.clamp(
-              phys.speedMs + (torque + engBrake + gravitySlopeAccel + passiveDrag) * dt,
-              -2.5,
-              capMs
-            );
-          }
-          const ratio = Math.abs(phys.speedMs) / Math.max(1, capMs);
-          phys.rpm = Math.min(6800, 950 + ratio * 4600 + phys.throttleSmooth * 650);
-        }
-        phys.prevClutch = clutch;
-      }
-
-      // Subtle dynamic suspension pitch (squat on acceleration, nose-dive on braking!)
-      const actualAccel = (phys.speedMs - prevSpeed) / Math.max(dt, 0.008);
-      const targetSuspPitch = THREE.MathUtils.clamp(actualAccel * 0.0055, -0.045, 0.035);
-      phys.suspensionPitch = THREE.MathUtils.lerp(phys.suspensionPitch, targetSuspPitch, Math.min(1, dt * 8));
-
-      // Apply visual slope pitch + roll + suspension tilt to the 3D car body group!
-      if (visualTiltRef.current) {
-        visualTiltRef.current.rotation.set(phys.pitch + phys.suspensionPitch, 0, phys.roll);
-      }
-
-      // Ackermann angular velocity & apply linear/angular velocity to Rapier RigidBody
-      const angularVelY =
-        Math.abs(phys.speedMs) > 0.05
-          ? (phys.speedMs / WHEELBASE) * Math.tan(phys.steering)
-          : 0;
-
-      rb.setLinvel({ x: fx * phys.speedMs, y: 0, z: fz * phys.speedMs }, true);
-      rb.setAngvel({ x: 0, y: angularVelY, z: 0 }, true);
 
       // Update shared high-frequency world refs
       liveWorldRefs.playerPos.x = pos.x;
-      liveWorldRefs.playerPos.y = desiredY;
+      liveWorldRefs.playerPos.y = pos.y;
       liveWorldRefs.playerPos.z = pos.z;
       liveWorldRefs.playerRotY = phys.rotY;
       liveWorldRefs.playerSpeedMs = phys.speedMs;
       liveWorldRefs.playerSteering = phys.steering;
-
-      // Animate steering wheel & front wheels
-      if (steeringWheelRef.current) {
-        steeringWheelRef.current.rotation.z = phys.steering * 7.2;
-      }
-      if (wheelFLRef.current) wheelFLRef.current.rotation.y = phys.steering;
-      if (wheelFRRef.current) wheelFRRef.current.rotation.y = phys.steering;
-
-      // Blink turn signals + Web Audio click sound!
-      phys.blinkTimer += dt;
-      const blinkOn = Math.floor(phys.blinkTimer * 2.8) % 2 === 0;
-      if (t.turnSignal !== 'off' && blinkOn !== phys.lastBlinkState) {
-        phys.lastBlinkState = blinkOn;
-        playTurnSignalTick(blinkOn, st.soundEnabled);
-      }
-      if (leftTurnIndRef.current) {
-        const active = (t.turnSignal === 'left' || t.turnSignal === 'hazard') && blinkOn;
-        leftTurnIndRef.current.emissiveIntensity = active ? 2.2 : 0.05;
-      }
-      if (rightTurnIndRef.current) {
-        const active = (t.turnSignal === 'right' || t.turnSignal === 'hazard') && blinkOn;
-        rightTurnIndRef.current.emissiveIntensity = active ? 2.2 : 0.05;
-      }
 
       // 5) HEAD FREE-LOOK + 3-WAY BLIND SPOT HOTKEYS: Z (Left), X (Rear), C (Right)!
       let desiredYaw = look.targetYaw;
       let desiredPitch = look.targetPitch;
       if (!look.dragging) {
         if (keys['KeyZ']) {
-          desiredYaw = 1.85; // ~106° Left Shoulder Check
+          desiredYaw = 1.85;
           desiredPitch = -0.04;
         } else if (keys['KeyC']) {
-          desiredYaw = -1.85; // ~106° Right Shoulder Check
+          desiredYaw = -1.85;
           desiredPitch = -0.04;
         } else if (keys['KeyX']) {
-          desiredYaw = 2.88; // Rear Look
+          desiredYaw = 2.88;
           desiredPitch = -0.05;
         }
       }
-      look.currentYaw = THREE.MathUtils.lerp(look.currentYaw, desiredYaw, Math.min(1, dt * 11));
-      look.currentPitch = THREE.MathUtils.lerp(look.currentPitch, desiredPitch, Math.min(1, dt * 11));
+      const headAlpha = 1 - Math.exp(-12 * dt);
+      look.currentYaw = THREE.MathUtils.lerp(look.currentYaw, desiredYaw, headAlpha);
+      look.currentPitch = THREE.MathUtils.lerp(look.currentPitch, desiredPitch, headAlpha);
       liveWorldRefs.headYaw = look.currentYaw;
       liveWorldRefs.headPitch = look.currentPitch;
 
-      // Record ICBC Shoulder Check Observation timestamps
       const now = Date.now();
-      let leftCheck = t.lastLeftShoulderCheckAt;
-      let rightCheck = t.lastRightShoulderCheckAt;
-      let rearCheck = t.lastRearCheckAt;
-      if (look.currentYaw > 0.95) leftCheck = now;
-      if (look.currentYaw < -0.95) rightCheck = now;
-      if (Math.abs(look.currentYaw) > 2.2) rearCheck = now;
+      if (look.currentYaw > 0.95) phys.lastLeftCheck = now;
+      if (look.currentYaw < -0.95) phys.lastRightCheck = now;
+      if (Math.abs(look.currentYaw) > 2.2) phys.lastRearCheck = now;
 
       // Decay camera collision impact shake
       liveWorldRefs.impactShake = Math.max(0, liveWorldRefs.impactShake - dt * 1.4);
       const shakeX = liveWorldRefs.impactShake > 0 ? (Math.random() - 0.5) * liveWorldRefs.impactShake : 0;
       const shakeY = liveWorldRefs.impactShake > 0 ? (Math.random() - 0.5) * liveWorldRefs.impactShake : 0;
 
-      // Position Main Camera (with true hill pitch & roll feel!)
+      // Position Main Camera synchronized to post-step pos.y (eliminates cockpit/dashboard micro-jitter!)
       const seat = store.seat;
       const cosR = Math.cos(phys.rotY);
       const sinR = Math.sin(phys.rotY);
       const localToWorld = (lx: number, ly: number, lz: number, out: THREE.Vector3) => {
         out.set(
           pos.x + lx * cosR + lz * sinR,
-          desiredY + ly,
+          pos.y + ly,
           pos.z - lx * sinR + lz * cosR
         );
         return out;
       };
+
+      if (phys.lastCameraMode !== store.cameraMode) {
+        phys.lastCameraMode = store.cameraMode;
+        phys.snapCameraNextFrame = true;
+      }
 
       if (store.cameraMode === 'cockpit') {
         const eyeX = -0.37;
@@ -648,7 +669,6 @@ export const PlayerVehicle: React.FC = () => {
         const eyeZ = 0.14 - seat.foreAft;
         localToWorld(eyeX, eyeY, eyeZ, tmpCamPos);
         camera.position.set(tmpCamPos.x + shakeX, tmpCamPos.y + shakeY, tmpCamPos.z);
-        // Pitch tilts dynamically with uphill/downhill slope + driver head look!
         const slopePitchEffect = (phys.pitch + phys.suspensionPitch) * Math.cos(look.currentYaw);
         tmpEuler.set(
           look.currentPitch - 0.06 + slopePitchEffect,
@@ -657,20 +677,42 @@ export const PlayerVehicle: React.FC = () => {
           'YXZ'
         );
         camera.quaternion.setFromEuler(tmpEuler);
+        phys.snapCameraNextFrame = false;
       } else if (store.cameraMode === 'chase') {
         const orbitYaw = phys.rotY + look.currentYaw;
         const dist = 7.4;
         const height = 2.95 - look.currentPitch * 2.0 - phys.pitch * 3.5;
-        camera.position.set(
-          pos.x + Math.sin(orbitYaw) * dist + shakeX,
-          desiredY + Math.max(1.1, height) + shakeY,
+        tmpCamPos.set(
+          pos.x + Math.sin(orbitYaw) * dist,
+          pos.y + Math.max(1.1, height),
           pos.z + Math.cos(orbitYaw) * dist
         );
-        tmpLookAt.set(pos.x, desiredY + 0.9 + phys.pitch * 2.0, pos.z);
-        camera.lookAt(tmpLookAt);
+        tmpLookAt.set(pos.x, pos.y + 0.9 + phys.pitch * 2.0, pos.z);
+        if (phys.snapCameraNextFrame) {
+          camSmoothPos.copy(tmpCamPos);
+          camSmoothLook.copy(tmpLookAt);
+          phys.snapCameraNextFrame = false;
+        } else {
+          const camAlpha = 1 - Math.exp(-16 * dt);
+          camSmoothPos.lerp(tmpCamPos, camAlpha);
+          camSmoothLook.lerp(tmpLookAt, camAlpha);
+        }
+        camera.position.set(camSmoothPos.x + shakeX, camSmoothPos.y + shakeY, camSmoothPos.z);
+        camera.lookAt(camSmoothLook);
       } else {
-        camera.position.set(pos.x, desiredY + 25, pos.z + 2.5);
-        camera.lookAt(pos.x, desiredY, pos.z);
+        tmpCamPos.set(pos.x, pos.y + 25, pos.z + 2.5);
+        tmpLookAt.set(pos.x, pos.y, pos.z);
+        if (phys.snapCameraNextFrame) {
+          camSmoothPos.copy(tmpCamPos);
+          camSmoothLook.copy(tmpLookAt);
+          phys.snapCameraNextFrame = false;
+        } else {
+          const camAlpha = 1 - Math.exp(-14 * dt);
+          camSmoothPos.lerp(tmpCamPos, camAlpha);
+          camSmoothLook.lerp(tmpLookAt, camAlpha);
+        }
+        camera.position.copy(camSmoothPos);
+        camera.lookAt(camSmoothLook);
       }
 
       // Position & orient the 3 Live Mirror Cameras
@@ -696,18 +738,25 @@ export const PlayerVehicle: React.FC = () => {
         mCam.updateMatrixWorld();
       };
 
-      updateMirrorCam(mirrorRig.camLeft, -1.06, 0.44, -0.45, -0.14, mirrors.left.yawDeg, mirrors.left.pitchDeg);
-      updateMirrorCam(mirrorRig.camCenter, 0.0, 0.72, 0.4, 0, mirrors.center.yawDeg, mirrors.center.pitchDeg);
-      updateMirrorCam(mirrorRig.camRight, 1.06, 0.44, -0.45, 0.14, mirrors.right.yawDeg, mirrors.right.pitchDeg);
+      // Render 1 mirror every 2nd frame WITH shadowMap.autoUpdate disabled to avoid double shadow-map cost!
+      phys.frameCounter++;
+      if (mirrors.enabled && store.cameraMode !== 'topdown' && phys.frameCounter % 2 === 0) {
+        const idx = phys.mirrorIdx % 3;
+        phys.mirrorIdx++;
+        if (idx === 0) {
+          updateMirrorCam(mirrorRig.camLeft, -1.06, 0.44, -0.45, -0.14, mirrors.left.yawDeg, mirrors.left.pitchDeg);
+        } else if (idx === 1) {
+          updateMirrorCam(mirrorRig.camCenter, 0.0, 0.72, 0.4, 0, mirrors.center.yawDeg, mirrors.center.pitchDeg);
+        } else {
+          updateMirrorCam(mirrorRig.camRight, 1.06, 0.44, -0.45, 0.14, mirrors.right.yawDeg, mirrors.right.pitchDeg);
+        }
 
-      // Update live mirror render targets (round-robin 1 per frame)
-      if (mirrors.enabled && store.cameraMode !== 'topdown') {
-        const idx = phys.frameCounter % 3;
-        phys.frameCounter++;
         const prevCockpitVis = cockpitGroupRef.current?.visible ?? true;
         const prevExtVis = exteriorGroupRef.current?.visible ?? true;
+        const prevShadowAuto = gl.shadowMap.autoUpdate;
         if (cockpitGroupRef.current) cockpitGroupRef.current.visible = false;
         if (exteriorGroupRef.current) exteriorGroupRef.current.visible = false;
+        gl.shadowMap.autoUpdate = false;
 
         gl.autoClear = true;
         if (idx === 0) {
@@ -721,72 +770,32 @@ export const PlayerVehicle: React.FC = () => {
           gl.render(scene, mirrorRig.camRight);
         }
         gl.setRenderTarget(null);
+        gl.shadowMap.autoUpdate = prevShadowAuto;
 
         if (cockpitGroupRef.current) cockpitGroupRef.current.visible = prevCockpitVis;
         if (exteriorGroupRef.current) exteriorGroupRef.current.visible = prevExtVis;
       }
 
-      // Periodically refresh GTA Navigation Route as player drives
+      // Periodically refresh Navigation Route as player drives
       if (store.activeRoute) {
         phys.routeTimer += dt;
-        if (phys.routeTimer >= 0.85) {
+        if (phys.routeTimer >= 0.9) {
           phys.routeTimer = 0;
           store.refreshRouteFromCurrentPos();
         }
       }
 
-      // Throttled ICBC & Parking Evaluation (10 Hz)
-      phys.evalTimer += dt;
-      if (phys.evalTimer >= 0.1) {
-        const evalDt = phys.evalTimer;
-        phys.evalTimer = 0;
+      // Unified 10 Hz ICBC/Parking evaluation + Telemetry HUD sync (cuts React re-renders by 60%!)
+      phys.syncTimer += dt;
+      if (phys.syncTimer >= 0.1) {
+        const evalDt = phys.syncTimer;
+        phys.syncTimer = 0;
+        const t = store.telemetry;
+        const clutch = keys['ShiftLeft'] || keys['ShiftRight'] ? 1 : 0;
 
-        if (store.mode === 'parking') {
-          const ev = evaluateParkingBay(
-            store.activeParkingBay,
-            pos.x,
-            pos.z,
-            phys.rotY,
-            Math.abs(phys.speedMs) * 3.6,
-            phys.steering,
-            gear,
-            t.handbrake,
-            store.collisionCount > 0
-          );
-          store.setParkingEval(ev);
-        } else if (store.mode === 'tester') {
-          // Road Tester mode: query road semantics for display ONLY (ZERO ICBC scoring!)
-          const sem = queryRoadSemantics(pos.x, pos.z, phys.rotY, store.activeMap);
-          store.updateTelemetry({
-            currentRoadName: sem.road?.name || 'Test Road',
-            currentSpeedLimitKmh: sem.road?.speedLimitKmh ?? 50,
-            laneOffsetMeters: Math.round(sem.laneDeviationMeters * 100) / 100,
-            isCrossingDoubleYellow: sem.isCrossingDoubleYellow,
-            isOnBikeLane: sem.isOnBikeLane,
-            isWrongWay: sem.isWrongWay,
-            nearestIntersectionName: sem.nearestIntersection?.name ?? null,
-          });
-        } else {
-          const sem = icbcEvaluator.evaluate(evalDt, store.activeMap, store);
-          store.updateTelemetry({
-            currentRoadName: sem.road?.name || 'Vancouver Intersection',
-            currentSpeedLimitKmh: sem.road?.speedLimitKmh ?? 50,
-            laneOffsetMeters: Math.round(sem.laneDeviationMeters * 100) / 100,
-            isCrossingDoubleYellow: sem.isCrossingDoubleYellow,
-            isOnBikeLane: sem.isOnBikeLane,
-            isWrongWay: sem.isWrongWay,
-            nearestIntersectionName: sem.nearestIntersection?.name ?? null,
-          });
-        }
-      }
-
-      // Throttled Telemetry HUD sync (~15 Hz)
-      phys.hudTimer += dt;
-      if (phys.hudTimer >= 0.066) {
-        phys.hudTimer = 0;
-        store.updateTelemetry({
+        const telemetryPatch: Partial<typeof t> = {
           x: pos.x,
-          y: desiredY,
+          y: pos.y,
           z: pos.z,
           rotationY: phys.rotY,
           speedMs: phys.speedMs,
@@ -800,10 +809,45 @@ export const PlayerVehicle: React.FC = () => {
           clutch,
           headYaw: look.currentYaw,
           headPitch: look.currentPitch,
-          lastLeftShoulderCheckAt: leftCheck,
-          lastRightShoulderCheckAt: rightCheck,
-          lastRearCheckAt: rearCheck,
-        });
+          lastLeftShoulderCheckAt: phys.lastLeftCheck || t.lastLeftShoulderCheckAt,
+          lastRightShoulderCheckAt: phys.lastRightCheck || t.lastRightShoulderCheckAt,
+          lastRearCheckAt: phys.lastRearCheck || t.lastRearCheckAt,
+        };
+
+        if (store.mode === 'parking') {
+          const ev = evaluateParkingBay(
+            store.activeParkingBay,
+            pos.x,
+            pos.z,
+            phys.rotY,
+            Math.abs(phys.speedMs) * 3.6,
+            phys.steering,
+            t.gear,
+            t.handbrake,
+            store.collisionCount > 0
+          );
+          store.setParkingEval(ev);
+        } else if (store.mode === 'tester') {
+          const sem = queryRoadSemantics(pos.x, pos.z, phys.rotY, store.activeMap);
+          telemetryPatch.currentRoadName = sem.road?.name || 'Test Road';
+          telemetryPatch.currentSpeedLimitKmh = sem.road?.speedLimitKmh ?? 50;
+          telemetryPatch.laneOffsetMeters = Math.round(sem.laneDeviationMeters * 100) / 100;
+          telemetryPatch.isCrossingDoubleYellow = sem.isCrossingDoubleYellow;
+          telemetryPatch.isOnBikeLane = sem.isOnBikeLane;
+          telemetryPatch.isWrongWay = sem.isWrongWay;
+          telemetryPatch.nearestIntersectionName = sem.nearestIntersection?.name ?? null;
+        } else {
+          const sem = icbcEvaluator.evaluate(evalDt, store.activeMap, store);
+          telemetryPatch.currentRoadName = sem.road?.name || 'Vancouver Intersection';
+          telemetryPatch.currentSpeedLimitKmh = sem.road?.speedLimitKmh ?? 50;
+          telemetryPatch.laneOffsetMeters = Math.round(sem.laneDeviationMeters * 100) / 100;
+          telemetryPatch.isCrossingDoubleYellow = sem.isCrossingDoubleYellow;
+          telemetryPatch.isOnBikeLane = sem.isOnBikeLane;
+          telemetryPatch.isWrongWay = sem.isWrongWay;
+          telemetryPatch.nearestIntersectionName = sem.nearestIntersection?.name ?? null;
+        }
+
+        store.updateTelemetry(telemetryPatch);
       }
     }
 
@@ -856,7 +900,8 @@ export const PlayerVehicle: React.FC = () => {
       position={[initSpawn.x, initElev + 0.66, initSpawn.z]}
       rotation={[0, initSpawn.rotationY, 0]}
       enabledRotations={[false, true, false]}
-      enabledTranslations={[true, false, true]}
+      enabledTranslations={[true, true, true]}
+      gravityScale={0}
       linearDamping={0.45}
       angularDamping={4.5}
       restitution={0.15}

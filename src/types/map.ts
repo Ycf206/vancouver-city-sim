@@ -34,6 +34,8 @@ export interface RoadSegment {
   streetParking?: boolean;
   /** Optional turn arrows to render before intersection */
   turnArrows?: ('left' | 'straight' | 'right')[];
+  /** True if segment is a grade-separated bridge deck / viaduct / overpass elevated above surface streets */
+  bridge?: boolean;
   /** Official City of Vancouver sidewalk condition rating matched spatially to left/right curb */
   leftSidewalkCondition?: 'good' | 'fair' | 'poor';
   rightSidewalkCondition?: 'good' | 'fair' | 'poor';
@@ -142,6 +144,11 @@ export interface SchoolZoneDef {
   name: string;
 }
 
+export interface OfficialBikewayLine {
+  type: 'local' | 'shared' | 'painted' | 'protected';
+  points: Vec2[];
+}
+
 export interface ElevationGrid {
   minX: number;
   maxX: number;
@@ -172,6 +179,8 @@ export interface RoadMapData {
   sidewalks?: SidewalkSegment[];
   crosswalks?: CrosswalkDef[];
   schools?: SchoolZoneDef[];
+  /** Exact official City of Vancouver bikeways polylines from Open Data bikeways API */
+  bikewayLines?: OfficialBikewayLine[];
   elevationGrid?: ElevationGrid | null;
   sourceMeta: {
     source: 'preset' | 'live_vancouver_osm' | 'json_tester';
@@ -181,6 +190,7 @@ export interface RoadMapData {
       signals: number;
       stops?: number;
       buildings: number;
+      buildingTiles?: number;
       bikeways: number;
       signs?: number;
       sidewalks?: number;
