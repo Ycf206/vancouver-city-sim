@@ -11,14 +11,14 @@ import { PedestriansCyclists3D } from './world/PedestriansCyclists3D';
 import { ParkingArena3D } from './world/ParkingArena3D';
 import { PlayerVehicle } from './vehicle/PlayerVehicle';
 
-/** Subtle North Shore Mountain range backdrop (Grouse / Crown / Seymour) on the far northern horizon */
+/** Subtle North Shore Mountain range backdrop (Grouse / Crown / Seymour) far across Burrard Inlet */
 const NorthShoreMountains: React.FC = () => (
-  <group position={[0, -5, -1450]}>
+  <group position={[1800, -10, -9600]}>
     {[
-      { x: -750, r: 340, h: 240, color: '#58718a' },
-      { x: -240, r: 420, h: 310, color: '#4d6780' },
-      { x: 260, r: 390, h: 280, color: '#56728c' },
-      { x: 760, r: 350, h: 225, color: '#617a94' },
+      { x: -3800, r: 1400, h: 860, color: '#58718a' },
+      { x: -1200, r: 1700, h: 1120, color: '#4d6780' },
+      { x: 1500, r: 1550, h: 980, color: '#56728c' },
+      { x: 4200, r: 1450, h: 820, color: '#617a94' },
     ].map((m, i) => (
       <mesh key={i} position={[m.x, m.h / 2, 0]}>
         <coneGeometry args={[m.r, m.h, 6]} />
@@ -86,8 +86,8 @@ export const Scene3D: React.FC = () => {
             ) : (
               <>
                 <RoadNetwork3D mapData={activeMap} />
-                <Buildings3D buildings={activeMap.buildings} />
-                <TrafficSignals3D intersections={activeMap.intersections} />
+                <Buildings3D mapData={activeMap} />
+                <TrafficSignals3D mapData={activeMap} />
                 <TrafficAI3D mapData={activeMap} />
                 <PedestriansCyclists3D mapData={activeMap} />
               </>

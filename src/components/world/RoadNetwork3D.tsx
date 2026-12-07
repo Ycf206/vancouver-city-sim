@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, RigidBody } from '@react-three/rapier';
@@ -6,7 +6,6 @@ import { IntersectionNode, RoadMapData, RoadSegment, RoadSignDef, Vec2 } from '.
 import {
   buildDrapedDecalQuad,
   buildIntersectionPolygonGeometry,
-  buildRealSidewalkRibbonGeometry,
   buildRoadMeshGeometry,
   buildSidewalkGeometry,
   getRoadWidth,
@@ -25,6 +24,7 @@ import {
 } from '../../utils/roadTextures';
 import { getTerrainHeight } from '../../utils/terrain';
 import { mergeBufferGeometries } from '../../utils/geometryMerge';
+import { getMapSpatialIndex } from '../../utils/spatialIndex';
 import { liveWorldRefs, useSimStore } from '../../store/useSimStore';
 
 interface RoadNetwork3DProps {
@@ -42,6 +42,9 @@ interface PropCollider {
   hd: number;
 }
 
+const STREAM_RADIUS = 390; // Active 3D neighborhood radius around player (covers ~800m diameter cleanly!)
+const RECHUNK_DIST = 145; // Re-stream when player moves > 145m from chunk anchor
+
 export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
   const mode = useSimStore((s) => s.mode);
   const enableHills = useSimStore((s) => s.settings.enableHills);
@@ -52,18 +55,29 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
   const registerCollision = useSimStore((s) => s.registerCollision);
 
   const slopeMult = enableHills ? slopeIntensity : 0;
+  const isStreamingCity = mapData.roads.length > 260;
 
-  // Dynamic map bounds so terrain cleanly covers small Tester maps AND huge 2.5km x 2.0km Point Grey!
-  const mapBounds = useMemo(() => {
-    let minX = -220;
-    let maxX = 220;
-    let minZ = -220;
-    let maxZ = 220;
+  // Active 3D streaming chunk anchor (follows player smoothly across ALL of City of Vancouver!)
+  const [chunkCenter, setChunkCenter] = useState<Vec2>(() => ({
+    x: mapData.spawn.x,
+    z: mapData.spawn.z,
+  }));
+  const chunkRef = useRef<Vec2>({ x: mapData.spawn.x, z: mapData.spawn.z });
+
+  useEffect(() => {
+    const start = { x: liveWorldRefs.playerPos.x || mapData.spawn.x, z: liveWorldRefs.playerPos.z || mapData.spawn.z };
+    chunkRef.current = start;
+    setChunkCenter(start);
+  }, [mapData]);
+
+  // Dynamic terrain bounds matching active chunk (1000m x 1000m around player for city-wide, or full small map)
+  const terrainBounds = useMemo(() => {
+    if (isStreamingCity) {
+      return { cx: chunkCenter.x, cz: chunkCenter.z, w: 1080, h: 1080 };
+    }
+    let minX = -220, maxX = 220, minZ = -220, maxZ = 220;
     if (mapData.roads.length > 0) {
-      minX = Infinity;
-      maxX = -Infinity;
-      minZ = Infinity;
-      maxZ = -Infinity;
+      minX = Infinity; maxX = -Infinity; minZ = Infinity; maxZ = -Infinity;
       for (const r of mapData.roads) {
         for (const p of r.points) {
           if (p.x < minX) minX = p.x;
@@ -72,10 +86,7 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
           if (p.z > maxZ) maxZ = p.z;
         }
       }
-      minX -= 160;
-      maxX += 160;
-      minZ -= 160;
-      maxZ += 160;
+      minX -= 160; maxX += 160; minZ -= 160; maxZ += 160;
     }
     return {
       cx: (minX + maxX) / 2,
@@ -83,40 +94,54 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
       w: Math.max(480, maxX - minX),
       h: Math.max(480, maxZ - minZ),
     };
-  }, [mapData]);
+  }, [mapData, isStreamingCity, chunkCenter]);
 
-  // Subdivided 3D Terrain Ground Mesh draped directly on real Vancouver 1m Contour Grid!
-  // Lowered by -0.48m underneath roads (+0.082m with -0.72m skirts) so grass NEVER pokes through asphalt on hills!
+  // Subdivided 3D Terrain Ground Mesh draped on real Vancouver 1m Contour Elevation!
+  // Lowered by -0.48m underneath solid road skirts (-0.72m) so grass NEVER pokes through roads!
   const terrainGeom = useMemo(() => {
-    const segs = mapBounds.w > 1000 ? 140 : 90;
-    const geom = new THREE.PlaneGeometry(mapBounds.w, mapBounds.h, segs, segs);
+    const segs = isStreamingCity ? 116 : 90;
+    const geom = new THREE.PlaneGeometry(terrainBounds.w, terrainBounds.h, segs, segs);
     geom.rotateX(-Math.PI / 2);
     const pos = geom.attributes.position;
     for (let i = 0; i < pos.count; i++) {
-      const vx = pos.getX(i) + mapBounds.cx;
-      const vz = pos.getZ(i) + mapBounds.cz;
+      const vx = pos.getX(i) + terrainBounds.cx;
+      const vz = pos.getZ(i) + terrainBounds.cz;
       const h = getTerrainHeight(vx, vz, mode, slopeMult);
       pos.setY(i, h - 0.48);
     }
     geom.computeVertexNormals();
     return geom;
-  }, [mapBounds, mode, slopeMult]);
+  }, [terrainBounds, mode, slopeMult, isStreamingCity]);
 
   const built = useMemo(() => {
     const hFn = (x: number, z: number) => getTerrainHeight(x, z, mode, slopeMult);
-    const interMap = new Map<string, IntersectionNode>(
-      mapData.intersections.map((i) => [i.id, i])
-    );
+    const spatial = getMapSpatialIndex(mapData);
 
+    const activeRoads = isStreamingCity
+      ? spatial.queryRoadsInRadius(chunkCenter.x, chunkCenter.z, STREAM_RADIUS)
+      : mapData.roads;
+    const activeInters = isStreamingCity
+      ? spatial.queryIntersectionsInRadius(chunkCenter.x, chunkCenter.z, STREAM_RADIUS + 20)
+      : mapData.intersections;
+    const activeCrosswalks = isStreamingCity
+      ? spatial.queryCrosswalksInRadius(chunkCenter.x, chunkCenter.z, STREAM_RADIUS)
+      : mapData.crosswalks || [];
+    const activeSchools = isStreamingCity
+      ? spatial.querySchoolsInRadius(chunkCenter.x, chunkCenter.z, STREAM_RADIUS)
+      : mapData.schools || [];
+
+    const interMap = spatial.interById;
     const cornerMap = new Map<string, Vec2[]>();
-    mapData.intersections.forEach((i) => cornerMap.set(i.id, []));
+    activeInters.forEach((i) => cornerMap.set(i.id, []));
 
-    // Group road meshes by texture key -> merge into ~6 single WebGL draw calls even for 1,200+ Point Grey streets!
     const roadGroups = new Map<string, { texture: THREE.CanvasTexture; geoms: THREE.BufferGeometry[] }>();
-    const sidewalkGeoms: THREE.BufferGeometry[] = [];
+    // Sidewalks grouped by official City of Vancouver sidewalk-condition-rating (strictly OUTSIDE curbs, NEVER on asphalt!)
+    const swGoodGeoms: THREE.BufferGeometry[] = [];
+    const swFairGeoms: THREE.BufferGeometry[] = [];
+    const swPoorGeoms: THREE.BufferGeometry[] = [];
     const intersectionGeoms: THREE.BufferGeometry[] = [];
 
-    // Merged Terrain-Draped Ground Markings (ZERO 220 CAP! Every Stop Sign & Traffic Light gets full markings!)
+    // Merged Terrain-Draped Ground Markings (ZERO cap!)
     const crosswalkGeoms: THREE.BufferGeometry[] = [];
     const stopLineGeoms: THREE.BufferGeometry[] = [];
     const stopTextGeoms: THREE.BufferGeometry[] = [];
@@ -125,30 +150,31 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     const arrowRightGeoms: THREE.BufferGeometry[] = [];
 
     const semanticSplines: Array<{ id: string; points: THREE.Vector3[]; color: string }> = [];
-
     const lamps: Array<{ x: number; y: number; z: number; rotY: number }> = [];
     const trees: Array<{ x: number; y: number; z: number; scale: number }> = [];
     const hydrants: Array<{ x: number; y: number; z: number }> = [];
     const busStops: Array<{ x: number; y: number; z: number; rotY: number }> = [];
     const speedSigns: Array<{ x: number; y: number; z: number; rotY: number; limit: number }> = [];
+    const dynamicSigns: Array<RoadSignDef & { y: number }> = [];
     const propColliders: PropCollider[] = [];
 
-    const isLargeMap = mapData.roads.length > 60;
+    const isDense = activeRoads.length > 50;
     let treeIdx = 0;
 
-    // Helper: add crisp draped crosswalk, stop line, "STOP" stencil & turn arrows for an intersection approach
+    // Helper: add crisp crosswalk, stop line, "STOP" stencil & EXACT lane-centered turn arrows!
     const pushApproachMarkings = (
       inter: IntersectionNode,
       road: RoadSegment,
       edgeX: number,
       edgeZ: number,
-      atx: number, // unit forward direction INTO the intersection
+      atx: number,
       atz: number,
       width: number,
       halfW: number,
-      totalDist: number
+      totalDist: number,
+      travelLanes: number
     ) => {
-      if (totalDist < 6) return;
+      if (totalDist < 6.5) return;
       const anx = -atz; // right normal facing into the intersection
       const anz = atx;
       const approachAxis: 'ns' | 'ew' = Math.abs(atz) >= Math.abs(atx) ? 'ns' : 'ew';
@@ -173,21 +199,22 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
         road.highway === 'secondary' ||
         road.highway === 'tertiary';
 
-      // 1. Zebra Crosswalk at every signal, stop intersection, or collector/arterial junction
+      const hasBike = road.cycleway === 'lane' || road.cycleway === 'protected';
+      const bikeSideW = hasBike ? (road.oneway ? 1.5 : 1.3) : 0;
+      const laneW = road.laneWidth || 3.4;
+      const driveHalf = Math.max(2.6, halfW - (road.oneway ? 0 : bikeSideW));
+
+      // 1. Zebra Crosswalk at every signal, stop, or collector/arterial intersection
       if (isMajor) {
         const cwX = edgeX - atx * 1.9;
         const cwZ = edgeZ - atz * 1.9;
         crosswalkGeoms.push(
-          buildDrapedDecalQuad(cwX, cwZ, width * 0.92, 2.55, atx, atz, 0.104, hFn)
+          buildDrapedDecalQuad(cwX, cwZ, width * 0.90, 2.55, atx, atz, 0.104, hFn)
         );
       }
 
-      // 2. Thick White Stop Line at EVERY Traffic Signal & EVERY Stop Sign approach!
-      // Constrain width strictly to motor-vehicle travel lanes so stop lines never overlap green bike lanes.
+      // 2. Thick White Stop Line strictly constrained to motor-vehicle travel lanes
       if (isSignal || isStopApproach) {
-        const hasBike = road.cycleway === 'lane' || road.cycleway === 'protected';
-        const bikeSideW = hasBike ? (road.oneway ? 1.7 : 1.5) : 0;
-        const driveHalf = Math.max(2.6, halfW - (road.oneway ? 0 : bikeSideW));
         const shiftRight = road.oneway ? -bikeSideW * 0.5 : driveHalf * 0.5;
         const slX = edgeX - atx * 4.0 + anx * shiftRight;
         const slZ = edgeZ - atz * 4.0 + anz * shiftRight;
@@ -196,45 +223,64 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
           buildDrapedDecalQuad(slX, slZ, stopW, 0.78, atx, atz, 0.109, hFn)
         );
 
-        // 3. White "STOP" Pavement Stencil painted behind the stop line at every Stop Sign approach!
-        if (isStopApproach && totalDist >= 10.5) {
-          const stX = edgeX - atx * 7.2 + anx * shiftRight;
-          const stZ = edgeZ - atz * 7.2 + anz * shiftRight;
-          const stencilW = Math.min(3.3, stopW * 0.86);
+        // 3. Crisp White "STOP" Pavement Stencil centered cleanly in the right travel lane
+        if (isStopApproach && totalDist >= 11.0) {
+          const stLaneCenter = road.oneway
+            ? 0
+            : Math.min(driveHalf - 1.2, laneW * 0.5 + (travelLanes >= 2 ? laneW * 0.5 : 0));
+          const stX = edgeX - atx * 7.2 + anx * stLaneCenter;
+          const stZ = edgeZ - atz * 7.2 + anz * stLaneCenter;
           stopTextGeoms.push(
-            buildDrapedDecalQuad(stX, stZ, stencilW, 2.1, atx, atz, 0.107, hFn)
+            buildDrapedDecalQuad(stX, stZ, Math.min(2.8, laneW * 0.8), 1.95, atx, atz, 0.107, hFn)
           );
         }
       }
 
-      // 4. Pavement Turn Arrows (from explicit road.turnArrows OR real Vancouver Turn Bay GeoJSON!)
-      if (totalDist >= 14.5) {
+      // 4. EXACT Lane-Centered Pavement Turn Arrows (Fixes Screenshot #2 offset!)
+      //    - Left arrow sits strictly centered in inner lane (lane 0: laneW * 0.5 from centerline!)
+      //    - Right/Straight arrow sits strictly centered in outer lane (lane 1: laneW * 1.5!)
+      if (totalDist >= 15.0 && (isSignal || road.lanes >= 4)) {
+        const hasLeftRestr = Boolean(inter.leftRestrictions?.[approachDir]);
+        const hasRightRestr = Boolean(
+          inter.rightRestrictions?.[approachDir]?.toUpperCase().includes('NRT') &&
+            !inter.rightRestrictions?.[approachDir]?.toUpperCase().includes('NRTOR')
+        );
         const hasLeftBay = inter.leftTurnBays?.includes(approachDir) ?? false;
         const hasRightBay = inter.rightTurnBays?.includes(approachDir) ?? false;
-        const arrows = new Set<'left' | 'straight' | 'right'>(road.turnArrows || []);
-        if (hasLeftBay) arrows.add('left');
-        if (hasRightBay) arrows.add('right');
-        if (isSignal && road.lanes >= 4 && arrows.size === 0) arrows.add('straight');
 
-        if (arrows.size > 0) {
-          const shiftRight = road.oneway ? 0 : halfW * 0.45;
-          const arX = edgeX - atx * 10.2 + anx * shiftRight;
-          const arZ = edgeZ - atz * 10.2 + anz * shiftRight;
-          const primaryArrow = arrows.has('left')
-            ? 'left'
-            : arrows.has('right')
-              ? 'right'
-              : 'straight';
-          const q = buildDrapedDecalQuad(arX, arZ, 2.0, 3.3, atx, atz, 0.106, hFn);
-          if (primaryArrow === 'left') arrowLeftGeoms.push(q);
-          else if (primaryArrow === 'right') arrowRightGeoms.push(q);
-          else arrowStraightGeoms.push(q);
+        const innerLaneCenter = road.oneway
+          ? -halfW + laneW * 0.5
+          : laneW * 0.5;
+        const outerLaneCenter = road.oneway
+          ? -halfW + laneW * (Math.max(1, travelLanes) - 0.5)
+          : laneW * (Math.max(1, travelLanes) - 0.5);
+
+        if (travelLanes >= 2) {
+          // Inner lane: Left turn arrow (unless No Left Turn applies!) or straight
+          const innerKind = !hasLeftRestr && (hasLeftBay || road.turnArrows?.includes('left')) ? 'left' : 'straight';
+          const ix = edgeX - atx * 10.4 + anx * innerLaneCenter;
+          const iz = edgeZ - atz * 10.4 + anz * innerLaneCenter;
+          const iq = buildDrapedDecalQuad(ix, iz, 1.75, 3.0, atx, atz, 0.106, hFn);
+          if (innerKind === 'left') arrowLeftGeoms.push(iq);
+          else arrowStraightGeoms.push(iq);
+
+          // Outer lane: Straight or Right turn arrow
+          const outerKind = !hasRightRestr && (hasRightBay || road.turnArrows?.includes('right')) ? 'right' : 'straight';
+          const ox = edgeX - atx * 10.4 + anx * outerLaneCenter;
+          const oz = edgeZ - atz * 10.4 + anz * outerLaneCenter;
+          const oq = buildDrapedDecalQuad(ox, oz, 1.75, 3.0, atx, atz, 0.106, hFn);
+          if (outerKind === 'right') arrowRightGeoms.push(oq);
+          else arrowStraightGeoms.push(oq);
+        } else if (hasLeftBay && !hasLeftRestr) {
+          const ix = edgeX - atx * 10.4 + anx * innerLaneCenter;
+          const iz = edgeZ - atz * 10.4 + anz * innerLaneCenter;
+          arrowLeftGeoms.push(buildDrapedDecalQuad(ix, iz, 1.75, 3.0, atx, atz, 0.106, hFn));
         }
       }
     };
 
-    for (let rIdx = 0; rIdx < mapData.roads.length; rIdx++) {
-      const road = mapData.roads[rIdx];
+    for (let rIdx = 0; rIdx < activeRoads.length; rIdx++) {
+      const road = activeRoads[rIdx];
       const width = getRoadWidth(road);
       const halfW = width / 2;
       const samples = sampleRoadWithSetback(road, interMap);
@@ -257,9 +303,16 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
       }
       roadGroups.get(texKey)!.geoms.push(geom);
 
-      // Base concrete curbs along every road (0.17m height; real surveyed sidewalks sit above at 0.215m!)
-      sidewalkGeoms.push(buildSidewalkGeometry(samples, width, 'left', 1.85, 0.17, hFn));
-      sidewalkGeoms.push(buildSidewalkGeometry(samples, width, 'right', 1.85, 0.17, hFn));
+      // Extrude Sidewalks strictly OUTSIDE road curbs (ZERO asphalt overlap!) colored by official Vancouver condition rating!
+      const swLeftG = buildSidewalkGeometry(samples, width, 'left', 2.0, 0.19, hFn);
+      const swRightG = buildSidewalkGeometry(samples, width, 'right', 2.0, 0.19, hFn);
+      const pushSw = (g: THREE.BufferGeometry, cond?: 'good' | 'fair' | 'poor') => {
+        if (cond === 'poor') swPoorGeoms.push(g);
+        else if (cond === 'fair') swFairGeoms.push(g);
+        else swGoodGeoms.push(g);
+      };
+      pushSw(swLeftG, road.leftSidewalkCondition);
+      pushSw(swRightG, road.rightSidewalkCondition);
 
       const first = samples[0];
       const last = samples[samples.length - 1];
@@ -282,7 +335,8 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
             -first.tz,
             width,
             halfW,
-            totalDist
+            totalDist,
+            road.lanesBackward
           );
         }
       }
@@ -304,113 +358,198 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
             last.tz,
             width,
             halfW,
-            totalDist
+            totalDist,
+            road.lanesForward
           );
         }
       }
 
-      // Place Lamps & Trees smoothly via InstancedMesh arrays (capped cleanly for huge Point Grey map!)
-      const lampStep = isLargeMap ? 58 : 28;
-      const treeStep = isLargeMap ? 44 : 21;
+      // Place Lamps, Trees, Hydrants, Bus Stops & Speed Signs strictly ON THE SIDEWALK (verified via spatial.pushOffRoads!)
+      const lampStep = isDense ? 52 : 28;
+      const treeStep = isDense ? 40 : 21;
       let nextLamp = 16;
       let nextTree = 12;
 
       for (const s of samples) {
-        if (s.dist >= nextLamp && s.dist < totalDist - 8 && lamps.length < 520) {
-          const sideOff = halfW + 1.15;
-          const rx = s.x + s.nx * sideOff;
-          const rz = s.z + s.nz * sideOff;
-          const ry = hFn(rx, rz) + 0.15;
-          lamps.push({ x: rx, y: ry, z: rz, rotY: Math.atan2(-s.nx, -s.nz) });
-          propColliders.push({ id: `lp_${lamps.length}`, label: '路燈柱', x: rx, y: ry + 2.5, z: rz, hw: 0.16, hh: 2.5, hd: 0.16 });
+        if (s.dist >= nextLamp && s.dist < totalDist - 10 && lamps.length < 380) {
+          const rx = s.x + s.nx * (halfW + 1.15);
+          const rz = s.z + s.nz * (halfW + 1.15);
+          if (!spatial.isPointOnAnyRoad(rx, rz, 0.55)) {
+            const ry = hFn(rx, rz) + 0.19;
+            lamps.push({ x: rx, y: ry, z: rz, rotY: Math.atan2(-s.nx, -s.nz) });
+            propColliders.push({ id: `lp_${lamps.length}`, label: '路燈柱', x: rx, y: ry + 2.5, z: rz, hw: 0.16, hh: 2.5, hd: 0.16 });
+          }
           nextLamp += lampStep;
         }
-        if (s.dist >= nextTree && s.dist < totalDist - 8 && trees.length < 750) {
-          const sideOff = halfW + 1.85;
+        if (s.dist >= nextTree && s.dist < totalDist - 10 && trees.length < 520) {
           const sc = 0.85 + ((treeIdx++ * 37) % 35) / 100;
-          const rx = s.x + s.nx * sideOff;
-          const rz = s.z + s.nz * sideOff;
-          const ry = hFn(rx, rz) + 0.15;
-          trees.push({ x: rx, y: ry, z: rz, scale: sc });
-          propColliders.push({ id: `tr_${trees.length}`, label: '行道樹', x: rx, y: ry + 2.0, z: rz, hw: 0.24, hh: 2.0, hd: 0.24 });
+          const rx = s.x + s.nx * (halfW + 1.8);
+          const rz = s.z + s.nz * (halfW + 1.8);
+          if (!spatial.isPointOnAnyRoad(rx, rz, 0.75)) {
+            const ry = hFn(rx, rz) + 0.19;
+            trees.push({ x: rx, y: ry, z: rz, scale: sc });
+            propColliders.push({ id: `tr_${trees.length}`, label: '行道樹', x: rx, y: ry + 2.0, z: rz, hw: 0.24, hh: 2.0, hd: 0.24 });
+          }
           nextTree += treeStep;
         }
       }
 
-      // Fire Hydrants & TransLink Bus Shelters on arterials
-      if (samples.length > 3 && (!isLargeMap || rIdx % 4 === 0) && hydrants.length < 90) {
-        const hs = samples[Math.floor(samples.length * 0.3)];
-        const hx = hs.x + hs.nx * (halfW + 0.72);
-        const hz = hs.z + hs.nz * (halfW + 0.72);
-        const hy = hFn(hx, hz) + 0.15;
-        hydrants.push({ x: hx, y: hy, z: hz });
-        propColliders.push({ id: `hy_${hydrants.length}`, label: '消防栓 (Fire Hydrant)', x: hx, y: hy + 0.45, z: hz, hw: 0.22, hh: 0.45, hd: 0.22 });
+      if (samples.length > 3 && (!isDense || rIdx % 4 === 0) && hydrants.length < 65) {
+        const hs = samples[Math.floor(samples.length * 0.32)];
+        const hx = hs.x + hs.nx * (halfW + 0.85);
+        const hz = hs.z + hs.nz * (halfW + 0.85);
+        if (!spatial.isPointOnAnyRoad(hx, hz, 0.45)) {
+          const hy = hFn(hx, hz) + 0.19;
+          hydrants.push({ x: hx, y: hy, z: hz });
+          propColliders.push({ id: `hy_${hydrants.length}`, label: '消防栓 (Fire Hydrant)', x: hx, y: hy + 0.45, z: hz, hw: 0.22, hh: 0.45, hd: 0.22 });
+        }
       }
 
-      if ((road.highway === 'secondary' || road.highway === 'primary') && samples.length > 4 && (!isLargeMap || rIdx % 4 === 0) && busStops.length < 36) {
+      if ((road.highway === 'secondary' || road.highway === 'primary') && samples.length > 4 && (!isDense || rIdx % 4 === 0) && busStops.length < 28) {
         const bs = samples[Math.floor(samples.length * 0.55)];
-        const bx = bs.x + bs.nx * (halfW + 1.55);
-        const bz = bs.z + bs.nz * (halfW + 1.55);
-        const by = hFn(bx, bz) + 0.15;
-        busStops.push({ x: bx, y: by, z: bz, rotY: Math.atan2(-bs.nx, -bs.nz) });
-        propColliders.push({ id: `bs_${busStops.length}`, label: 'TransLink 巴士站', x: bx, y: by + 1.2, z: bz, hw: 1.4, hh: 1.2, hd: 0.65 });
+        const bx = bs.x + bs.nx * (halfW + 1.65);
+        const bz = bs.z + bs.nz * (halfW + 1.65);
+        if (!spatial.isPointOnAnyRoad(bx, bz, 0.9)) {
+          const by = hFn(bx, bz) + 0.19;
+          busStops.push({ x: bx, y: by, z: bz, rotY: Math.atan2(-bs.nx, -bs.nz) });
+          propColliders.push({ id: `bs_${busStops.length}`, label: 'TransLink 巴士站', x: bx, y: by + 1.2, z: bz, hw: 1.4, hh: 1.2, hd: 0.65 });
+        }
       }
 
-      // BC Regulatory Speed Limit Signs (50 / 30 km/h from real GeoJSON!)
-      if (samples.length > 2 && (!isLargeMap || rIdx % 3 === 0) && speedSigns.length < 130) {
+      // BC Speed Limit Signs & One-Way / School Zone Signs placed strictly on concrete sidewalk!
+      if (samples.length > 2 && totalDist > 18 && (!isDense || rIdx % 3 === 0) && speedSigns.length < 90) {
         const s = samples[Math.min(1, samples.length - 1)];
-        const sx = s.x + s.nx * (halfW + 0.9);
-        const sz = s.z + s.nz * (halfW + 0.9);
-        speedSigns.push({
-          x: sx,
-          y: hFn(sx, sz) + 0.15,
-          z: sz,
-          rotY: Math.atan2(-s.tx, -s.tz),
-          limit: road.speedLimitKmh,
-        });
+        const sx = s.x + s.nx * (halfW + 0.95);
+        const sz = s.z + s.nz * (halfW + 0.95);
+        if (!spatial.isPointOnAnyRoad(sx, sz, 0.55)) {
+          speedSigns.push({
+            x: sx,
+            y: hFn(sx, sz) + 0.19,
+            z: sz,
+            rotY: Math.atan2(-s.tx, -s.tz),
+            limit: road.speedLimitKmh,
+          });
+        }
+      }
+
+      if (road.oneway && samples.length > 2 && dynamicSigns.length < 110) {
+        const s = samples[Math.floor(samples.length * 0.4)];
+        const sx = s.x + s.nx * (halfW + 0.95);
+        const sz = s.z + s.nz * (halfW + 0.95);
+        if (!spatial.isPointOnAnyRoad(sx, sz, 0.55)) {
+          dynamicSigns.push({
+            id: `ds_ow_${road.id}`,
+            kind: 'one_way',
+            x: sx,
+            y: hFn(sx, sz) + 0.19,
+            z: sz,
+            rotY: Math.atan2(-s.tx, -s.tz),
+            label: 'ONE WAY',
+          });
+        }
       }
 
       if (showSemanticOverlay && rIdx < 160) {
         semanticSplines.push({
           id: road.id,
-          points: samples.map((s) => new THREE.Vector3(s.x, hFn(s.x, s.z) + 0.2, s.z)),
+          points: samples.map((s) => new THREE.Vector3(s.x, hFn(s.x, s.z) + 0.22, s.z)),
           color: !road.oneway && road.highway !== 'residential' ? '#f59e0b' : '#38bdf8',
         });
       }
     }
 
-    // Merge all road geometries per texture bucket (only ~5 draw calls for 800 streets!)
+    // Integrate Official City of Vancouver TrafficCrosswalk GeoJSON (421 marked crosswalks!)
+    for (const cw of activeCrosswalks) {
+      // Snap crosswalk to nearest road segment to align stripes cleanly perpendicular to traffic
+      const nearRoads = spatial.queryRoadsInRadius(cw.x, cw.z, 28);
+      let bestRoad: RoadSegment | null = null;
+      let bestD = 24;
+      let bestProj = { x: cw.x, z: cw.z, tx: 1, tz: 0 };
+      for (const r of nearRoads) {
+        for (let i = 0; i < r.points.length - 1; i++) {
+          const a = r.points[i];
+          const b = r.points[i + 1];
+          const abx = b.x - a.x;
+          const abz = b.z - a.z;
+          const lenSq = abx * abx + abz * abz;
+          if (lenSq < 1) continue;
+          const t = Math.max(0.08, Math.min(0.92, ((cw.x - a.x) * abx + (cw.z - a.z) * abz) / lenSq));
+          const px = a.x + abx * t;
+          const pz = a.z + abz * t;
+          const d = Math.hypot(cw.x - px, cw.z - pz);
+          if (d < bestD) {
+            bestD = d;
+            bestRoad = r;
+            const len = Math.sqrt(lenSq);
+            bestProj = { x: px, z: pz, tx: abx / len, tz: abz / len };
+          }
+        }
+      }
+      if (!bestRoad) continue;
+      const rw = getRoadWidth(bestRoad);
+      crosswalkGeoms.push(
+        buildDrapedDecalQuad(bestProj.x, bestProj.z, rw * 0.92, 2.9, bestProj.tx, bestProj.tz, 0.106, hFn)
+      );
+      // Place BC Fluorescent Pedestrian Crosswalk sign strictly on the sidewalk!
+      const nx = -bestProj.tz;
+      const nz = bestProj.tx;
+      const candX = bestProj.x + nx * (rw / 2 + 1.05);
+      const candZ = bestProj.z + nz * (rw / 2 + 1.05);
+      const placed = spatial.pushOffRoads(candX, candZ, bestProj.x, bestProj.z, 0.65);
+      if (placed.clear && dynamicSigns.length < 130) {
+        dynamicSigns.push({
+          id: `ds_cw_${cw.id}`,
+          kind: 'pedestrian_crossing',
+          x: placed.x,
+          y: hFn(placed.x, placed.z) + 0.19,
+          z: placed.z,
+          rotY: Math.atan2(-bestProj.tx, -bestProj.tz),
+          label: cw.location,
+        });
+      }
+    }
+
+    // Place BC SCHOOL 30 signs near the 194 official City of Vancouver schools (strictly on sidewalk!)
+    for (const sc of activeSchools) {
+      const nearRoads = spatial.queryRoadsInRadius(sc.x, sc.z, 95);
+      const targetRoad = nearRoads[0];
+      if (!targetRoad || targetRoad.points.length < 2) continue;
+      const a = targetRoad.points[0];
+      const b = targetRoad.points[targetRoad.points.length - 1];
+      const mx = (a.x + b.x) / 2;
+      const mz = (a.z + b.z) / 2;
+      const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      const tx = (b.x - a.x) / len;
+      const tz = (b.z - a.z) / len;
+      const rw = getRoadWidth(targetRoad);
+      const placed = spatial.pushOffRoads(mx - tz * (rw / 2 + 1.05), mz + tx * (rw / 2 + 1.05), mx, mz, 0.65);
+      if (placed.clear && dynamicSigns.length < 150) {
+        dynamicSigns.push({
+          id: `ds_sch_${sc.id}`,
+          kind: 'school_zone',
+          x: placed.x,
+          y: hFn(placed.x, placed.z) + 0.19,
+          z: placed.z,
+          rotY: Math.atan2(-tx, -tz),
+          label: sc.name,
+        });
+      }
+    }
+
     const mergedRoadBatches = Array.from(roadGroups.entries()).map(([key, grp]) => {
       const merged = mergeBufferGeometries(grp.geoms);
       grp.geoms.forEach((g) => g.dispose());
       return { key, geom: merged, texture: grp.texture };
     });
 
-    const mergedSidewalks = mergeBufferGeometries(sidewalkGeoms);
-    sidewalkGeoms.forEach((g) => g.dispose());
+    const mergedSwGood = mergeBufferGeometries(swGoodGeoms);
+    const mergedSwFair = mergeBufferGeometries(swFairGeoms);
+    const mergedSwPoor = mergeBufferGeometries(swPoorGeoms);
+    swGoodGeoms.forEach((g) => g.dispose());
+    swFairGeoms.forEach((g) => g.dispose());
+    swPoorGeoms.forEach((g) => g.dispose());
 
-    // Build Real City of Vancouver Sidewalks (from sidewalk-condition-rating API) grouped by condition!
-    const realSwGood: THREE.BufferGeometry[] = [];
-    const realSwFair: THREE.BufferGeometry[] = [];
-    const realSwPoor: THREE.BufferGeometry[] = [];
-    if (mapData.sidewalks && mapData.sidewalks.length > 0) {
-      for (const sw of mapData.sidewalks) {
-        const g = buildRealSidewalkRibbonGeometry(sw.points, sw.width || 1.9, hFn);
-        if (!g.attributes.position) continue;
-        if (sw.condition === 'poor') realSwPoor.push(g);
-        else if (sw.condition === 'fair') realSwFair.push(g);
-        else realSwGood.push(g);
-      }
-    }
-    const mergedRealSwGood = mergeBufferGeometries(realSwGood);
-    const mergedRealSwFair = mergeBufferGeometries(realSwFair);
-    const mergedRealSwPoor = mergeBufferGeometries(realSwPoor);
-    realSwGood.forEach((g) => g.dispose());
-    realSwFair.forEach((g) => g.dispose());
-    realSwPoor.forEach((g) => g.dispose());
-
-    // Build and merge all intersection asphalt polygons into 1 draw call!
-    for (const inter of mapData.intersections) {
+    for (const inter of activeInters) {
       const poly = buildIntersectionPolygonGeometry(inter, cornerMap.get(inter.id) || [], hFn);
       poly.translate(inter.x, 0, inter.z);
       intersectionGeoms.push(poly);
@@ -418,7 +557,6 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     const mergedIntersections = mergeBufferGeometries(intersectionGeoms);
     intersectionGeoms.forEach((g) => g.dispose());
 
-    // Merge ALL terrain-draped ground markings into 6 ultra-fast draw calls (ZERO cap!)
     const mergedCrosswalks = mergeBufferGeometries(crosswalkGeoms);
     const mergedStopLines = mergeBufferGeometries(stopLineGeoms);
     const mergedStopTexts = mergeBufferGeometries(stopTextGeoms);
@@ -432,18 +570,39 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     arrowStraightGeoms.forEach((g) => g.dispose());
     arrowRightGeoms.forEach((g) => g.dispose());
 
-    // Resolve BC Road Signs (MERGE, ONE WAY, SCHOOL 30, CROSSWALK, YIELD, NO LEFT/RIGHT TURN, NRTOR)
-    const placedSigns: Array<RoadSignDef & { y: number }> = (mapData.roadSigns || []).map((rs) => ({
-      ...rs,
-      y: hFn(rs.x, rs.z) + 0.15,
-    }));
+    // Keep any explicit mapData.roadSigns inside active chunk (pushed off asphalt!)
+    const staticSigns: Array<RoadSignDef & { y: number }> = (mapData.roadSigns || [])
+      .filter(
+        (rs) =>
+          !isStreamingCity ||
+          Math.hypot(rs.x - chunkCenter.x, rs.z - chunkCenter.z) < STREAM_RADIUS
+      )
+      .map((rs) => {
+        const clean = spatial.pushOffRoads(rs.x, rs.z, chunkCenter.x, chunkCenter.z, 0.65);
+        return { ...rs, x: clean.x, z: clean.z, y: hFn(clean.x, clean.z) + 0.19 };
+      });
+
+    // Street Name Sign posts placed strictly on sidewalk corners (ewHalfW / nsHalfW aware!)
+    const streetSignInters = activeInters
+      .filter(
+        (inter, idx) =>
+          inter.controlType === 'traffic_signal' ||
+          inter.controlType === 'pedestrian_signal' ||
+          idx % 4 === 0
+      )
+      .slice(0, 42)
+      .map((inter) => {
+        const offX = (inter.nsHalfW ?? 5.5) + 1.3;
+        const offZ = (inter.ewHalfW ?? 5.5) + 1.3;
+        const placed = spatial.pushOffRoads(inter.x + offX, inter.z - offZ, inter.x, inter.z, 0.75);
+        return { inter, sx: placed.x, sz: placed.z, baseY: hFn(placed.x, placed.z) + 0.19 };
+      });
 
     return {
       mergedRoadBatches,
-      mergedSidewalks,
-      mergedRealSwGood,
-      mergedRealSwFair,
-      mergedRealSwPoor,
+      mergedSwGood,
+      mergedSwFair,
+      mergedSwPoor,
       mergedIntersections,
       mergedCrosswalks,
       mergedStopLines,
@@ -457,20 +616,36 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
       hydrants,
       busStops,
       speedSigns,
-      placedSigns,
+      placedSigns: [...dynamicSigns, ...staticSigns],
+      streetSignInters,
       propColliders,
+      activeInters,
     };
-  }, [mapData, mode, slopeMult, showSemanticOverlay]);
+  }, [mapData, mode, slopeMult, showSemanticOverlay, isStreamingCity, chunkCenter]);
 
-  // Dynamic local prop colliders (within 65m of player for 100% solid pole/tree/hydrant/bus stop crashes at 60 FPS!)
+  // Dynamic local prop colliders + seamless city-wide neighborhood chunk streaming!
   const lastPropPos = useRef({ x: 999999, z: 999999 });
   const [nearbyProps, setNearbyProps] = useState<PropCollider[]>(() =>
     built.propColliders.slice(0, 20)
   );
 
+  useEffect(() => {
+    lastPropPos.current = { x: 999999, z: 999999 };
+  }, [built]);
+
   useFrame(() => {
     const px = liveWorldRefs.playerPos.x;
     const pz = liveWorldRefs.playerPos.z;
+
+    // Stream new 3D neighborhood chunk seamlessly as player drives or teleports anywhere in Vancouver!
+    if (isStreamingCity) {
+      const distFromChunk = Math.hypot(px - chunkRef.current.x, pz - chunkRef.current.z);
+      if (distFromChunk > RECHUNK_DIST) {
+        chunkRef.current = { x: Math.round(px), z: Math.round(pz) };
+        setChunkCenter({ x: Math.round(px), z: Math.round(pz) });
+      }
+    }
+
     if (Math.hypot(px - lastPropPos.current.x, pz - lastPropPos.current.z) < 16) return;
     lastPropPos.current.x = px;
     lastPropPos.current.z = pz;
@@ -485,7 +660,7 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     setNearbyProps(near.slice(0, 24).map((x) => x.p));
   });
 
-  // Build 3D Glowing GTA GPS Route Ribbon
+  // Build 3D Glowing GTA GPS Route Ribbon (clipped neatly to ~650m around player for city-wide routes!)
   const routeRibbon = useMemo(() => {
     if (!activeRoute || activeRoute.points.length < 2) return null;
     const hFn = (x: number, z: number) => getTerrainHeight(x, z, mode, slopeMult);
@@ -493,8 +668,14 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     for (let i = 0; i < activeRoute.points.length - 1; i++) {
       const a = activeRoute.points[i];
       const b = activeRoute.points[i + 1];
+      if (
+        isStreamingCity &&
+        Math.hypot((a.x + b.x) / 2 - chunkCenter.x, (a.z + b.z) / 2 - chunkCenter.z) > 680
+      ) {
+        continue;
+      }
       const segLen = Math.hypot(b.x - a.x, b.z - a.z);
-      const steps = Math.max(2, Math.ceil(segLen / 4));
+      const steps = Math.max(2, Math.ceil(segLen / 5));
       for (let s = 0; s < steps; s++) {
         const t = s / steps;
         const px = a.x + (b.x - a.x) * t;
@@ -504,12 +685,13 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     }
     const last = activeRoute.points[activeRoute.points.length - 1];
     const lastY = hFn(last.x, last.z);
+    if (pts3D.length < 2) return { tube: null, destX: last.x, destY: lastY, destZ: last.z };
     pts3D.push(new THREE.Vector3(last.x, lastY + 0.18, last.z));
 
     const curve = new THREE.CatmullRomCurve3(pts3D);
-    const tube = new THREE.TubeGeometry(curve, Math.min(320, Math.max(24, pts3D.length * 2)), 0.36, 6, false);
+    const tube = new THREE.TubeGeometry(curve, Math.min(280, Math.max(24, pts3D.length * 2)), 0.36, 6, false);
     return { tube, destX: last.x, destY: lastY, destZ: last.z };
-  }, [activeRoute, mode, slopeMult]);
+  }, [activeRoute, mode, slopeMult, isStreamingCity, chunkCenter]);
 
   const interAsphaltTex = useMemo(() => getIntersectionAsphaltTexture(), []);
   const crosswalkTex = useMemo(() => getCrosswalkTexture(), []);
@@ -526,43 +708,36 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
 
   return (
     <group name="vancouver-road-network">
-      {/* 3D Terrain Ground Mesh draped on real Vancouver 1m Contour Elevation! */}
-      <mesh geometry={terrainGeom} position={[mapBounds.cx, 0, mapBounds.cz]} receiveShadow>
+      {/* 3D Terrain Ground Mesh draped on real Vancouver 1m Contour Elevation */}
+      <mesh geometry={terrainGeom} position={[terrainBounds.cx, 0, terrainBounds.cz]} receiveShadow>
         <meshStandardMaterial color="#3c523c" roughness={0.95} />
       </mesh>
 
-      {/* Merged Road Surfaces (~5 draw calls for ALL Point Grey streets!) */}
+      {/* Merged Road Surfaces (~5 draw calls for active neighborhood!) */}
       {built.mergedRoadBatches.map((batch) => (
         <mesh key={batch.key} geometry={batch.geom} receiveShadow>
           <meshStandardMaterial map={batch.texture} roughness={0.86} metalness={0.05} />
         </mesh>
       ))}
 
-      {/* Single Draw Call Merged Base Sidewalks & Curbs */}
-      {built.mergedSidewalks.attributes.position && (
-        <mesh geometry={built.mergedSidewalks} receiveShadow castShadow>
-          <meshStandardMaterial color="#9ea8b3" roughness={0.92} />
+      {/* Concrete Sidewalks strictly OUTSIDE road curbs, colored by official Vancouver Sidewalk Condition Rating */}
+      {built.mergedSwGood.attributes.position && (
+        <mesh geometry={built.mergedSwGood} receiveShadow castShadow>
+          <meshStandardMaterial color="#cfd7e0" roughness={0.88} />
+        </mesh>
+      )}
+      {built.mergedSwFair.attributes.position && (
+        <mesh geometry={built.mergedSwFair} receiveShadow castShadow>
+          <meshStandardMaterial color="#aeb6c0" roughness={0.93} />
+        </mesh>
+      )}
+      {built.mergedSwPoor.attributes.position && (
+        <mesh geometry={built.mergedSwPoor} receiveShadow castShadow>
+          <meshStandardMaterial color="#8d8a84" roughness={0.97} />
         </mesh>
       )}
 
-      {/* Real City of Vancouver Sidewalks (sidewalk-condition-rating API) grouped by official condition */}
-      {built.mergedRealSwGood.attributes.position && (
-        <mesh geometry={built.mergedRealSwGood} receiveShadow>
-          <meshStandardMaterial color="#d8dee6" roughness={0.86} />
-        </mesh>
-      )}
-      {built.mergedRealSwFair.attributes.position && (
-        <mesh geometry={built.mergedRealSwFair} receiveShadow>
-          <meshStandardMaterial color="#b4bcc6" roughness={0.92} />
-        </mesh>
-      )}
-      {built.mergedRealSwPoor.attributes.position && (
-        <mesh geometry={built.mergedRealSwPoor} receiveShadow>
-          <meshStandardMaterial color="#8c8882" roughness={0.97} />
-        </mesh>
-      )}
-
-      {/* Single Draw Call Merged Seamless Hill-Draped Intersection Asphalt Aprons */}
+      {/* Seamless Hill-Draped Intersection Asphalt Aprons */}
       {built.mergedIntersections.attributes.position && (
         <mesh geometry={built.mergedIntersections} receiveShadow>
           <meshStandardMaterial
@@ -620,11 +795,11 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
         </group>
       ))}
 
-      {/* BC Regulatory Speed Limit Signs (50 / 30 km/h from real GeoJSON!) */}
+      {/* BC Regulatory Speed Limit Signs */}
       {built.speedSigns.map((sign, idx) => (
         <group key={`spd_${idx}`} position={[sign.x, sign.y, sign.z]} rotation={[0, sign.rotY, 0]}>
           <mesh position={[0, 1.35, 0]}>
-            <cylinderGeometry args={[0.04, 0.04, 2.7, 6]} />
+            <cylinderGeometry args={[0.04, 0.04, 2.9, 6]} />
             <meshStandardMaterial color="#94a3b8" metalness={0.6} roughness={0.4} />
           </mesh>
           <mesh position={[0, 2.35, 0.05]}>
@@ -638,11 +813,11 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
         </group>
       ))}
 
-      {/* Real BC Traffic Warning & Regulatory Signs: MERGE, ONE WAY, SCHOOL 30, CROSSWALK, YIELD */}
+      {/* Real BC Traffic Warning & Regulatory Signs (CROSSWALK, SCHOOL 30, ONE WAY, NO LEFT/RIGHT TURN) */}
       {built.placedSigns.map((sign) => (
         <group key={sign.id} position={[sign.x, sign.y, sign.z]} rotation={[0, sign.rotY, 0]}>
-          <mesh position={[0, 1.4, 0]}>
-            <cylinderGeometry args={[0.04, 0.04, 2.8, 6]} />
+          <mesh position={[0, 1.35, 0]}>
+            <cylinderGeometry args={[0.04, 0.04, 2.9, 6]} />
             <meshStandardMaterial color="#94a3b8" metalness={0.6} roughness={0.4} />
           </mesh>
           <mesh position={[0, 2.45, 0.05]}>
@@ -657,19 +832,12 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
         </group>
       ))}
 
-      {/* Iconic Vancouver Green Street Name Signs at Signalized / Major Intersections */}
-      {mapData.intersections
-        .filter((inter, idx) => inter.controlType === 'traffic_signal' || inter.controlType === 'pedestrian_signal' || idx % 4 === 0)
-        .slice(0, 60)
-        .map((inter) => (
-          <VancouverStreetSignPost
-            key={`sign_${inter.id}`}
-            inter={inter}
-            baseY={getTerrainHeight(inter.x, inter.z, mode, slopeMult) + 0.15}
-          />
-        ))}
+      {/* Iconic Vancouver Green Street Name Signs strictly on Sidewalk Corners */}
+      {built.streetSignInters.map(({ inter, sx, sz, baseY }) => (
+        <VancouverStreetSignPost key={`sign_${inter.id}`} inter={inter} x={sx} z={sz} baseY={baseY} />
+      ))}
 
-      {/* Merged Terrain-Draped Anti-Flicker Markings Layer (ALL Crosswalks, Stop Lines, "STOP" Stencils & Arrows!) */}
+      {/* Merged Terrain-Draped Anti-Flicker Markings Layer (ALL Crosswalks, Stop Lines, "STOP" Stencils & Lane-Centered Arrows!) */}
       {built.mergedCrosswalks.attributes.position && (
         <mesh geometry={built.mergedCrosswalks} renderOrder={2}>
           <meshStandardMaterial
@@ -752,10 +920,10 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
           <SemanticSplineLine key={sp.id} points={sp.points} color={sp.color} />
         ))}
       {showSemanticOverlay &&
-        mapData.intersections.slice(0, 60).map((inter) => (
+        built.activeInters.slice(0, 60).map((inter) => (
           <mesh
             key={`ring_${inter.id}`}
-            position={[inter.x, getTerrainHeight(inter.x, inter.z, mode, slopeMult) + 0.12, inter.z]}
+            position={[inter.x, getTerrainHeight(inter.x, inter.z, mode, slopeMult) + 0.14, inter.z]}
             rotation={[-Math.PI / 2, 0, 0]}
           >
             <ringGeometry args={[inter.setback - 0.15, inter.setback + 0.15, 24]} />
@@ -763,7 +931,7 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
           </mesh>
         ))}
 
-      {/* Dynamic Local Rapier Prop Colliders (Street Lamps, Trees, Hydrants, TransLink Shelters) */}
+      {/* Dynamic Local Rapier Prop Colliders */}
       {nearbyProps.map((p) => (
         <RigidBody
           key={p.id}
@@ -795,16 +963,18 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
       {/* 3D Glowing GTA GPS Navigation Route Ribbon + Destination Beacon */}
       {routeRibbon && (
         <group name="gta-gps-route-3d">
-          <mesh geometry={routeRibbon.tube} renderOrder={4}>
-            <meshStandardMaterial
-              color={routeColor}
-              emissive={routeColor}
-              emissiveIntensity={1.6}
-              transparent
-              opacity={0.8}
-              roughness={0.2}
-            />
-          </mesh>
+          {routeRibbon.tube && (
+            <mesh geometry={routeRibbon.tube} renderOrder={4}>
+              <meshStandardMaterial
+                color={routeColor}
+                emissive={routeColor}
+                emissiveIntensity={1.6}
+                transparent
+                opacity={0.8}
+                roughness={0.2}
+              />
+            </mesh>
+          )}
           <group position={[routeRibbon.destX, routeRibbon.destY + 0.15, routeRibbon.destZ]}>
             <mesh rotation={[-Math.PI / 2, 0, 0]}>
               <ringGeometry args={[1.8, 2.6, 32]} />
@@ -827,7 +997,6 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
   );
 };
 
-/** Renders ALL boulevard trees across Point Grey in just 2 InstancedMesh draw calls! */
 const InstancedTrees: React.FC<{ trees: Array<{ x: number; y: number; z: number; scale: number }> }> = ({
   trees,
 }) => {
@@ -866,7 +1035,6 @@ const InstancedTrees: React.FC<{ trees: Array<{ x: number; y: number; z: number;
   );
 };
 
-/** Renders ALL street lamps across Point Grey in just 2 InstancedMesh draw calls! */
 const InstancedStreetLamps: React.FC<{
   lamps: Array<{ x: number; y: number; z: number; rotY: number }>;
 }> = ({ lamps }) => {
@@ -920,19 +1088,20 @@ const SemanticSplineLine: React.FC<{ points: THREE.Vector3[]; color: string }> =
   return <primitive object={lineObj} />;
 };
 
-const VancouverStreetSignPost: React.FC<{ inter: IntersectionNode; baseY: number }> = ({
-  inter,
-  baseY,
-}) => {
+const VancouverStreetSignPost: React.FC<{
+  inter: IntersectionNode;
+  x: number;
+  z: number;
+  baseY: number;
+}> = ({ inter, x, z, baseY }) => {
   const [nameA, nameB] = inter.streetNames;
   const texA = useMemo(() => getVancouverStreetSignTexture(nameA), [nameA]);
   const texB = useMemo(() => getVancouverStreetSignTexture(nameB), [nameB]);
-  const off = inter.setback + 1.2;
 
   return (
-    <group position={[inter.x + off, baseY, inter.z - off]}>
-      <mesh position={[0, 1.8, 0]}>
-        <cylinderGeometry args={[0.05, 0.06, 3.6, 6]} />
+    <group position={[x, baseY, z]}>
+      <mesh position={[0, 1.7, 0]}>
+        <cylinderGeometry args={[0.05, 0.06, 3.8, 6]} />
         <meshStandardMaterial color="#64748b" metalness={0.7} roughness={0.3} />
       </mesh>
       <mesh position={[0, 3.45, 0]}>
@@ -949,44 +1118,41 @@ const VancouverStreetSignPost: React.FC<{ inter: IntersectionNode; baseY: number
 
 export const StaticCarMesh: React.FC<{ color: string }> = ({ color }) => (
   <group>
-    <mesh position={[0, -0.1, 0]} castShadow receiveShadow>
+    <mesh position={[0, -0.08, 0]} castShadow receiveShadow>
       <boxGeometry args={[1.82, 0.62, 4.3]} />
       <meshStandardMaterial color={color} metalness={0.45} roughness={0.35} />
     </mesh>
-    <mesh position={[0, 0.42, 0.12]} castShadow>
-      <boxGeometry args={[1.56, 0.56, 2.25]} />
-      <meshStandardMaterial color={color} metalness={0.4} roughness={0.35} />
+    <mesh position={[0, 0.44, 0.15]} castShadow>
+      <boxGeometry args={[1.54, 0.52, 2.25]} />
+      <meshStandardMaterial color="#1e293b" metalness={0.55} roughness={0.2} />
     </mesh>
-    <mesh position={[0, 0.42, 0.12]}>
-      <boxGeometry args={[1.59, 0.42, 1.9]} />
-      <meshStandardMaterial color="#1e293b" metalness={0.8} roughness={0.15} />
+    {[-0.86, 0.86].map((wx, wi) =>
+      [-1.35, 1.35].map((wz, zi) => (
+        <mesh
+          key={`${wi}_${zi}`}
+          position={[wx, -0.35, wz]}
+          rotation={[0, 0, Math.PI / 2]}
+        >
+          <cylinderGeometry args={[0.32, 0.32, 0.24, 10]} />
+          <meshStandardMaterial color="#111827" roughness={0.9} />
+        </mesh>
+      ))
+    )}
+    <mesh position={[-0.58, -0.05, -2.16]}>
+      <boxGeometry args={[0.36, 0.16, 0.04]} />
+      <meshStandardMaterial color="#fef9c3" emissive="#fef08a" emissiveIntensity={0.8} />
     </mesh>
-    <mesh position={[-0.6, -0.05, -2.16]}>
-      <boxGeometry args={[0.36, 0.18, 0.04]} />
-      <meshStandardMaterial color="#fef9c3" emissive="#fef08a" emissiveIntensity={0.6} />
+    <mesh position={[0.58, -0.05, -2.16]}>
+      <boxGeometry args={[0.36, 0.16, 0.04]} />
+      <meshStandardMaterial color="#fef9c3" emissive="#fef08a" emissiveIntensity={0.8} />
     </mesh>
-    <mesh position={[0.6, -0.05, -2.16]}>
-      <boxGeometry args={[0.36, 0.18, 0.04]} />
-      <meshStandardMaterial color="#fef9c3" emissive="#fef08a" emissiveIntensity={0.6} />
+    <mesh position={[-0.58, -0.05, 2.16]}>
+      <boxGeometry args={[0.38, 0.16, 0.04]} />
+      <meshStandardMaterial color="#ef4444" emissive="#dc2626" emissiveIntensity={0.7} />
     </mesh>
-    <mesh position={[-0.6, -0.05, 2.16]}>
-      <boxGeometry args={[0.42, 0.16, 0.04]} />
-      <meshStandardMaterial color="#dc2626" emissive="#ef4444" emissiveIntensity={0.5} />
+    <mesh position={[0.58, -0.05, 2.16]}>
+      <boxGeometry args={[0.38, 0.16, 0.04]} />
+      <meshStandardMaterial color="#ef4444" emissive="#dc2626" emissiveIntensity={0.7} />
     </mesh>
-    <mesh position={[0.6, -0.05, 2.16]}>
-      <boxGeometry args={[0.42, 0.16, 0.04]} />
-      <meshStandardMaterial color="#dc2626" emissive="#ef4444" emissiveIntensity={0.5} />
-    </mesh>
-    {[
-      [-0.88, -0.34, -1.32],
-      [0.88, -0.34, -1.32],
-      [-0.88, -0.34, 1.32],
-      [0.88, -0.34, 1.32],
-    ].map(([wx, wy, wz], idx) => (
-      <mesh key={idx} position={[wx, wy, wz]} rotation={[0, 0, Math.PI / 2]}>
-        <cylinderGeometry args={[0.33, 0.33, 0.24, 12]} />
-        <meshStandardMaterial color="#0f172a" roughness={0.9} />
-      </mesh>
-    ))}
   </group>
 );

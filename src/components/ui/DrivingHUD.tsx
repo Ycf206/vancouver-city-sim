@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Camera,
+  CheckCircle2,
   ClipboardCheck,
   Eye,
   Globe,
@@ -23,11 +24,45 @@ import {
 import { liveWorldRefs, useSimStore } from '../../store/useSimStore';
 import { AutoGear, ManualGear } from '../../types/vehicle';
 import { metersToLatLng } from '../../utils/geoProjection';
+import { getMapSpatialIndex } from '../../utils/spatialIndex';
 import { fetchTomTomLiveFlowAuto } from '../../services/tomtomTraffic';
 import { AddressSearchBar } from './AddressSearchBar';
 
 const AUTO_GEARS: AutoGear[] = ['P', 'R', 'N', 'D'];
 const MANUAL_GEARS: ManualGear[] = ['R', 'N', '1', '2', '3', '4', '5'];
+
+/** Compact icon-only button that smoothly reveals its text label ONLY when hovered (Item #8) */
+const HoverIconButton: React.FC<{
+  onClick: () => void;
+  label: string;
+  active?: boolean;
+  accent?: 'fuchsia' | 'amber' | 'sky' | 'default';
+  children: React.ReactNode;
+}> = ({ onClick, label, active = false, accent = 'default', children }) => {
+  const tone =
+    accent === 'fuchsia'
+      ? 'bg-fuchsia-500/20 border-fuchsia-400/60 text-fuchsia-200 hover:bg-fuchsia-500/35'
+      : accent === 'amber' && active
+        ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+        : accent === 'sky'
+          ? 'bg-slate-900 border-slate-700 text-sky-300 hover:bg-slate-800 hover:border-sky-400/60'
+          : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 hover:text-white';
+
+  return (
+    <div className="relative group">
+      <button
+        onClick={onClick}
+        aria-label={label}
+        className={`w-9 h-9 rounded-xl border flex items-center justify-center transition ${tone}`}
+      >
+        {children}
+      </button>
+      <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute right-0 top-[calc(100%+6px)] z-50 whitespace-nowrap px-2.5 py-1 rounded-lg bg-[#0b1220] border border-slate-600 text-[11px] font-semibold text-white shadow-xl">
+        {label}
+      </div>
+    </div>
+  );
+};
 
 export const DrivingHUD: React.FC = () => {
   const mode = useSimStore((s) => s.mode);
@@ -40,6 +75,9 @@ export const DrivingHUD: React.FC = () => {
   const mirrors = useSimStore((s) => s.mirrors);
   const telemetry = useSimStore((s) => s.telemetry);
   const icbc = useSimStore((s) => s.icbc);
+  const icbcPositiveNotice = useSimStore((s) => s.icbcPositiveNotice);
+  const showPositiveNotice = useSimStore((s) => s.showPositiveNotice);
+  const trafficPresetId = useSimStore((s) => s.trafficFlow.presetId);
   const clearLatestToast = useSimStore((s) => s.clearLatestToast);
   const setShowICBCReport = useSimStore((s) => s.setShowICBCReport);
   const setShowSettingsModal = useSimStore((s) => s.setShowSettingsModal);
@@ -57,8 +95,8 @@ export const DrivingHUD: React.FC = () => {
   const [viewportW, setViewportW] = useState(
     typeof window !== 'undefined' ? window.innerWidth : 1280
   );
-  // Bottom-right mini-map zoom span in meters (smaller = zoomed in, larger = zoomed out)
   const [miniMapSpan, setMiniMapSpan] = useState(330);
+  const lastTomTomPosRef = useRef<{ x: number; z: number } | null>(null);
 
   useEffect(() => {
     const onResize = () => setViewportW(window.innerWidth);
@@ -66,20 +104,42 @@ export const DrivingHUD: React.FC = () => {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Silently auto-sync TomTom live traffic on first boot when TOMTOM_API_KEY is available
+  // Default TomTom Live Vancouver Traffic auto-sync (on boot & whenever driving > 650m across Vancouver!)
   useEffect(() => {
-    fetchTomTomLiveFlowAuto(activeMap.origin)
+    if (trafficPresetId !== 'tomtom_live') return;
+    const prev = lastTomTomPosRef.current;
+    if (prev && Math.hypot(telemetry.x - prev.x, telemetry.z - prev.z) < 650) return;
+
+    lastTomTomPosRef.current = { x: telemetry.x, z: telemetry.z };
+    const currentGps = metersToLatLng({ x: telemetry.x, z: telemetry.z }, activeMap.origin);
+    fetchTomTomLiveFlowAuto(currentGps)
       .then((flow) => setTrafficFlowState(flow))
       .catch(() => {
-        // Gracefully stay on Vancouver time-of-day simulator locally
+        // Silently stay on default Vancouver model if running offline locally without Worker
       });
-  }, [activeMap.origin, setTrafficFlowState]);
+  }, [activeMap.origin, telemetry.x, telemetry.z, trafficPresetId, setTrafficFlowState]);
 
   useEffect(() => {
     if (!icbc.latestToast) return;
     const timer = window.setTimeout(() => clearLatestToast(), 5200);
     return () => window.clearTimeout(timer);
   }, [icbc.latestToast, clearLatestToast]);
+
+  useEffect(() => {
+    if (!icbcPositiveNotice) return;
+    const timer = window.setTimeout(() => showPositiveNotice(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [icbcPositiveNotice, showPositiveNotice]);
+
+  // O(1) spatial culling for bottom-right mini-map (instant even across all 16,671 Vancouver streets!)
+  const spatial = useMemo(() => getMapSpatialIndex(activeMap), [activeMap]);
+  const miniMapLocal = useMemo(() => {
+    const rad = Math.max(240, miniMapSpan * 0.85);
+    return {
+      roads: spatial.queryRoadsInRadius(telemetry.x, telemetry.z, rad),
+      inters: spatial.queryIntersectionsInRadius(telemetry.x, telemetry.z, rad),
+    };
+  }, [spatial, Math.round(telemetry.x / 35), Math.round(telemetry.z / 35), miniMapSpan]);
 
   const sideW = Math.min(200, Math.round(viewportW * 0.155));
   const sideH = Math.round(sideW * 0.54);
@@ -94,9 +154,14 @@ export const DrivingHUD: React.FC = () => {
 
   const gps = metersToLatLng({ x: telemetry.x, z: telemetry.z }, activeMap.origin);
   const speeding = telemetry.speedKmh > telemetry.currentSpeedLimitKmh + 5;
-
-  // Normalized steering bar indicator (-100% left to +100% right)
   const steerNormPct = Math.max(-1, Math.min(1, -telemetry.steeringAngle / 0.62)) * 50;
+
+  const camLabel =
+    cameraMode === 'cockpit'
+      ? '切換視角：駕駛艙 (V)'
+      : cameraMode === 'chase'
+        ? '切換視角：車尾 (V)'
+        : '切換視角：俯視 (V)';
 
   return (
     <>
@@ -148,7 +213,7 @@ export const DrivingHUD: React.FC = () => {
           </div>
         </div>
 
-        {/* Center: Address Autocomplete Search Bar + Live ICBC Score Badge */}
+        {/* Center: Opaque Address Search Bar + Live ICBC Score Badge */}
         <div className="flex items-center gap-2">
           <div className="hidden lg:block">
             <AddressSearchBar compact />
@@ -188,61 +253,48 @@ export const DrivingHUD: React.FC = () => {
           )}
         </div>
 
-        {/* Right: Quick Tools */}
+        {/* Right: Sleek Icon-Only Buttons (Show Label ONLY on Hover — Item #8!) */}
         <div className="flex items-center gap-1.5">
           {mode !== 'parking' && (
-            <button
+            <HoverIconButton
               onClick={() => setShowWorldMapModal(true)}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-fuchsia-500/20 border border-fuchsia-400/60 text-fuchsia-200 hover:bg-fuchsia-500/30 flex items-center gap-1"
-              title="打開 GTA 互動地圖與地址跳轉 (Tab)"
+              label="地圖導航 (Tab)"
+              accent="fuchsia"
             >
-              <Navigation className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">地圖導航</span>
-            </button>
+              <Navigation className="w-4 h-4" />
+            </HoverIconButton>
           )}
 
-          <button
+          <HoverIconButton
             onClick={toggleTrafficDataPanel}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1 transition ${
-              showTrafficDataPanel
-                ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                : 'bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800'
-            }`}
+            label="車流 / OpenData"
+            active={showTrafficDataPanel}
+            accent="amber"
           >
-            <Globe className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">車流/OpenData</span>
-          </button>
+            <Globe className="w-4 h-4" />
+          </HoverIconButton>
 
-          <button
+          <HoverIconButton
             onClick={() => {
               const order: Array<'cockpit' | 'chase' | 'topdown'> = ['cockpit', 'chase', 'topdown'];
               setCameraMode(order[(order.indexOf(cameraMode) + 1) % order.length]);
             }}
-            className="px-2 py-1.5 rounded-lg text-xs font-medium bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center gap-1"
-            title="切換視角 (V)"
+            label={camLabel}
           >
-            <Camera className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">
-              {cameraMode === 'cockpit' ? '駕駛艙' : cameraMode === 'chase' ? '車尾' : '俯視'}
-            </span>
-          </button>
+            <Camera className="w-4 h-4" />
+          </HoverIconButton>
 
-          <button
+          <HoverIconButton
             onClick={() => setShowSettingsModal(true)}
-            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 border border-slate-700 text-sky-300 hover:bg-slate-800 flex items-center gap-1"
-            title="系統設定頁（操控/坡度/座椅鏡面/按鍵）"
+            label="系統設定"
+            accent="sky"
           >
-            <Settings className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">設定</span>
-          </button>
+            <Settings className="w-4 h-4" />
+          </HoverIconButton>
 
-          <button
-            onClick={resetVehicleToSpawn}
-            className="p-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-800"
-            title="重設車輛位置 (R)"
-          >
+          <HoverIconButton onClick={resetVehicleToSpawn} label="重設車輛 (R)">
             <RotateCcw className="w-4 h-4" />
-          </button>
+          </HoverIconButton>
         </div>
       </header>
 
@@ -278,7 +330,7 @@ export const DrivingHUD: React.FC = () => {
         </div>
       )}
 
-      {/* ROAD TESTER QUICK JUMP BAR (No ICBC scoring, instant 1-click teleport to test spots!) */}
+      {/* ROAD TESTER QUICK JUMP BAR */}
       {mode === 'tester' && (
         <div
           className="fixed left-4 z-30 rounded-2xl bg-slate-950/95 border border-cyan-500/50 p-2.5 shadow-xl backdrop-blur-md max-w-[230px]"
@@ -302,6 +354,19 @@ export const DrivingHUD: React.FC = () => {
                 {spot.label}
               </button>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* POSITIVE ICBC DRIVING FEEDBACK BADGE */}
+      {mode !== 'tester' && icbcPositiveNotice && !icbc.latestToast && (
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-40"
+          style={{ top: showMirrorFrames ? 68 + centerH + 14 : 74 }}
+        >
+          <div className="rounded-2xl px-4 py-2 bg-emerald-950/95 border border-emerald-400 text-emerald-100 text-xs font-bold shadow-2xl flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{icbcPositiveNotice}</span>
           </div>
         </div>
       )}
@@ -372,7 +437,7 @@ export const DrivingHUD: React.FC = () => {
           </div>
         )}
 
-      {/* GTA-STYLE BOTTOM-RIGHT MINI-MAP (Wheel & +/- Zoomable! Click to open Full Map & GPS Route!) */}
+      {/* GTA-STYLE BOTTOM-RIGHT MINI-MAP (Spatial-culled O(1) + Separate Signal/STOP icons + Wheel & +/- Zoom!) */}
       {mode !== 'parking' && (
         <div
           onWheel={(e) => {
@@ -437,26 +502,26 @@ export const DrivingHUD: React.FC = () => {
                   )} ${miniMapSpan} ${mmH}`}
                   className="bg-[#0b1220] w-full"
                 >
-                  {/* Roads */}
-                  {activeMap.roads.map((r) => (
+                  {/* Local Spatial-Culled Roads */}
+                  {miniMapLocal.roads.map((r) => (
                     <polyline
                       key={r.id}
                       fill="none"
                       stroke={
-                        r.cycleway !== 'none'
+                        r.cycleway === 'lane' || r.cycleway === 'protected'
                           ? '#22c55e'
                           : r.highway === 'secondary' || r.highway === 'primary'
                             ? '#94a3b8'
-                            : '#64748b'
+                            : '#52637a'
                       }
-                      strokeWidth={(r.lanes >= 4 ? 7.5 : 4.5) * Math.max(0.75, mmScale)}
+                      strokeWidth={(r.lanes >= 4 ? 7.2 : 4.2) * Math.max(0.75, mmScale)}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       points={r.points.map((p) => `${p.x},${p.z}`).join(' ')}
                     />
                   ))}
 
-                  {/* GTA Colored GPS Route Line on Mini-Map! */}
+                  {/* GTA Colored GPS Route Line */}
                   {activeRoute && activeRoute.points.length >= 2 && (
                     <g>
                       <polyline
@@ -487,19 +552,50 @@ export const DrivingHUD: React.FC = () => {
                     </g>
                   )}
 
-                  {/* Signals */}
-                  {activeMap.intersections.map((inter) => {
+                  {/* Separated Traffic Lights (circles) & STOP Signs (red octagons) */}
+                  {miniMapLocal.inters.map((inter) => {
+                    const isStop =
+                      inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop';
+                    if (isStop) {
+                      const s = 3.8 * mmScale;
+                      const o = s * 0.42;
+                      const pts = [
+                        `${inter.x - o},${inter.z - s}`,
+                        `${inter.x + o},${inter.z - s}`,
+                        `${inter.x + s},${inter.z - o}`,
+                        `${inter.x + s},${inter.z + o}`,
+                        `${inter.x + o},${inter.z + s}`,
+                        `${inter.x - o},${inter.z + s}`,
+                        `${inter.x - s},${inter.z + o}`,
+                        `${inter.x - s},${inter.z - o}`,
+                      ].join(' ');
+                      return (
+                        <polygon
+                          key={inter.id}
+                          points={pts}
+                          fill="#dc2626"
+                          stroke="#ffffff"
+                          strokeWidth={0.7 * mmScale}
+                        />
+                      );
+                    }
                     const sig = liveWorldRefs.signals.get(inter.id);
                     const dotColor =
-                      inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop'
-                        ? '#ef4444'
-                        : sig?.ewAspect === 'green' || sig?.ewAspect === 'flashing_green'
-                          ? '#22c55e'
-                          : sig?.ewAspect === 'amber'
-                            ? '#f59e0b'
-                            : '#f43f5e';
+                      sig?.ewAspect === 'green' || sig?.ewAspect === 'flashing_green'
+                        ? '#22c55e'
+                        : sig?.ewAspect === 'amber'
+                          ? '#f59e0b'
+                          : '#10b981';
                     return (
-                      <circle key={inter.id} cx={inter.x} cy={inter.z} r={4.2 * mmScale} fill={dotColor} />
+                      <circle
+                        key={inter.id}
+                        cx={inter.x}
+                        cy={inter.z}
+                        r={4.6 * mmScale}
+                        fill={dotColor}
+                        stroke="#0b1220"
+                        strokeWidth={1.1 * mmScale}
+                      />
                     );
                   })}
 
@@ -527,7 +623,6 @@ export const DrivingHUD: React.FC = () => {
             );
           })()}
 
-          {/* Active GTA GPS Turn Instruction Strip */}
           {activeRoute ? (
             <div className="mt-1.5 px-2 py-1 rounded-lg bg-slate-900 border border-fuchsia-500/40 text-[10.5px] flex items-center justify-between gap-1">
               <span className="truncate font-semibold" style={{ color: routeColor }}>
@@ -611,7 +706,7 @@ export const DrivingHUD: React.FC = () => {
             </div>
           </div>
 
-          {/* Center: Speedometer, BC Speed Limit, Slope Grade & Steering Alignment Indicator */}
+          {/* Center: Speedometer, BC Speed Limit, Slope Grade & Steering Alignment */}
           <div className="flex items-center gap-3.5">
             <div className="w-11 h-12 rounded-md bg-white text-slate-950 border-2 border-slate-900 flex flex-col items-center justify-center leading-none shadow">
               <span className="text-[7px] font-extrabold tracking-tight">MAX</span>
@@ -630,7 +725,6 @@ export const DrivingHUD: React.FC = () => {
                   </span>
                   <span className="text-[11px] font-semibold text-slate-400">km/h</span>
                 </div>
-                {/* Real-time Hill Slope Grade & Sea-Level Elevation Badge */}
                 <span
                   className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded flex items-center gap-1 ${
                     telemetry.slopePercent >= 1.5
@@ -647,7 +741,6 @@ export const DrivingHUD: React.FC = () => {
                 </span>
               </div>
 
-              {/* RPM Bar */}
               <div className="mt-1 w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
                 <div
                   className={`h-full transition-all duration-75 ${
@@ -657,7 +750,6 @@ export const DrivingHUD: React.FC = () => {
                 />
               </div>
 
-              {/* Front Wheel Steering Alignment Indicator */}
               <div className="mt-1 relative w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
                 <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-slate-500 -translate-x-1/2" />
                 <div

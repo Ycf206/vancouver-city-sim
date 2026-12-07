@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { Scene3D } from './components/Scene3D';
 import { DrivingHUD } from './components/ui/DrivingHUD';
+import { MapLoadingOverlay } from './components/ui/MapLoadingOverlay';
 import { TrafficDataPanel } from './components/ui/TrafficDataPanel';
 import { ParkingHUD } from './components/ui/ParkingHUD';
 import { ICBCReportModal } from './components/ui/ICBCReportModal';
@@ -11,7 +12,7 @@ import { useSimStore } from './store/useSimStore';
 export const App: React.FC = () => {
   const loadPointGreyDefaultMap = useSimStore((s) => s.loadPointGreyDefaultMap);
 
-  // Automatically load the compiled 1:1 Point Grey ICBC Road Test Zone (real OSM + Vancouver OpenData + 1m Contours!)
+  // Automatically load the compiled 1:1 full City of Vancouver map with full-screen loading overlay!
   useEffect(() => {
     loadPointGreyDefaultMap();
   }, [loadPointGreyDefaultMap]);
@@ -25,6 +26,7 @@ export const App: React.FC = () => {
       <SettingsModal />
       <WorldMapModal />
       <ICBCReportModal />
+      <MapLoadingOverlay />
     </main>
   );
 };

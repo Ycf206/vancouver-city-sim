@@ -1,11 +1,12 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
-import { RoadMapData } from '../../types/map';
+import { RoadMapData, Vec2 } from '../../types/map';
 import { liveWorldRefs, useSimStore } from '../../store/useSimStore';
 import { StaticCarMesh } from './RoadNetwork3D';
 import { getTerrainSlope } from '../../utils/terrain';
+import { getMapSpatialIndex } from '../../utils/spatialIndex';
 
 interface TrafficAI3DProps {
   mapData: RoadMapData;
@@ -53,12 +54,30 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
   const registerCollision = useSimStore((s) => s.registerCollision);
 
   const slopeMult = enableHills ? slopeIntensity : 0;
+  const isStreamingCity = mapData.roads.length > 260;
+
+  const spatial = useMemo(() => getMapSpatialIndex(mapData), [mapData]);
+  const [chunkCenter, setChunkCenter] = useState<Vec2>(() => ({
+    x: mapData.spawn.x,
+    z: mapData.spawn.z,
+  }));
+  const chunkRef = useRef<Vec2>({ x: mapData.spawn.x, z: mapData.spawn.z });
+
+  useEffect(() => {
+    const start = {
+      x: liveWorldRefs.playerPos.x || mapData.spawn.x,
+      z: liveWorldRefs.playerPos.z || mapData.spawn.z,
+    };
+    chunkRef.current = start;
+    setChunkCenter(start);
+  }, [mapData]);
 
   const rbRefs = useRef<Array<RapierRigidBody | null>>([]);
   const carsRef = useRef<AICarState[]>([]);
   const tmpQuat = useMemo(() => new THREE.Quaternion(), []);
   const tmpEuler = useMemo(() => new THREE.Euler(0, 0, 0, 'YXZ'), []);
 
+  // Derive local AI arterial corridors strictly inside player's current Vancouver neighborhood!
   const tracks = useMemo<AILoopTrack[]>(() => {
     if (mapData.id === 'vancouver-kitsilano-icbc') {
       return [
@@ -76,15 +95,18 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
       ];
     }
 
-    // Group real arterial corridors (e.g. Point Grey Macdonald St, Dunbar St, Arbutus St, King Edward Ave, W 16th Ave, W 33rd Ave!)
+    const pool = isStreamingCity
+      ? spatial.queryRoadsInRadius(chunkCenter.x, chunkCenter.z, 460)
+      : mapData.roads;
+
     const corridorGroups = new Map<
       string,
       { axis: 'ew' | 'ns'; fixedVals: number[]; minV: number; maxV: number; spd: number }
     >();
 
-    for (const r of mapData.roads) {
+    for (const r of pool) {
       if (r.points.length < 2) continue;
-      if (mapData.roads.length > 50 && r.highway === 'residential') continue;
+      if (pool.length > 45 && r.highway === 'residential') continue;
       const a = r.points[0];
       const b = r.points[r.points.length - 1];
       const dx = Math.abs(b.x - a.x);
@@ -127,17 +149,17 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
       grp.fixedVals.sort((x, y) => x - y);
       const medianFixed = grp.fixedVals[Math.floor(grp.fixedVals.length / 2)];
       if (grp.axis === 'ew') {
-        derived.push({ id: `c_ew_f_${idx}`, axis: 'ew', dir: 1, fixedCoord: medianFixed + 1.75, minRange: grp.minV, maxRange: grp.maxV, speedLimitMs: grp.spd });
-        derived.push({ id: `c_ew_b_${idx}`, axis: 'ew', dir: -1, fixedCoord: medianFixed - 1.75, minRange: grp.minV, maxRange: grp.maxV, speedLimitMs: grp.spd });
+        derived.push({ id: `c_ew_f_${idx}`, axis: 'ew', dir: 1, fixedCoord: medianFixed + 1.65, minRange: grp.minV, maxRange: grp.maxV, speedLimitMs: grp.spd });
+        derived.push({ id: `c_ew_b_${idx}`, axis: 'ew', dir: -1, fixedCoord: medianFixed - 1.65, minRange: grp.minV, maxRange: grp.maxV, speedLimitMs: grp.spd });
       } else {
-        derived.push({ id: `c_ns_f_${idx}`, axis: 'ns', dir: 1, fixedCoord: medianFixed - 1.75, minRange: grp.minV, maxRange: grp.maxV, speedLimitMs: grp.spd });
-        derived.push({ id: `c_ns_b_${idx}`, axis: 'ns', dir: -1, fixedCoord: medianFixed + 1.75, minRange: grp.minV, maxRange: grp.maxV, speedLimitMs: grp.spd });
+        derived.push({ id: `c_ns_f_${idx}`, axis: 'ns', dir: 1, fixedCoord: medianFixed - 1.65, minRange: grp.minV, maxRange: grp.maxV, speedLimitMs: grp.spd });
+        derived.push({ id: `c_ns_b_${idx}`, axis: 'ns', dir: -1, fixedCoord: medianFixed + 1.65, minRange: grp.minV, maxRange: grp.maxV, speedLimitMs: grp.spd });
       }
       idx++;
-      if (derived.length >= 24) break;
+      if (derived.length >= 20) break;
     }
     return derived;
-  }, [mapData]);
+  }, [mapData, spatial, isStreamingCity, chunkCenter]);
 
   const activeCars = useMemo(() => {
     const count = tracks.length === 0 ? 0 : Math.min(18, Math.max(2, targetCount));
@@ -166,6 +188,14 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
 
   useFrame((_state, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
+    const px = liveWorldRefs.playerPos.x;
+    const pz = liveWorldRefs.playerPos.z;
+
+    if (isStreamingCity && Math.hypot(px - chunkRef.current.x, pz - chunkRef.current.z) > 260) {
+      chunkRef.current = { x: Math.round(px), z: Math.round(pz) };
+      setChunkCenter({ x: Math.round(px), z: Math.round(pz) });
+    }
+
     const cars = carsRef.current;
     if (cars.length === 0 || tracks.length === 0) {
       liveWorldRefs.aiCars = [];
@@ -173,8 +203,6 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
     }
 
     const flowCapMs = Math.max(4, aiMaxSpeedKmh / 3.6);
-    const px = liveWorldRefs.playerPos.x;
-    const pz = liveWorldRefs.playerPos.z;
     const published: Array<{ id: string; x: number; z: number; rotY: number; speedMs: number }> = [];
 
     for (let i = 0; i < cars.length; i++) {
@@ -195,8 +223,10 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
 
       let desiredSpeed = Math.min(tr.speedLimitMs, flowCapMs);
 
-      // 1. Intersections (Traffic Lights & Stop Signs)
-      for (const inter of mapData.intersections) {
+      // 1. O(1) Local Intersections (Traffic Lights & Stop Signs)
+      const nearInters = spatial.queryIntersectionsInRadius(x, z, 36);
+      for (let k = 0; k < nearInters.length; k++) {
+        const inter = nearInters[k];
         const crossDist = tr.axis === 'ew' ? Math.abs(z - inter.z) : Math.abs(x - inter.x);
         if (crossDist > inter.setback + 1.5) continue;
 
@@ -291,7 +321,6 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
       const fz = -Math.cos(rotY);
       const pitchX = Math.atan(fx * slope.dhdx + fz * slope.dhdz);
 
-      // Update Kinematic Rapier RigidBody so AI vehicles have 100% solid physical collisions!
       const rb = rbRefs.current[i];
       if (rb) {
         rb.setNextKinematicTranslation({ x: nx, y: slope.height + 0.65, z: nz });

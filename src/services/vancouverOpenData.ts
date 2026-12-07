@@ -11,6 +11,7 @@ import {
   Vec2,
 } from '../types/map';
 import { latLngToMeters, VANCOUVER_ORIGIN } from '../utils/geoProjection';
+import { isInsideCityOfVancouver } from '../utils/vancouverBoundary';
 
 /**
  * All 11 City of Vancouver Open Data v2.1 endpoints (incl. Sidewalk Condition Rating + Property Addresses)
@@ -96,48 +97,13 @@ export const VANCOUVER_SYNC_AREAS: VancouverAreaPreset[] = [
   },
 ];
 
-/** Curated local Vancouver address landmarks for instant autocomplete & offline fallback */
+/** Curated City of Vancouver landmarks spanning the ENTIRE City of Vancouver (NO North Van, Richmond, Burnaby) */
 export const VANCOUVER_LANDMARK_ADDRESSES: AddressSuggestion[] = [
   {
     id: 'lm_icbc_pg',
     fullAddress: '4126 Macdonald St (ICBC Point Grey 考場起點)',
     neighborhood: 'Arbutus Ridge / Point Grey',
     latLng: { lat: 49.2485, lng: -123.1680 },
-    source: 'preset_landmark',
-  },
-  {
-    id: 'lm_pg_kinged_dunbar',
-    fullAddress: '4100 Dunbar St (Dunbar & W King Edward)',
-    neighborhood: 'Dunbar-Southlands',
-    latLng: { lat: 49.2495, lng: -123.1856 },
-    source: 'preset_landmark',
-  },
-  {
-    id: 'lm_pg_16th_mac',
-    fullAddress: '3200 Macdonald St (W 16th Ave & Macdonald)',
-    neighborhood: 'Kitsilano / Point Grey',
-    latLng: { lat: 49.2572, lng: -123.1680 },
-    source: 'preset_landmark',
-  },
-  {
-    id: 'lm_pg_33rd_mac',
-    fullAddress: '4900 Macdonald St (W 33rd Ave & Macdonald)',
-    neighborhood: 'Mackenzie Heights',
-    latLng: { lat: 49.2422, lng: -123.1680 },
-    source: 'preset_landmark',
-  },
-  {
-    id: 'lm_pg_arbutus_kinged',
-    fullAddress: '4100 Arbutus St (Arbutus & King Edward)',
-    neighborhood: 'Arbutus Ridge',
-    latLng: { lat: 49.2491, lng: -123.1534 },
-    source: 'preset_landmark',
-  },
-  {
-    id: 'lm_pg_school_pw',
-    fullAddress: '2250 Eddington Dr (Prince of Wales School Zone 30)',
-    neighborhood: 'Arbutus Ridge',
-    latLng: { lat: 49.2454, lng: -123.1575 },
     source: 'preset_landmark',
   },
   {
@@ -149,7 +115,7 @@ export const VANCOUVER_LANDMARK_ADDRESSES: AddressSuggestion[] = [
   },
   {
     id: 'lm_robson',
-    fullAddress: '1055 Robson St (Downtown Vancouver)',
+    fullAddress: '1055 Robson St (Downtown Vancouver / Burrard)',
     neighborhood: 'Downtown',
     latLng: { lat: 49.2841, lng: -123.1235 },
     source: 'preset_landmark',
@@ -159,6 +125,48 @@ export const VANCOUVER_LANDMARK_ADDRESSES: AddressSuggestion[] = [
     fullAddress: '453 W 12th Ave (Vancouver City Hall / Cambie)',
     neighborhood: 'Mount Pleasant',
     latLng: { lat: 49.2608, lng: -123.1139 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_commercial',
+    fullAddress: '1700 Commercial Dr (Commercial-Broadway)',
+    neighborhood: 'Grandview-Woodland',
+    latLng: { lat: 49.2696, lng: -123.0695 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_kerrisdale',
+    fullAddress: '2100 W 41st Ave (Kerrisdale / West Blvd)',
+    neighborhood: 'Kerrisdale',
+    latLng: { lat: 49.2347, lng: -123.1558 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_oakridge',
+    fullAddress: '650 W 41st Ave (Oakridge / Cambie St)',
+    neighborhood: 'Oakridge',
+    latLng: { lat: 49.2334, lng: -123.1162 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_kits_beach',
+    fullAddress: '1499 Arbutus St (Kitsilano Beach / Cornwall)',
+    neighborhood: 'Kitsilano',
+    latLng: { lat: 49.2734, lng: -123.1530 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_stanley_park',
+    fullAddress: '1900 W Georgia St (Coal Harbour / Stanley Park 入口)',
+    neighborhood: 'West End / Downtown',
+    latLng: { lat: 49.2932, lng: -123.1365 },
+    source: 'preset_landmark',
+  },
+  {
+    id: 'lm_marpole',
+    fullAddress: '8400 Granville St (Marpole / W 68th Ave)',
+    neighborhood: 'Marpole',
+    latLng: { lat: 49.2098, lng: -123.1404 },
     source: 'preset_landmark',
   },
 ];
@@ -227,6 +235,8 @@ export async function searchVancouverAddresses(rawQuery: string): Promise<Addres
     data.results.forEach((rec, idx) => {
       const gp = rec.geo_point_2d as { lat?: number; lon?: number } | undefined;
       if (!gp || typeof gp.lat !== 'number' || typeof gp.lon !== 'number') return;
+      // Strictly exclude any address outside City of Vancouver (no North Van, Richmond, Burnaby)
+      if (!isInsideCityOfVancouver(gp.lat, gp.lon)) return;
       const civic = String(rec.civic_number || '').trim();
       const street = String(rec.std_street || rec.street_name || '').trim();
       const full = String(rec.full_address || `${civic} ${street}`).trim();

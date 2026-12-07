@@ -4,6 +4,7 @@ import { PARKING_BAYS } from '../data/parkingLotData';
 import { VANCOUVER_PRESET_MAP } from '../data/vancouverPreset';
 import {
   deriveTrafficFlow,
+  getInitialTomTomTrafficFlow,
   getPresetTrafficFlow,
   TrafficFlowState,
   TrafficPresetId,
@@ -21,26 +22,34 @@ import {
   TurnSignalState,
   VehicleTelemetry,
 } from '../types/vehicle';
+import { fetchCityMapWithProgress } from '../utils/mapLoader';
 import { computeRoadRoute, RouteResult } from '../utils/pathfinding';
+import { getMapSpatialIndex } from '../utils/spatialIndex';
 import { getTerrainHeight, setActiveElevationGrid } from '../utils/terrain';
 import { playCollisionThud } from '../utils/soundFx';
 
 /**
  * Snaps any arbitrary (x, z) coordinate onto the nearest road segment's right-hand travel lane
- * with proper forward alignment, preventing teleports into buildings or sideways on roads.
+ * using O(1) spatial hashing (instant across all 16,671 City of Vancouver streets!).
  */
 export function snapToNearestRoadLane(
   x: number,
   z: number,
   mapData: RoadMapData
 ): { x: number; z: number; rotationY: number; roadName: string } {
+  const spatial = getMapSpatialIndex(mapData);
+  let candidates = spatial.queryRoadsInRadius(x, z, 180);
+  if (candidates.length === 0) candidates = spatial.queryRoadsInRadius(x, z, 650);
+  if (candidates.length === 0) candidates = mapData.roads;
+
   let bestX = x;
   let bestZ = z;
   let bestRot = 0;
   let bestRoadName = 'Vancouver Rd';
   let minD = Infinity;
 
-  for (const road of mapData.roads) {
+  for (let rIdx = 0; rIdx < candidates.length; rIdx++) {
+    const road = candidates[rIdx];
     for (let i = 0; i < road.points.length - 1; i++) {
       const a = road.points[i];
       const b = road.points[i + 1];
@@ -48,7 +57,7 @@ export function snapToNearestRoadLane(
       const abz = b.z - a.z;
       const lenSq = abx * abx + abz * abz;
       if (lenSq < 1) continue;
-      const t = Math.max(0.12, Math.min(0.88, ((x - a.x) * abx + (z - a.z) * abz) / lenSq));
+      const t = Math.max(0.14, Math.min(0.86, ((x - a.x) * abx + (z - a.z) * abz) / lenSq));
       const px = a.x + abx * t;
       const pz = a.z + abz * t;
       const d = Math.hypot(x - px, z - pz);
@@ -59,7 +68,7 @@ export function snapToNearestRoadLane(
         const tz = abz / len;
         const nx = -tz;
         const nz = tx;
-        const laneOff = road.oneway ? 0 : 1.75;
+        const laneOff = road.oneway ? 0 : (road.laneWidth || 3.4) * 0.5;
         bestX = px + nx * laneOff;
         bestZ = pz + nz * laneOff;
         bestRot = Math.atan2(-tx, -tz);
@@ -167,6 +176,8 @@ export const liveWorldRefs = {
   headPitch: 0,
   /** Camera impact shake magnitude (decays automatically) */
   impactShake: 0,
+  /** Timestamp of latest spawn / teleport / map change (grants 3s ICBC grace period!) */
+  lastTeleportAt: Date.now(),
   /** Set when a solid collision occurs so PlayerVehicle immediately knocks back speed */
   collisionKnockbackAt: 0,
   signals: new Map<string, SignalPhaseState>(),
@@ -203,9 +214,11 @@ export interface SimStore {
   trafficFlow: TrafficFlowState;
   openDataStatus: string;
   openDataLoading: boolean;
+  mapLoading: { active: boolean; progress: number; stage: string };
   activeRoute: RouteResult | null;
 
   icbc: ICBCTestState;
+  icbcPositiveNotice: string | null;
   parkingEval: ParkingEvaluation | null;
   collisionCount: number;
 
@@ -216,6 +229,8 @@ export interface SimStore {
   setVancouverMap: (map: RoadMapData, statusText: string) => void;
   loadPointGreyDefaultMap: () => Promise<void>;
   setOpenDataLoading: (loading: boolean, status?: string) => void;
+  setMapLoading: (active: boolean, progress?: number, stage?: string) => void;
+  showPositiveNotice: (msg: string | null) => void;
 
   updateSettings: (patch: Partial<SimSettings>) => void;
   resetSettings: () => void;
@@ -290,12 +305,14 @@ export const useSimStore = create<SimStore>((set, get) => ({
     enabled: true,
   },
   telemetry: createInitialTelemetry(VANCOUVER_PRESET_MAP),
-  trafficFlow: getPresetTrafficFlow('midday'),
-  openDataStatus: '已載入溫哥華 Kitsilano / W Broadway 預置實景考區（可搜尋地址或同步 OpenData）',
-  openDataLoading: false,
+  trafficFlow: getInitialTomTomTrafficFlow(),
+  openDataStatus: '正在載入全溫哥華市 1:1 實景道路網與官方 OpenData...',
+  openDataLoading: true,
+  mapLoading: { active: true, progress: 8, stage: '初始化溫哥華 3D 駕駛系統...' },
   activeRoute: null,
 
   icbc: createInitialICBCState(),
+  icbcPositiveNotice: null,
   parkingEval: null,
   collisionCount: 0,
 
@@ -398,6 +415,7 @@ export const useSimStore = create<SimStore>((set, get) => ({
     liveWorldRefs.playerPos.y = elev + 0.66;
     liveWorldRefs.playerPos.z = map.spawn.z;
     liveWorldRefs.playerRotY = map.spawn.rotationY;
+    liveWorldRefs.lastTeleportAt = Date.now();
     liveWorldRefs.pendingReset = {
       x: map.spawn.x,
       z: map.spawn.z,
@@ -415,18 +433,45 @@ export const useSimStore = create<SimStore>((set, get) => ({
   },
 
   loadPointGreyDefaultMap: async () => {
+    const setLoad = (progress: number, stage: string) =>
+      set({ mapLoading: { active: true, progress, stage } });
+
+    setLoad(10, '載入溫哥華市全區路網、斑馬線與真實單車徑...');
     try {
-      const res = await fetch('/maps/point-grey-icbc.json');
-      if (!res.ok) return;
-      const map = (await res.json()) as RoadMapData;
-      if (!map?.roads?.length) return;
-      const rc = map.sourceMeta?.recordCounts;
-      get().setVancouverMap(
-        map,
-        `已載入 1:1 Point Grey ICBC 真實考區（${rc?.streets ?? map.roads.length} 條道路 · ${rc?.buildings ?? map.buildings.length} 棟建築 · ${rc?.sidewalks ?? map.sidewalks?.length ?? 0} 條人行道 · 官方轉彎限制與 1m 等高線）`
-      );
+      const map = await fetchCityMapWithProgress('/maps/vancouver-city.json', setLoad);
+      if (map?.roads?.length) {
+        setLoad(95, '預熱溫哥華 16,000+ 條道路空間索引與 3D 地形...');
+        getMapSpatialIndex(map);
+        const rc = map.sourceMeta?.recordCounts;
+        get().setVancouverMap(
+          map,
+          `已載入全溫哥華市 1:1 實景地圖（${rc?.streets ?? map.roads.length} 條道路 · ${rc?.signals ?? 0} 交通燈 · ${rc?.stops ?? 0} STOP · ${rc?.crosswalks ?? 0} 斑馬線 · ${rc?.bikeways ?? 0} 真實單車徑）`
+        );
+        set({ mapLoading: { active: true, progress: 100, stage: '溫哥華市 3D 實景就緒！' } });
+        window.setTimeout(() => {
+          set({ mapLoading: { active: false, progress: 100, stage: '' } });
+        }, 380);
+        return;
+      }
+    } catch {
+      // Fallback to Point Grey dataset if full city file unavailable
+    }
+
+    try {
+      setLoad(55, '切換載入 Point Grey 考區資料...');
+      const map = await fetchCityMapWithProgress('/maps/point-grey-icbc.json', setLoad);
+      if (map?.roads?.length) {
+        getMapSpatialIndex(map);
+        const rc = map.sourceMeta?.recordCounts;
+        get().setVancouverMap(
+          map,
+          `已載入 Point Grey ICBC 考區（${rc?.streets ?? map.roads.length} 條道路 · ${rc?.buildings ?? map.buildings.length} 棟建築）`
+        );
+      }
     } catch {
       // Keep Kitsilano preset seamlessly if offline
+    } finally {
+      set({ mapLoading: { active: false, progress: 100, stage: '' } });
     }
   },
 
@@ -435,6 +480,11 @@ export const useSimStore = create<SimStore>((set, get) => ({
       openDataLoading: loading,
       openDataStatus: status ?? s.openDataStatus,
     })),
+
+  setMapLoading: (active, progress = 50, stage = '載入地圖資料...') =>
+    set({ mapLoading: { active, progress, stage } }),
+
+  showPositiveNotice: (msg) => set({ icbcPositiveNotice: msg }),
 
   updateSettings: (patch) =>
     set((s) => {
@@ -507,6 +557,7 @@ export const useSimStore = create<SimStore>((set, get) => ({
     const s = get();
     const rot = rotationY ?? s.telemetry.rotationY;
     const gear: GearValue = s.telemetry.transmission === 'manual' ? '1' : 'D';
+    liveWorldRefs.lastTeleportAt = Date.now();
     liveWorldRefs.pendingReset = { x, z, rotationY: rot, gear };
     set({
       collisionCount: 0,
@@ -580,6 +631,7 @@ export const useSimStore = create<SimStore>((set, get) => ({
     const s = get();
     const spawn = s.mode === 'parking' ? s.activeParkingBay.spawn : s.activeMap.spawn;
     const gear: GearValue = s.telemetry.transmission === 'manual' ? '1' : 'D';
+    liveWorldRefs.lastTeleportAt = Date.now();
     liveWorldRefs.pendingReset = {
       x: spawn.x,
       z: spawn.z,

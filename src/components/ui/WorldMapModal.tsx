@@ -21,7 +21,19 @@ const ROUTE_COLORS: Array<{ hex: '#d946ef' | '#22d3ee' | '#facc15'; label: strin
 ];
 
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 10;
+const MAX_ZOOM = 22;
+
+function drawOctagon(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number) {
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4 + Math.PI / 8;
+    const x = cx + Math.cos(a) * r;
+    const y = cy + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
 
 export const WorldMapModal: React.FC = () => {
   const show = useSimStore((s) => s.showWorldMapModal);
@@ -35,21 +47,16 @@ export const WorldMapModal: React.FC = () => {
   const routeColor = useSimStore((s) => s.settings.routeColor);
   const updateSettings = useSimStore((s) => s.updateSettings);
 
-  const svgRef = useRef<SVGSVGElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [clickedPin, setClickedPin] = useState<Vec2 | null>(null);
+  const [canvasSize, setCanvasSize] = useState({ w: 960, h: 600 });
 
-  // Compute full map bounds
+  // Compute full City of Vancouver bounds cleanly
   const bounds = useMemo(() => {
-    let minX = -120;
-    let maxX = 120;
-    let minZ = -105;
-    let maxZ = 175;
+    let minX = -120, maxX = 120, minZ = -105, maxZ = 175;
     if (activeMap.roads.length > 0) {
-      minX = Infinity;
-      maxX = -Infinity;
-      minZ = Infinity;
-      maxZ = -Infinity;
+      minX = Infinity; maxX = -Infinity; minZ = Infinity; maxZ = -Infinity;
       for (const r of activeMap.roads) {
         for (const p of r.points) {
           if (p.x < minX) minX = p.x;
@@ -58,10 +65,8 @@ export const WorldMapModal: React.FC = () => {
           if (p.z > maxZ) maxZ = p.z;
         }
       }
-      minX -= 48;
-      maxX += 48;
-      minZ -= 48;
-      maxZ += 48;
+      const pad = Math.max(48, (maxX - minX) * 0.03);
+      minX -= pad; maxX += pad; minZ -= pad; maxZ += pad;
     }
     const w = Math.max(120, maxX - minX);
     const h = Math.max(120, maxZ - minZ);
@@ -72,13 +77,7 @@ export const WorldMapModal: React.FC = () => {
   const [center, setCenter] = useState<Vec2>({ x: 0, z: 0 });
   const [isDragging, setIsDragging] = useState(false);
 
-  const dragRef = useRef<{
-    active: boolean;
-    moved: boolean;
-    startClientX: number;
-    startClientY: number;
-    startCenter: Vec2;
-  }>({
+  const dragRef = useRef({
     active: false,
     moved: false,
     startClientX: 0,
@@ -101,10 +100,26 @@ export const WorldMapModal: React.FC = () => {
     [bounds]
   );
 
-  // Initialize zoom & center cleanly whenever the modal opens or map changes
+  // Measure canvas container cleanly on open & resize
   useEffect(() => {
     if (!show) return;
-    const defaultZ = bounds.w > 900 ? 2.2 : 1;
+    const measure = () => {
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setCanvasSize({ w: Math.floor(rect.width), h: Math.floor(rect.height) });
+      }
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [show]);
+
+  // Reset default zoom centered cleanly on player when opening modal
+  useEffect(() => {
+    if (!show) return;
+    const defaultZ = bounds.w > 6000 ? 5.5 : bounds.w > 900 ? 2.4 : 1;
     setZoom(defaultZ);
     setCenter(
       defaultZ > 1
@@ -113,43 +128,31 @@ export const WorldMapModal: React.FC = () => {
     );
   }, [show, activeMap.id, bounds, clampCenter]);
 
-  const vbW = bounds.w / zoom;
-  const vbH = bounds.h / zoom;
-  const vbMinX = center.x - vbW / 2;
-  const vbMinZ = center.z - vbH / 2;
+  // Compute exact world-to-screen mapping (uniform scale preserving true 1:1 aspect ratio!)
+  const baseScale = Math.min(canvasSize.w / bounds.w, canvasSize.h / bounds.h);
+  const pxPerMeter = baseScale * zoom;
 
-  // Convert screen pointer coordinates into exact world (x, z) inside the zoomed SVG viewBox
+  const worldToScreen = useCallback(
+    (wx: number, wz: number): [number, number] => [
+      canvasSize.w / 2 + (wx - center.x) * pxPerMeter,
+      canvasSize.h / 2 + (wz - center.z) * pxPerMeter,
+    ],
+    [canvasSize.w, canvasSize.h, center.x, center.z, pxPerMeter]
+  );
+
   const clientToWorld = useCallback(
-    (clientX: number, clientY: number): { wx: number; wz: number; metersPerPx: number } | null => {
-      const svg = svgRef.current;
-      if (!svg) return null;
-      const rect = svg.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return null;
-
-      const svgAspect = rect.width / rect.height;
-      const vbAspect = vbW / vbH;
-      let renderedW = rect.width;
-      let renderedH = rect.height;
-      let offsetX = 0;
-      let offsetY = 0;
-
-      if (svgAspect > vbAspect) {
-        renderedW = rect.height * vbAspect;
-        offsetX = (rect.width - renderedW) / 2;
-      } else {
-        renderedH = rect.width / vbAspect;
-        offsetY = (rect.height - renderedH) / 2;
-      }
-
-      const normX = (clientX - rect.left - offsetX) / renderedW;
-      const normY = (clientY - rect.top - offsetY) / renderedH;
+    (clientX: number, clientY: number): Vec2 | null => {
+      const cv = canvasRef.current;
+      if (!cv) return null;
+      const rect = cv.getBoundingClientRect();
+      const sx = clientX - rect.left;
+      const sy = clientY - rect.top;
       return {
-        wx: vbMinX + normX * vbW,
-        wz: vbMinZ + normY * vbH,
-        metersPerPx: vbW / renderedW,
+        x: center.x + (sx - rect.width / 2) / pxPerMeter,
+        z: center.z + (sy - rect.height / 2) / pxPerMeter,
       };
     },
-    [vbMinX, vbMinZ, vbW, vbH]
+    [center.x, center.z, pxPerMeter]
   );
 
   const applyZoom = useCallback(
@@ -161,9 +164,13 @@ export const WorldMapModal: React.FC = () => {
           if (nextZoom <= 1.01) return { x: bounds.cx, z: bounds.cz };
           if (focusWorld) {
             const ratio = prevZoom / nextZoom;
-            const nx = focusWorld.x + (prevCenter.x - focusWorld.x) * ratio;
-            const nz = focusWorld.z + (prevCenter.z - focusWorld.z) * ratio;
-            return clampCenter({ x: nx, z: nz }, nextZoom);
+            return clampCenter(
+              {
+                x: focusWorld.x + (prevCenter.x - focusWorld.x) * ratio,
+                z: focusWorld.z + (prevCenter.z - focusWorld.z) * ratio,
+              },
+              nextZoom
+            );
           }
           return clampCenter(prevCenter, nextZoom);
         });
@@ -173,7 +180,7 @@ export const WorldMapModal: React.FC = () => {
     [bounds.cx, bounds.cz, clampCenter]
   );
 
-  // Non-passive wheel listener so mouse-wheel zooming is smooth and never scrolls the background page
+  // Smooth non-passive mouse-wheel zoom toward cursor!
   useEffect(() => {
     if (!show) return;
     const el = containerRef.current;
@@ -181,16 +188,291 @@ export const WorldMapModal: React.FC = () => {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const focus = clientToWorld(e.clientX, e.clientY);
-      const factor = e.deltaY < 0 ? 1.24 : 1 / 1.24;
-      applyZoom(factor, focus ? { x: focus.wx, z: focus.wz } : undefined);
+      applyZoom(e.deltaY < 0 ? 1.26 : 1 / 1.26, focus ?? undefined);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, [show, clientToWorld, applyZoom]);
 
+  // High-speed 60 FPS DPR-scaled Canvas Renderer for ALL 16,671 City of Vancouver streets!
+  useEffect(() => {
+    if (!show) return;
+    const cv = canvasRef.current;
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const W = canvasSize.w;
+    const H = canvasSize.h;
+    if (cv.width !== Math.floor(W * dpr) || cv.height !== Math.floor(H * dpr)) {
+      cv.width = Math.floor(W * dpr);
+      cv.height = Math.floor(H * dpr);
+    }
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    // Background ocean/dark map canvas
+    ctx.fillStyle = '#09111f';
+    ctx.fillRect(0, 0, W, H);
+
+    // Visible world bounds for instant viewport culling
+    const viewMinX = center.x - W / (2 * pxPerMeter) - 80;
+    const viewMaxX = center.x + W / (2 * pxPerMeter) + 80;
+    const viewMinZ = center.z - H / (2 * pxPerMeter) - 80;
+    const viewMaxZ = center.z + H / (2 * pxPerMeter) + 80;
+    const viewMetersW = W / pxPerMeter;
+
+    // Subtle Grid
+    const gridStep = viewMetersW > 5000 ? 1000 : viewMetersW > 1500 ? 250 : 50;
+    ctx.strokeStyle = '#142033';
+    ctx.lineWidth = 1;
+    const startGx = Math.floor(viewMinX / gridStep) * gridStep;
+    const startGz = Math.floor(viewMinZ / gridStep) * gridStep;
+    ctx.beginPath();
+    for (let gx = startGx; gx <= viewMaxX; gx += gridStep) {
+      const [sx] = worldToScreen(gx, 0);
+      ctx.moveTo(sx, 0);
+      ctx.lineTo(sx, H);
+    }
+    for (let gz = startGz; gz <= viewMaxZ; gz += gridStep) {
+      const [, sy] = worldToScreen(0, gz);
+      ctx.moveTo(0, sy);
+      ctx.lineTo(W, sy);
+    }
+    ctx.stroke();
+
+    // 1. Buildings (rendered cleanly when zoomed in < 2.8km view)
+    if (viewMetersW < 2800 && activeMap.buildings.length > 0) {
+      ctx.fillStyle = '#182438';
+      ctx.strokeStyle = '#293952';
+      ctx.lineWidth = 0.7;
+      for (let i = 0; i < activeMap.buildings.length; i++) {
+        const b = activeMap.buildings[i];
+        const p0 = b.polygon[0];
+        if (!p0 || p0.x < viewMinX || p0.x > viewMaxX || p0.z < viewMinZ || p0.z > viewMaxZ) continue;
+        ctx.beginPath();
+        for (let k = 0; k < b.polygon.length; k++) {
+          const [sx, sy] = worldToScreen(b.polygon[k].x, b.polygon[k].z);
+          if (k === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // 2. Road Network (batched by class: Residential -> Collectors -> Arterials -> Real Green Bikeways!)
+    const drawRoadLayer = (
+      predicate: (r: (typeof activeMap.roads)[0]) => boolean,
+      color: string,
+      widthPx: number
+    ) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = widthPx;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      for (let i = 0; i < activeMap.roads.length; i++) {
+        const r = activeMap.roads[i];
+        if (!predicate(r)) continue;
+        const pts = r.points;
+        if (pts.length < 2) continue;
+        const p0 = pts[0];
+        const pLast = pts[pts.length - 1];
+        if (
+          Math.max(p0.x, pLast.x) < viewMinX ||
+          Math.min(p0.x, pLast.x) > viewMaxX ||
+          Math.max(p0.z, pLast.z) < viewMinZ ||
+          Math.min(p0.z, pLast.z) > viewMaxZ
+        ) {
+          continue;
+        }
+        const [sx0, sy0] = worldToScreen(pts[0].x, pts[0].z);
+        ctx.moveTo(sx0, sy0);
+        for (let k = 1; k < pts.length; k++) {
+          const [sx, sy] = worldToScreen(pts[k].x, pts[k].z);
+          ctx.lineTo(sx, sy);
+        }
+      }
+      ctx.stroke();
+    };
+
+    const resW = Math.max(0.85, Math.min(5.5, 4.2 * pxPerMeter));
+    const colW = Math.max(1.3, Math.min(7.2, 5.8 * pxPerMeter));
+    const artW = Math.max(2.1, Math.min(11.0, 9.5 * pxPerMeter));
+
+    drawRoadLayer((r) => r.highway === 'residential' && r.cycleway !== 'lane' && r.cycleway !== 'protected', '#334155', resW);
+    drawRoadLayer((r) => (r.highway === 'tertiary' || r.highway === 'oneway') && r.cycleway !== 'lane' && r.cycleway !== 'protected', '#4e6078', colW);
+    drawRoadLayer((r) => (r.highway === 'primary' || r.highway === 'secondary') && r.cycleway !== 'lane' && r.cycleway !== 'protected', '#7b8fa8', artW);
+    // Real Active Painted / Protected Bikeways in crisp emerald!
+    drawRoadLayer((r) => r.cycleway === 'lane' || r.cycleway === 'protected', '#16a34a', Math.max(2.2, colW * 1.05));
+
+    // Subtle yellow centerline on arterials when zoomed in
+    if (viewMetersW < 2600) {
+      drawRoadLayer(
+        (r) => !r.oneway && (r.highway === 'primary' || r.highway === 'secondary'),
+        'rgba(245, 158, 11, 0.55)',
+        Math.max(0.8, 0.85 * pxPerMeter)
+      );
+    }
+
+    // 3. Official Vancouver Marked Crosswalks (when zoomed < 2.2km)
+    if (viewMetersW < 2200 && activeMap.crosswalks?.length) {
+      ctx.fillStyle = '#e2e8f0';
+      for (let i = 0; i < activeMap.crosswalks.length; i++) {
+        const cw = activeMap.crosswalks[i];
+        if (cw.x < viewMinX || cw.x > viewMaxX || cw.z < viewMinZ || cw.z > viewMaxZ) continue;
+        const [sx, sy] = worldToScreen(cw.x, cw.z);
+        ctx.fillRect(sx - 2.5, sy - 1.5, 5, 3);
+      }
+    }
+
+    // 4. Intersections — SEPARATED visually: Traffic Signals (circles) vs Stop Signs (red octagons) + Turn Restrictions (⊘)!
+    const showStops = viewMetersW < 2600;
+    const showLabels = viewMetersW < 3800;
+    let labelsDrawn = 0;
+
+    for (let i = 0; i < activeMap.intersections.length; i++) {
+      const inter = activeMap.intersections[i];
+      if (inter.x < viewMinX || inter.x > viewMaxX || inter.z < viewMinZ || inter.z > viewMaxZ) continue;
+
+      const isSig =
+        inter.controlType === 'traffic_signal' || inter.controlType === 'pedestrian_signal';
+      const isStop =
+        inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop';
+      const hasRestriction = Boolean(
+        (inter.leftRestrictions && Object.keys(inter.leftRestrictions).length > 0) ||
+          (inter.rightRestrictions && Object.keys(inter.rightRestrictions).length > 0)
+      );
+
+      if (isStop && !showStops) continue;
+      const [sx, sy] = worldToScreen(inter.x, inter.z);
+
+      if (isSig) {
+        const sig = liveWorldRefs.signals.get(inter.id);
+        const fill =
+          sig?.ewAspect === 'green' || sig?.ewAspect === 'flashing_green'
+            ? '#22c55e'
+            : sig?.ewAspect === 'amber'
+              ? '#f59e0b'
+              : '#10b981'; // default traffic signal green glow when outside active 3D clock range
+        const r = Math.max(2.6, Math.min(6.0, viewMetersW > 4500 ? 2.6 : 4.5));
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fillStyle = fill;
+        ctx.fill();
+        ctx.strokeStyle = hasRestriction ? '#facc15' : '#0b1220';
+        ctx.lineWidth = hasRestriction ? 1.8 : 1.1;
+        ctx.stroke();
+      } else if (isStop) {
+        // Distinct RED OCTAGON for STOP signs (completely separate from Traffic Lights!)
+        const r = Math.max(2.6, Math.min(5.2, 3.8));
+        drawOctagon(ctx, sx, sy, r);
+        ctx.fillStyle = '#dc2626';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+      }
+
+      if (hasRestriction && viewMetersW < 6500) {
+        ctx.fillStyle = '#fde047';
+        ctx.font = 'bold 10px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('⊘', sx, sy - 7);
+      }
+
+      if (showLabels && labelsDrawn < 45 && (isSig || hasRestriction || viewMetersW < 750)) {
+        if (isSig || hasRestriction || i % 3 === 0) {
+          ctx.fillStyle = hasRestriction ? '#fde047' : '#e2e8f0';
+          ctx.font = '600 10.5px system-ui, sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(
+            `${inter.streetNames[0]}${hasRestriction ? ' (禁轉)' : ''}`,
+            sx + 7,
+            sy - 4
+          );
+          labelsDrawn++;
+        }
+      }
+    }
+
+    // 5. Glowing GTA GPS Route Line
+    if (activeRoute && activeRoute.points.length >= 2) {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      activeRoute.points.forEach((p, idx) => {
+        const [sx, sy] = worldToScreen(p.x, p.z);
+        if (idx === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      });
+      ctx.strokeStyle = `${routeColor}55`;
+      ctx.lineWidth = 11;
+      ctx.stroke();
+
+      ctx.strokeStyle = routeColor;
+      ctx.lineWidth = 4.5;
+      ctx.stroke();
+
+      const [dx, dy] = worldToScreen(activeRoute.destination.x, activeRoute.destination.z);
+      ctx.beginPath();
+      ctx.arc(dx, dy, 7, 0, Math.PI * 2);
+      ctx.fillStyle = routeColor;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    }
+
+    // 6. Live AI Cars
+    ctx.fillStyle = '#facc15';
+    for (const ai of liveWorldRefs.aiCars) {
+      const [sx, sy] = worldToScreen(ai.x, ai.z);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 7. Player Vehicle Arrow
+    const [px, py] = worldToScreen(telemetry.x, telemetry.z);
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(-telemetry.rotationY);
+    ctx.beginPath();
+    ctx.moveTo(0, -10);
+    ctx.lineTo(7, 7.5);
+    ctx.lineTo(0, 3.5);
+    ctx.lineTo(-7, 7.5);
+    ctx.closePath();
+    ctx.fillStyle = '#38bdf8';
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+  }, [
+    show,
+    canvasSize,
+    activeMap,
+    center,
+    pxPerMeter,
+    worldToScreen,
+    activeRoute,
+    routeColor,
+    telemetry.x,
+    telemetry.z,
+    telemetry.rotationY,
+  ]);
+
   if (!show) return null;
 
-  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = {
@@ -203,23 +485,19 @@ export const WorldMapModal: React.FC = () => {
     setIsDragging(true);
   };
 
-  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!dragRef.current.active) return;
     const dx = e.clientX - dragRef.current.startClientX;
     const dy = e.clientY - dragRef.current.startClientY;
-    if (Math.hypot(dx, dy) > 5) {
-      dragRef.current.moved = true;
-    }
+    if (Math.hypot(dx, dy) > 5) dragRef.current.moved = true;
     if (!dragRef.current.moved) return;
 
-    const hit = clientToWorld(e.clientX, e.clientY);
-    if (!hit) return;
-    const nx = dragRef.current.startCenter.x - dx * hit.metersPerPx;
-    const nz = dragRef.current.startCenter.z - dy * hit.metersPerPx;
+    const nx = dragRef.current.startCenter.x - dx / pxPerMeter;
+    const nz = dragRef.current.startCenter.z - dy / pxPerMeter;
     setCenter(clampCenter({ x: nx, z: nz }, zoom));
   };
 
-  const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!dragRef.current.active) return;
     const wasMoved = dragRef.current.moved;
     dragRef.current.active = false;
@@ -227,20 +505,19 @@ export const WorldMapModal: React.FC = () => {
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
-      // ignore if already released
+      // ignore
     }
 
     if (!wasMoved) {
       const hit = clientToWorld(e.clientX, e.clientY);
       if (!hit) return;
-      const pt = { x: hit.wx, z: hit.wz };
-      setClickedPin(pt);
-      setRouteDestination(pt, '自訂導航目標');
+      setClickedPin(hit);
+      setRouteDestination(hit, '自訂導航目標');
     }
   };
 
   const handleCenterOnPlayer = () => {
-    const targetZ = Math.max(zoom, bounds.w > 900 ? 3.2 : 1.6);
+    const targetZ = Math.max(zoom, bounds.w > 6000 ? 8 : 2.5);
     setZoom(targetZ);
     setCenter(clampCenter({ x: telemetry.x, z: telemetry.z }, targetZ));
   };
@@ -258,20 +535,17 @@ export const WorldMapModal: React.FC = () => {
     setShow(false);
   };
 
-  // Smooth zoom-aware scaling so icons, labels & route lines stay crisp at both 1x and 10x!
-  const uiScale = Math.max(0.45, vbW / 320);
-
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl h-[88vh] rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl flex flex-col overflow-hidden text-slate-100">
+      <div className="w-full max-w-5xl h-[88vh] rounded-2xl bg-[#0b1220] border border-slate-700 shadow-2xl flex flex-col overflow-hidden text-slate-100">
         {/* Header */}
-        <div className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-4 py-3 bg-[#080e1a] border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <MapIcon className="w-5 h-5 text-fuchsia-400" />
             <div>
-              <h2 className="text-sm font-bold">溫哥華互動導航地圖 (GTA GPS 模式)</h2>
+              <h2 className="text-sm font-bold">全溫哥華市互動導航地圖 (GTA GPS 模式)</h2>
               <p className="text-[11px] text-slate-400">
-                滾輪或右側 +/- 縮放、左鍵拖曳平移、單擊道路建立彩色導航路線 (按 Tab 開關)
+                涵蓋溫哥華市全境（不含 North Van／Richmond／Burnaby）· 滾輪或 +/- 縮放、拖曳瀏覽、單擊設導航路線
               </p>
             </div>
           </div>
@@ -287,191 +561,23 @@ export const WorldMapModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Interactive Zoomable & Pannable GTA Map Canvas */}
-        <div ref={containerRef} className="relative flex-1 bg-[#0b1220] overflow-hidden">
-          <svg
-            ref={svgRef}
+        {/* Interactive 60 FPS Canvas GTA Map */}
+        <div ref={containerRef} className="relative flex-1 bg-[#09111f] overflow-hidden">
+          <canvas
+            ref={canvasRef}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            viewBox={`${vbMinX} ${vbMinZ} ${vbW} ${vbH}`}
-            preserveAspectRatio="xMidYMid meet"
-            className={`w-full h-full select-none touch-none ${
+            className={`w-full h-full block select-none touch-none ${
               isDragging ? 'cursor-grabbing' : 'cursor-crosshair'
             }`}
-          >
-            {/* Subtle Map Grid */}
-            <defs>
-              <pattern id="gtaGrid" width="40" height="40" patternUnits="userSpaceOnUse">
-                <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" strokeWidth={0.5 * uiScale} />
-              </pattern>
-            </defs>
-            <rect
-              x={bounds.minX - 400}
-              y={bounds.minZ - 400}
-              width={bounds.w + 800}
-              height={bounds.h + 800}
-              fill="url(#gtaGrid)"
-            />
+          />
 
-            {/* Building Footprints */}
-            {activeMap.buildings.map((b) => (
-              <polygon
-                key={b.id}
-                points={b.polygon.map((p) => `${p.x},${p.z}`).join(' ')}
-                fill="#1e293b"
-                stroke="#334155"
-                strokeWidth={0.55 * uiScale}
-              />
-            ))}
-
-            {/* Road Network */}
-            {activeMap.roads.map((r) => (
-              <g key={r.id}>
-                <polyline
-                  fill="none"
-                  stroke={
-                    r.cycleway !== 'none'
-                      ? '#15803d'
-                      : r.highway === 'secondary' || r.highway === 'primary'
-                        ? '#64748b'
-                        : '#475569'
-                  }
-                  strokeWidth={(r.lanes >= 4 ? 7.2 : 4.6) * Math.max(0.75, Math.min(2.4, uiScale))}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  points={r.points.map((p) => `${p.x},${p.z}`).join(' ')}
-                />
-                {/* Double-yellow center hint on arterials */}
-                {!r.oneway && r.highway !== 'residential' && (
-                  <polyline
-                    fill="none"
-                    stroke="#f59e0b"
-                    strokeWidth={0.7 * Math.max(0.7, Math.min(2, uiScale))}
-                    strokeOpacity="0.6"
-                    points={r.points.map((p) => `${p.x},${p.z}`).join(' ')}
-                  />
-                )}
-              </g>
-            ))}
-
-            {/* Intersection Signals, Turn Restrictions & Zoom-Adaptive Street Labels */}
-            {activeMap.intersections.map((inter, idx) => {
-              const sig = liveWorldRefs.signals.get(inter.id);
-              const isSig =
-                inter.controlType === 'traffic_signal' ||
-                inter.controlType === 'pedestrian_signal';
-              const hasRestriction = Boolean(
-                (inter.leftRestrictions && Object.keys(inter.leftRestrictions).length > 0) ||
-                  (inter.rightRestrictions && Object.keys(inter.rightRestrictions).length > 0)
-              );
-              const showLabel =
-                vbW < 420 ||
-                hasRestriction ||
-                activeMap.intersections.length <= 25 ||
-                isSig ||
-                idx % 12 === 0;
-              const dotColor =
-                inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop'
-                  ? '#ef4444'
-                  : sig?.ewAspect === 'green' || sig?.ewAspect === 'flashing_green'
-                    ? '#22c55e'
-                    : sig?.ewAspect === 'amber'
-                      ? '#f59e0b'
-                      : '#f43f5e';
-              const dotR = (isSig || hasRestriction ? 4.4 : 2.8) * uiScale;
-              const labelSize = 6.0 * uiScale;
-              return (
-                <g key={inter.id}>
-                  <circle
-                    cx={inter.x}
-                    cy={inter.z}
-                    r={dotR}
-                    fill={dotColor}
-                    stroke={hasRestriction ? '#fbbf24' : '#0f172a'}
-                    strokeWidth={(hasRestriction ? 1.8 : 0.9) * uiScale}
-                  />
-                  {hasRestriction && (
-                    <text
-                      x={inter.x}
-                      y={inter.z + 2.2 * uiScale}
-                      textAnchor="middle"
-                      fontSize={5.8 * uiScale}
-                      fill="#ffffff"
-                      fontWeight="900"
-                      className="pointer-events-none"
-                    >
-                      ⊘
-                    </text>
-                  )}
-                  {showLabel && (
-                    <text
-                      x={inter.x + dotR + 2.5 * uiScale}
-                      y={inter.z - 2 * uiScale}
-                      fontSize={labelSize}
-                      fill={hasRestriction ? '#fde047' : '#e2e8f0'}
-                      fontWeight="700"
-                      className="pointer-events-none"
-                    >
-                      {inter.streetNames[0]}
-                      {hasRestriction ? ' (禁轉)' : ''}
-                    </text>
-                  )}
-                </g>
-              );
-            })}
-
-            {/* Glowing GTA GPS Route Line */}
-            {activeRoute && activeRoute.points.length >= 2 && (
-              <g>
-                <polyline
-                  fill="none"
-                  stroke={routeColor}
-                  strokeWidth={9 * uiScale}
-                  strokeOpacity="0.32"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  points={activeRoute.points.map((p) => `${p.x},${p.z}`).join(' ')}
-                />
-                <polyline
-                  fill="none"
-                  stroke={routeColor}
-                  strokeWidth={4.2 * uiScale}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  points={activeRoute.points.map((p) => `${p.x},${p.z}`).join(' ')}
-                />
-                <circle
-                  cx={activeRoute.destination.x}
-                  cy={activeRoute.destination.z}
-                  r={6.8 * uiScale}
-                  fill={routeColor}
-                  stroke="#ffffff"
-                  strokeWidth={2 * uiScale}
-                />
-              </g>
-            )}
-
-            {/* Live AI Cars */}
-            {liveWorldRefs.aiCars.map((ai) => (
-              <circle key={ai.id} cx={ai.x} cy={ai.z} r={3.2 * uiScale} fill="#facc15" />
-            ))}
-
-            {/* Player Vehicle Arrow */}
-            <g
-              transform={`translate(${telemetry.x}, ${telemetry.z}) rotate(${
-                (-telemetry.rotationY * 180) / Math.PI
-              }) scale(${uiScale})`}
-            >
-              <polygon points="0,-10 7,7.5 0,3.2 -7,7.5" fill="#38bdf8" stroke="#ffffff" strokeWidth="1.6" />
-            </g>
-          </svg>
-
-          {/* Floating Zoom & Pan Toolbar (Top-Right of Map Canvas) */}
-          <div className="absolute right-3 top-3 z-20 flex flex-col items-center gap-1 rounded-xl bg-slate-950/92 border border-slate-700/90 p-1.5 shadow-xl backdrop-blur-md">
+          {/* Floating Zoom & Pan Toolbar */}
+          <div className="absolute right-3 top-3 z-20 flex flex-col items-center gap-1 rounded-xl bg-[#0b1220] border border-slate-700 p-1.5 shadow-xl">
             <button
-              onClick={() => applyZoom(1.38)}
+              onClick={() => applyZoom(1.42)}
               disabled={zoom >= MAX_ZOOM - 0.01}
               className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white flex items-center justify-center transition"
               title="放大地圖 (+)"
@@ -483,7 +589,7 @@ export const WorldMapModal: React.FC = () => {
               {zoom.toFixed(1)}x
             </div>
             <button
-              onClick={() => applyZoom(1 / 1.38)}
+              onClick={() => applyZoom(1 / 1.42)}
               disabled={zoom <= MIN_ZOOM + 0.01}
               className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white flex items-center justify-center transition"
               title="縮小地圖 (-)"
@@ -503,26 +609,40 @@ export const WorldMapModal: React.FC = () => {
             <button
               onClick={handleResetOverview}
               className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center transition"
-              title="全區總覽 (1.0x)"
-              aria-label="全區總覽"
+              title="全溫哥華總覽 (1.0x)"
+              aria-label="全溫哥華總覽"
             >
               <Maximize className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Map Legend */}
-          <div className="absolute left-3 bottom-3 rounded-xl bg-slate-950/90 border border-slate-700/80 px-3 py-2 text-[11px] flex flex-wrap items-center gap-3">
+          {/* Map Legend — Traffic Lights & STOP Signs CLEARLY SEPARATED (Item #5)! */}
+          <div className="absolute left-3 bottom-3 rounded-xl bg-[#0b1220] border border-slate-700 px-3 py-2 text-[11px] flex flex-wrap items-center gap-3 shadow-lg">
             <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-sky-400" /> 我的車輛
+              <span className="w-2.5 h-2.5 rounded-full bg-sky-400 border border-white" /> 我的車輛
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-yellow-400" /> AI 車流
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="w-3 h-1.5 rounded bg-emerald-600" /> 綠色單車徑
+              <span className="w-3.5 h-1.5 rounded bg-emerald-500" /> 真實單車徑
             </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-red-500" /> 交通燈 / STOP
+            <span className="flex items-center gap-1.5 text-emerald-300">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-1 ring-emerald-200" /> 交通燈
+            </span>
+            <span className="flex items-center gap-1.5 text-rose-300">
+              <svg width="11" height="11" viewBox="0 0 12 12" className="shrink-0">
+                <polygon
+                  points="4,0.8 8,0.8 11.2,4 11.2,8 8,11.2 4,11.2 0.8,8 0.8,4"
+                  fill="#dc2626"
+                  stroke="#ffffff"
+                  strokeWidth="1.2"
+                />
+              </svg>
+              STOP 標誌
+            </span>
+            <span className="flex items-center gap-1.5 text-slate-200">
+              <span className="w-3 h-1.5 bg-slate-200 rounded-[1px]" /> 斑馬線
             </span>
             <span className="flex items-center gap-1.5 text-yellow-300">
               <span className="font-bold">⊘</span> 禁止左/右轉
@@ -531,7 +651,7 @@ export const WorldMapModal: React.FC = () => {
         </div>
 
         {/* Footer Action Bar */}
-        <div className="px-4 py-2.5 bg-slate-950 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="px-4 py-2.5 bg-[#080e1a] border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-3">
             <span className="text-slate-400">導航線顏色：</span>
             <div className="flex items-center gap-1.5">
@@ -576,7 +696,7 @@ export const WorldMapModal: React.FC = () => {
                 </button>
               </>
             ) : (
-              <span className="text-slate-400">滾輪縮放、拖曳瀏覽，單擊任意道路設定彩色導航路線</span>
+              <span className="text-slate-400">滾輪縮放、拖曳全溫哥華市，單擊道路建立彩色路線或傳送</span>
             )}
           </div>
         </div>

@@ -2,13 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, RigidBody } from '@react-three/rapier';
-import { IntersectionNode, RoadSignKind, SignalAspect, SignalPhaseState } from '../../types/map';
+import { IntersectionNode, RoadMapData, RoadSignKind, SignalAspect, SignalPhaseState } from '../../types/map';
 import { liveWorldRefs, useSimStore } from '../../store/useSimStore';
 import { getBCRoadSignTexture, getStopSignTexture } from '../../utils/roadTextures';
 import { getTerrainHeight } from '../../utils/terrain';
+import { getMapSpatialIndex, MapSpatialIndex } from '../../utils/spatialIndex';
 
 interface TrafficSignals3DProps {
-  intersections: IntersectionNode[];
+  mapData: RoadMapData;
 }
 
 const CYCLE_TOTAL = 42;
@@ -119,11 +120,32 @@ interface SignalBulbRefs {
   nsGreen: THREE.MeshStandardMaterial[];
 }
 
+/**
+ * Computes exact sidewalk corner coordinates for an intersection pole (Signal or Stop Sign)
+ * using road-width-aware ewHalfW/nsHalfW + spatial.pushOffRoads so ZERO poles EVER stand
+ * on asphalt or green bike lanes!
+ */
+function placeCornerOnSidewalk(
+  inter: IntersectionNode,
+  signX: 1 | -1,
+  signZ: 1 | -1,
+  spatial: MapSpatialIndex,
+  extraSetback = 1.2
+): [number, number] {
+  const offX = Math.max(inter.nsHalfW ?? inter.setback - 1.5, 4.5) + extraSetback;
+  const offZ = Math.max(inter.ewHalfW ?? inter.setback - 1.5, 4.5) + extraSetback;
+  const candX = inter.x + signX * offX;
+  const candZ = inter.z + signZ * offZ;
+  const pushed = spatial.pushOffRoads(candX, candZ, inter.x, inter.z, 0.85, 11);
+  return [pushed.x - inter.x, pushed.z - inter.z];
+}
+
 const SignalizedIntersection: React.FC<{
   inter: IntersectionNode;
   phaseOffset: number;
   baseY: number;
-}> = ({ inter, phaseOffset, baseY }) => {
+  spatial: MapSpatialIndex;
+}> = ({ inter, phaseOffset, baseY, spatial }) => {
   const registerCollision = useSimStore((s) => s.registerCollision);
   const bulbsRef = useRef<SignalBulbRefs>({
     ewRed: [],
@@ -165,19 +187,18 @@ const SignalizedIntersection: React.FC<{
     applyAspect(state.nsAspect, bulbsRef.current.nsRed, bulbsRef.current.nsAmber, bulbsRef.current.nsGreen);
   });
 
-  const off = inter.setback - 0.5;
-  const heads: Array<{
-    key: string;
-    dir: 'EB' | 'WB' | 'NB' | 'SB';
-    axis: 'ew' | 'ns';
-    polePos: [number, number, number];
-    rotY: number;
-  }> = [
-    { key: 'eb', dir: 'EB', axis: 'ew', polePos: [off, 0, off], rotY: -Math.PI / 2 },
-    { key: 'wb', dir: 'WB', axis: 'ew', polePos: [-off, 0, -off], rotY: Math.PI / 2 },
-    { key: 'nb', dir: 'NB', axis: 'ns', polePos: [off, 0, -off], rotY: 0 },
-    { key: 'sb', dir: 'SB', axis: 'ns', polePos: [-off, 0, off], rotY: Math.PI },
-  ];
+  const heads = useMemo(() => {
+    const specs: Array<{ key: string; dir: 'EB' | 'WB' | 'NB' | 'SB'; axis: 'ew' | 'ns'; sx: 1 | -1; sz: 1 | -1; rotY: number }> = [
+      { key: 'eb', dir: 'EB', axis: 'ew', sx: 1, sz: 1, rotY: -Math.PI / 2 },
+      { key: 'wb', dir: 'WB', axis: 'ew', sx: -1, sz: -1, rotY: Math.PI / 2 },
+      { key: 'nb', dir: 'NB', axis: 'ns', sx: 1, sz: -1, rotY: 0 },
+      { key: 'sb', dir: 'SB', axis: 'ns', sx: -1, sz: 1, rotY: Math.PI },
+    ];
+    return specs.map((s) => {
+      const [lx, lz] = placeCornerOnSidewalk(inter, s.sx, s.sz, spatial, 1.15);
+      return { ...s, polePos: [lx, 0, lz] as [number, number, number] };
+    });
+  }, [inter, spatial]);
 
   const getRestrictionSignKind = (dir: 'EB' | 'WB' | 'NB' | 'SB'): RoadSignKind | null => {
     const lr = inter.leftRestrictions?.[dir];
@@ -204,13 +225,12 @@ const SignalizedIntersection: React.FC<{
               <cylinderGeometry args={[0.1, 0.14, 6.8, 8]} />
               <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.35} />
             </mesh>
-            <mesh position={[-2.4, 5.95, 0]} rotation={[0, 0, Math.PI / 2]}>
-              <cylinderGeometry args={[0.07, 0.09, 4.9, 6]} />
+            <mesh position={[-2.6, 5.95, 0]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.07, 0.09, 5.2, 6]} />
               <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.35} />
             </mesh>
-            {/* Official BC Turn Restriction Sign mounted directly on the Traffic Signal Mast Arm! */}
             {signKind && (
-              <mesh position={[-1.45, 5.55, 0.12]}>
+              <mesh position={[-1.55, 5.55, 0.12]}>
                 <planeGeometry args={[0.92, 0.92]} />
                 <meshStandardMaterial
                   map={getBCRoadSignTexture(signKind)}
@@ -220,7 +240,7 @@ const SignalizedIntersection: React.FC<{
                 />
               </mesh>
             )}
-            <group position={[-3.3, 5.65, 0.08]}>
+            <group position={[-3.5, 5.65, 0.08]}>
               <mesh>
                 <boxGeometry args={[0.72, 1.48, 0.08]} />
                 <meshStandardMaterial color="#facc15" roughness={0.4} />
@@ -270,26 +290,34 @@ const SignalizedIntersection: React.FC<{
   );
 };
 
-const StopSignIntersection: React.FC<{ inter: IntersectionNode; baseY: number }> = ({
-  inter,
-  baseY,
-}) => {
+const StopSignIntersection: React.FC<{
+  inter: IntersectionNode;
+  baseY: number;
+  spatial: MapSpatialIndex;
+}> = ({ inter, baseY, spatial }) => {
   const stopTex = useMemo(() => getStopSignTexture(), []);
   const registerCollision = useSimStore((s) => s.registerCollision);
-  const off = inter.setback + 0.8;
 
-  const corners: Array<{ key: string; pos: [number, number, number]; rotY: number }> = [];
-  const hasEW = inter.controlType === 'all_way_stop' || inter.stopAxis === 'ew';
-  const hasNS = inter.controlType === 'all_way_stop' || inter.stopAxis === 'ns';
+  // Every STOP sign pole is placed strictly ON THE CONCRETE SIDEWALK corner behind the curb!
+  const corners = useMemo(() => {
+    const out: Array<{ key: string; pos: [number, number, number]; rotY: number }> = [];
+    const hasEW = inter.controlType === 'all_way_stop' || inter.stopAxis === 'ew';
+    const hasNS = inter.controlType === 'all_way_stop' || inter.stopAxis === 'ns';
 
-  if (hasEW) {
-    corners.push({ key: 'ew_eb', pos: [-off, 0, off], rotY: -Math.PI / 2 });
-    corners.push({ key: 'ew_wb', pos: [off, 0, -off], rotY: Math.PI / 2 });
-  }
-  if (hasNS) {
-    corners.push({ key: 'ns_sb', pos: [-off, 0, -off], rotY: Math.PI });
-    corners.push({ key: 'ns_nb', pos: [off, 0, off], rotY: 0 });
-  }
+    if (hasEW) {
+      const [lx1, lz1] = placeCornerOnSidewalk(inter, -1, 1, spatial, 1.35);
+      const [lx2, lz2] = placeCornerOnSidewalk(inter, 1, -1, spatial, 1.35);
+      out.push({ key: 'ew_eb', pos: [lx1, 0, lz1], rotY: -Math.PI / 2 });
+      out.push({ key: 'ew_wb', pos: [lx2, 0, lz2], rotY: Math.PI / 2 });
+    }
+    if (hasNS) {
+      const [lx3, lz3] = placeCornerOnSidewalk(inter, -1, -1, spatial, 1.35);
+      const [lx4, lz4] = placeCornerOnSidewalk(inter, 1, 1, spatial, 1.35);
+      out.push({ key: 'ns_sb', pos: [lx3, 0, lz3], rotY: Math.PI });
+      out.push({ key: 'ns_nb', pos: [lx4, 0, lz4], rotY: 0 });
+    }
+    return out;
+  }, [inter, spatial]);
 
   return (
     <group position={[inter.x, baseY, inter.z]}>
@@ -302,8 +330,8 @@ const StopSignIntersection: React.FC<{ inter: IntersectionNode; baseY: number }>
           onCollisionEnter={() => registerCollision('STOP 路牌柱')}
         >
           <CuboidCollider args={[0.14, 1.35, 0.14]} position={[0, 1.35, 0]} />
-          <mesh position={[0, 1.35, 0]}>
-            <cylinderGeometry args={[0.04, 0.04, 2.7, 6]} />
+          <mesh position={[0, 1.25, 0]}>
+            <cylinderGeometry args={[0.04, 0.04, 3.0, 6]} />
             <meshStandardMaterial color="#94a3b8" metalness={0.6} roughness={0.4} />
           </mesh>
           <mesh position={[0, 2.45, 0.045]}>
@@ -323,35 +351,40 @@ const StopSignIntersection: React.FC<{ inter: IntersectionNode; baseY: number }>
 };
 
 /**
- * Spatial-windowed Traffic Signals & STOP Signs:
- * Keeps all signalized intersections updating smoothly while rendering only the
- * ~28 closest intersections within 280m of the player car for effortless 60 FPS across Point Grey!
+ * Spatial-hashed Traffic Signals & STOP Signs:
+ * O(1) lookup of closest 28 intersections within 270m of player across all 5,979 City of Vancouver intersections!
  */
-export const TrafficSignals3D: React.FC<TrafficSignals3DProps> = ({ intersections }) => {
+export const TrafficSignals3D: React.FC<TrafficSignals3DProps> = ({ mapData }) => {
   const mode = useSimStore((s) => s.mode);
   const enableHills = useSimStore((s) => s.settings.enableHills);
   const slopeIntensity = useSimStore((s) => s.settings.slopeIntensity);
   const slopeMult = enableHills ? slopeIntensity : 0;
 
+  const spatial = useMemo(() => getMapSpatialIndex(mapData), [mapData]);
   const lastSamplePos = useRef({ x: 999999, z: 999999 });
-  const [visibleInters, setVisibleInters] = useState<Array<{ inter: IntersectionNode; idx: number }>>(
-    () => intersections.slice(0, 32).map((inter, idx) => ({ inter, idx }))
+  const [visibleInters, setVisibleInters] = useState<Array<{ inter: IntersectionNode; seed: number }>>(() =>
+    spatial
+      .queryIntersectionsInRadius(mapData.spawn.x, mapData.spawn.z, 260)
+      .slice(0, 28)
+      .map((inter, i) => ({ inter, seed: i }))
   );
 
   useEffect(() => {
     lastSamplePos.current = { x: 999999, z: 999999 };
-  }, [intersections]);
+  }, [mapData]);
 
   useFrame(({ clock }) => {
     const px = liveWorldRefs.playerPos.x;
     const pz = liveWorldRefs.playerPos.z;
     const elapsed = clock.getElapsedTime();
 
-    // Update all signalized intersection states for mini-map & AI traffic
-    for (let i = 0; i < intersections.length; i++) {
-      const inter = intersections[i];
+    // Update signal phase states for all nearby intersections (for HUD mini-map, AI cars & ICBC evaluator!)
+    const nearSignals = spatial.queryIntersectionsInRadius(px, pz, 480);
+    for (let i = 0; i < nearSignals.length; i++) {
+      const inter = nearSignals[i];
       if (inter.controlType === 'traffic_signal' || inter.controlType === 'pedestrian_signal') {
-        const offset = inter.id === 'i_bway_mac' ? 2 : (i * 7) % 24;
+        const hash = Math.abs(Math.round(inter.x * 0.13 + inter.z * 0.29)) % 24;
+        const offset = inter.id === 'i_bway_mac' ? 2 : hash;
         liveWorldRefs.signals.set(inter.id, computeSignalState(inter, elapsed, offset));
       }
     }
@@ -360,28 +393,39 @@ export const TrafficSignals3D: React.FC<TrafficSignals3DProps> = ({ intersection
     lastSamplePos.current.x = px;
     lastSamplePos.current.z = pz;
 
-    const near: Array<{ inter: IntersectionNode; idx: number; d: number }> = [];
-    for (let i = 0; i < intersections.length; i++) {
-      const inter = intersections[i];
-      const d = Math.hypot(inter.x - px, inter.z - pz);
-      if (d < 290) near.push({ inter, idx: i, d });
-    }
+    const near = spatial
+      .queryIntersectionsInRadius(px, pz, 270)
+      .map((inter) => ({ inter, d: Math.hypot(inter.x - px, inter.z - pz) }))
+      .filter((x) => x.d < 270);
     near.sort((a, b) => a.d - b.d);
-    setVisibleInters(near.slice(0, 30).map((n) => ({ inter: n.inter, idx: n.idx })));
+    setVisibleInters(
+      near.slice(0, 28).map((n) => ({
+        inter: n.inter,
+        seed: Math.abs(Math.round(n.inter.x * 0.13 + n.inter.z * 0.29)) % 24,
+      }))
+    );
   });
 
   return (
     <group name="vancouver-traffic-signals">
-      {visibleInters.map(({ inter, idx }) => {
-        const baseY = getTerrainHeight(inter.x, inter.z, mode, slopeMult) + 0.15;
+      {visibleInters.map(({ inter, seed }) => {
+        const baseY = getTerrainHeight(inter.x, inter.z, mode, slopeMult) + 0.19;
         if (inter.controlType === 'traffic_signal' || inter.controlType === 'pedestrian_signal') {
-          const offset = inter.id === 'i_bway_mac' ? 2 : (idx * 7) % 24;
+          const offset = inter.id === 'i_bway_mac' ? 2 : seed;
           return (
-            <SignalizedIntersection key={inter.id} inter={inter} phaseOffset={offset} baseY={baseY} />
+            <SignalizedIntersection
+              key={inter.id}
+              inter={inter}
+              phaseOffset={offset}
+              baseY={baseY}
+              spatial={spatial}
+            />
           );
         }
         if (inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop') {
-          return <StopSignIntersection key={inter.id} inter={inter} baseY={baseY} />;
+          return (
+            <StopSignIntersection key={inter.id} inter={inter} baseY={baseY} spatial={spatial} />
+          );
         }
         return null;
       })}

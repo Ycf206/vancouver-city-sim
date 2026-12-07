@@ -34,6 +34,9 @@ export interface RoadSegment {
   streetParking?: boolean;
   /** Optional turn arrows to render before intersection */
   turnArrows?: ('left' | 'straight' | 'right')[];
+  /** Official City of Vancouver sidewalk condition rating matched spatially to left/right curb */
+  leftSidewalkCondition?: 'good' | 'fair' | 'poor';
+  rightSidewalkCondition?: 'good' | 'fair' | 'poor';
 }
 
 export type IntersectionControlType =
@@ -59,6 +62,9 @@ export interface IntersectionNode {
   latLng?: LatLng;
   /** Cross street names for Vancouver green street signs */
   streetNames: [string, string];
+  /** Exact rendered half-widths of E-W (Z extent) and N-S (X extent) roads meeting here */
+  ewHalfW?: number;
+  nsHalfW?: number;
   /** Dedicated turn bays & turn restrictions from TrafficTurnRestriction GeoJSON */
   leftTurnBays?: string[];
   rightTurnBays?: string[];
@@ -122,6 +128,20 @@ export interface SidewalkSegment {
   points: Vec2[];
 }
 
+export interface CrosswalkDef {
+  id: string;
+  x: number;
+  z: number;
+  location: string;
+}
+
+export interface SchoolZoneDef {
+  id: string;
+  x: number;
+  z: number;
+  name: string;
+}
+
 export interface ElevationGrid {
   minX: number;
   maxX: number;
@@ -150,6 +170,8 @@ export interface RoadMapData {
   parkedCars: ParkedCarDef[];
   roadSigns?: RoadSignDef[];
   sidewalks?: SidewalkSegment[];
+  crosswalks?: CrosswalkDef[];
+  schools?: SchoolZoneDef[];
   elevationGrid?: ElevationGrid | null;
   sourceMeta: {
     source: 'preset' | 'live_vancouver_osm' | 'json_tester';
@@ -157,10 +179,13 @@ export interface RoadMapData {
     recordCounts?: {
       streets: number;
       signals: number;
+      stops?: number;
       buildings: number;
       bikeways: number;
       signs?: number;
       sidewalks?: number;
+      crosswalks?: number;
+      schools?: number;
       turnRestrictions?: number;
     };
   };

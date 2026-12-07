@@ -10,6 +10,7 @@ interface StopSignTracker {
   stoppedDuration: number;
   fullyStopped: boolean;
   evaluated: boolean;
+  notifiedGoodStop: boolean;
 }
 
 interface RedLightStopTracker {
@@ -33,13 +34,19 @@ function getCompassApproach(vfx: number, vfz: number): CompassDir {
 }
 
 /**
- * Stateful ICBC Real-Time Rule Evaluator.
- * Runs inside the simulation tick (throttled ~10 Hz) to detect Vancouver ICBC road test errors,
- * including BC Right-Turn-on-Red rules and City of Vancouver official Turn Restrictions.
+ * Stateful ICBC Real-Time Rule Evaluator (Optimized for Vancouver Road Tests).
+ * - Eliminates false lane-change deductions using exact 0-based laneIndex + 0.58m hysteresis deadband + 0.45s stability timer
+ * - Includes 3-second post-spawn / post-teleport grace period
+ * - Enforces BC legal Right-Turn-on-Red & City of Vancouver official Turn Restrictions
+ * - Rewards clean full stops and legal Right-Turn-on-Red with positive feedback
  */
 export class ICBCRuleEvaluator {
   private lastRoadId: string | null = null;
-  private lastLaneSign = 0;
+  private lastForwardDir = true;
+  private stableLaneIndex = -1;
+  private candidateLaneIndex = -1;
+  private candidateLaneTimer = 0;
+
   private lastInIntersection = false;
   private entryHeadingY = 0;
   private entryApproachDir: CompassDir = 'NB';
@@ -47,15 +54,20 @@ export class ICBCRuleEvaluator {
   private stopTracker: StopSignTracker | null = null;
   private redLightStopTracker: RedLightStopTracker | null = null;
   private pendingRightOnRed: PendingRightOnRed | null = null;
+
   private doubleYellowTimer = 0;
   private laneDriftTimer = 0;
+  private bikeLaneTimer = 0;
   private speedingTimer = 0;
   private tailgateTimer = 0;
   private wrongWayTimer = 0;
 
   public reset() {
     this.lastRoadId = null;
-    this.lastLaneSign = 0;
+    this.lastForwardDir = true;
+    this.stableLaneIndex = -1;
+    this.candidateLaneIndex = -1;
+    this.candidateLaneTimer = 0;
     this.lastInIntersection = false;
     this.entryIntersection = null;
     this.entryApproachDir = 'NB';
@@ -64,6 +76,7 @@ export class ICBCRuleEvaluator {
     this.pendingRightOnRed = null;
     this.doubleYellowTimer = 0;
     this.laneDriftTimer = 0;
+    this.bikeLaneTimer = 0;
     this.speedingTimer = 0;
     this.tailgateTimer = 0;
     this.wrongWayTimer = 0;
@@ -77,13 +90,30 @@ export class ICBCRuleEvaluator {
     const speedKmh = Math.abs(liveWorldRefs.playerSpeedMs) * 3.6;
 
     const sem = queryRoadSemantics(x, z, rotY, mapData);
+
+    // Road Tester mode is strictly non-scoring; also apply 3-second grace period after teleport/spawn!
+    if (store.mode === 'tester') {
+      return sem;
+    }
+    if (Date.now() - liveWorldRefs.lastTeleportAt < 3000) {
+      this.stableLaneIndex = sem.laneIndex;
+      this.candidateLaneIndex = -1;
+      this.candidateLaneTimer = 0;
+      this.lastRoadId = sem.road?.id ?? null;
+      this.lastForwardDir = sem.isForwardDirection;
+      return sem;
+    }
+
     const roadName = sem.road?.name || 'Vancouver Road';
     const speedLimit = sem.road?.speedLimitKmh ?? 50;
+    const clearOfJunction =
+      !sem.inIntersectionBox &&
+      (sem.nearestIntersection === null || sem.distanceToIntersection > sem.nearestIntersection.setback + 10);
 
-    // 1. Double Solid Yellow Line Crossing
-    if (sem.isCrossingDoubleYellow && speedKmh > 4) {
+    // 1. Double Solid Yellow Line Crossing (requires continuous straddling clear of intersections)
+    if (sem.isCrossingDoubleYellow && clearOfJunction && speedKmh > 6) {
       this.doubleYellowTimer += dt;
-      if (this.doubleYellowTimer > 0.65) {
+      if (this.doubleYellowTimer > 0.9) {
         this.doubleYellowTimer = 0;
         store.recordICBCIncident({
           itemKey: 'rp_lane_change_location',
@@ -95,13 +125,13 @@ export class ICBCRuleEvaluator {
         });
       }
     } else {
-      this.doubleYellowTimer = Math.max(0, this.doubleYellowTimer - dt * 2);
+      this.doubleYellowTimer = Math.max(0, this.doubleYellowTimer - dt * 2.5);
     }
 
     // 2. Wrong-way driving (One-way street or oncoming lane)
-    if (sem.isWrongWay && speedKmh > 6) {
+    if (sem.isWrongWay && clearOfJunction && speedKmh > 8) {
       this.wrongWayTimer += dt;
-      if (this.wrongWayTimer > 1.0) {
+      if (this.wrongWayTimer > 1.25) {
         this.wrongWayTimer = 0;
         store.recordICBCIncident({
           itemKey: 'rp_lane_change_location',
@@ -113,25 +143,38 @@ export class ICBCRuleEvaluator {
         });
       }
     } else {
-      this.wrongWayTimer = Math.max(0, this.wrongWayTimer - dt * 2);
+      this.wrongWayTimer = Math.max(0, this.wrongWayTimer - dt * 2.5);
     }
 
-    // 3. Vancouver Green Bike Lane encroachment
-    if (sem.isOnBikeLane && speedKmh > 5) {
-      store.recordICBCIncident({
-        itemKey: 'rp_too_far_lr',
-        titleZh: '駛入綠色單車徑 (Bike Lane Encroachment)',
-        titleEn: 'Encroaching on Designated Bike Lane',
-        tipZh: '溫哥華綠色單車徑只供單車使用，右轉前需先望右盲點 (按 C 或拖曳滑鼠) 確認無單車才可安全借道。',
-        severity: 'major',
-        location: roadName,
-      });
+    // 3. Vancouver Green Bike Lane encroachment (debounced 0.7s so brief curb adjustments aren't punished)
+    if (sem.isOnBikeLane && clearOfJunction && speedKmh > 6) {
+      this.bikeLaneTimer += dt;
+      if (this.bikeLaneTimer > 0.75) {
+        this.bikeLaneTimer = 0;
+        store.recordICBCIncident({
+          itemKey: 'rp_too_far_lr',
+          titleZh: '駛入綠色單車徑 (Bike Lane Encroachment)',
+          titleEn: 'Encroaching on Designated Bike Lane',
+          tipZh: '溫哥華綠色單車徑只供單車使用，右轉前需先望右盲點 (按 C 或拖曳滑鼠) 確認無單車才可安全借道。',
+          severity: 'major',
+          location: roadName,
+        });
+      }
+    } else {
+      this.bikeLaneTimer = Math.max(0, this.bikeLaneTimer - dt * 2.5);
     }
 
-    // 4. Lane drift / Too far left or right
-    if (!sem.inIntersectionBox && sem.laneDeviationMeters > 0.85 && !sem.isCrossingDoubleYellow && speedKmh > 12) {
+    // 4. Lane drift / Too far left or right (only on multi-lane straightaways clear of junctions, > 1.05m off center)
+    if (
+      clearOfJunction &&
+      sem.road &&
+      sem.road.lanes >= 4 &&
+      sem.laneDeviationMeters > 1.05 &&
+      !sem.isCrossingDoubleYellow &&
+      speedKmh > 16
+    ) {
       this.laneDriftTimer += dt;
-      if (this.laneDriftTimer > 1.5) {
+      if (this.laneDriftTimer > 2.2) {
         this.laneDriftTimer = 0;
         store.recordICBCIncident({
           itemKey: 'rp_too_far_lr',
@@ -143,67 +186,101 @@ export class ICBCRuleEvaluator {
         });
       }
     } else {
-      this.laneDriftTimer = Math.max(0, this.laneDriftTimer - dt);
+      this.laneDriftTimer = Math.max(0, this.laneDriftTimer - dt * 1.8);
     }
 
-    // 5. Speeding check (50 km/h arterial / 30 km/h bikeway & residential)
+    // 5. Speeding check (50 km/h arterial / 30 km/h school zone, bikeway & residential)
     const overSpeed = speedKmh - speedLimit;
-    if (overSpeed > 6) {
+    if (overSpeed > 7) {
       this.speedingTimer += dt;
-      if (this.speedingTimer > 1.6) {
+      if (this.speedingTimer > 1.9) {
         this.speedingTimer = 0;
-        const isSevere = overSpeed > 15;
+        const isSevere = overSpeed > 16;
         store.recordICBCIncident({
           itemKey: 'rp_too_slow',
           titleZh: isSevere
             ? `嚴重超速 (${Math.round(speedKmh)} / 限速 ${speedLimit} km/h)`
             : `超出路段限速 (${Math.round(speedKmh)} / 限速 ${speedLimit} km/h)`,
           titleEn: isSevere ? 'Excessive Speeding (Violation)' : 'Exceeding Speed Limit',
-          tipZh: `此路段限速 ${speedLimit} km/h（溫哥華內街及 W 10th 單車徑限速 30 km/h，主幹道 50 km/h）。`,
+          tipZh: `此路段限速 ${speedLimit} km/h（溫哥華學校區、內街與單車徑限速 30 km/h，主幹道 50 km/h）。`,
           severity: isSevere ? 'violation' : 'minor',
           location: roadName,
         });
       }
     } else {
-      this.speedingTimer = Math.max(0, this.speedingTimer - dt * 2);
+      this.speedingTimer = Math.max(0, this.speedingTimer - dt * 2.2);
     }
 
-    // 6. Lane Change Signal & Shoulder Check detection
-    if (sem.road && !sem.inIntersectionBox && speedKmh > 10 && sem.road.lanes >= 4) {
-      const laneBucket = Math.round(sem.distanceFromCenter / 3.5);
-      if (this.lastRoadId === sem.road.id && laneBucket !== this.lastLaneSign && Math.abs(laneBucket - this.lastLaneSign) === 1) {
-        const movingRight = sem.isForwardDirection
-          ? laneBucket > this.lastLaneSign
-          : laneBucket < this.lastLaneSign;
-        const expectedSig = movingRight ? 'right' : 'left';
-        const now = Date.now();
-        const checkedShoulder = movingRight
-          ? now - t.lastRightShoulderCheckAt < 6500
-          : now - t.lastLeftShoulderCheckAt < 6500;
+    // 6. Accurate Lane Change Detection (FIXED: uses 0-based laneIndex + 0.58m hysteresis deadband + 0.45s confirm!)
+    //    Never falsely fires when driving straight in the same lane!
+    if (sem.road && clearOfJunction && speedKmh > 12 && sem.road.lanes >= 4 && sem.laneIndex >= 0) {
+      const laneW = sem.road.laneWidth || 3.25;
+      const sameSegment =
+        this.lastRoadId === sem.road.id && this.lastForwardDir === sem.isForwardDirection;
 
-        if (t.turnSignal !== expectedSig) {
-          store.recordICBCIncident({
-            itemKey: 'rp_signal',
-            titleZh: `轉線未打${movingRight ? '右' : '左'}指揮燈`,
-            titleEn: 'Lane Change Without Signal',
-            tipZh: `轉線前必須預早打${movingRight ? '右 (E)' : '左 (Q)'}指揮燈，讓周圍車輛知悉意圖。`,
-            severity: 'minor',
-            location: roadName,
-          });
+      if (!sameSegment || this.stableLaneIndex < 0) {
+        // Entered a new road segment -> lock baseline cleanly without triggering a lane change
+        this.lastRoadId = sem.road.id;
+        this.lastForwardDir = sem.isForwardDirection;
+        this.stableLaneIndex = sem.laneIndex;
+        this.candidateLaneIndex = -1;
+        this.candidateLaneTimer = 0;
+      } else if (sem.laneIndex !== this.stableLaneIndex) {
+        // Require the vehicle center to cross cleanly > 0.58m past the dashed lane boundary
+        const posInLane = sem.travelSideOffset - sem.laneIndex * laneW;
+        const firmlyInsideNewLane = posInLane > 0.58 && posInLane < laneW - 0.58;
+        if (firmlyInsideNewLane && Math.abs(sem.laneIndex - this.stableLaneIndex) === 1) {
+          if (this.candidateLaneIndex === sem.laneIndex) {
+            this.candidateLaneTimer += dt;
+          } else {
+            this.candidateLaneIndex = sem.laneIndex;
+            this.candidateLaneTimer = dt;
+          }
+
+          // Confirm deliberate lane change after staying firmly in new lane for >= 0.45s
+          if (this.candidateLaneTimer >= 0.45) {
+            const movingRight = sem.laneIndex > this.stableLaneIndex;
+            const expectedSig = movingRight ? 'right' : 'left';
+            const now = Date.now();
+            const checkedShoulder = movingRight
+              ? now - t.lastRightShoulderCheckAt < 7000
+              : now - t.lastLeftShoulderCheckAt < 7000;
+
+            if (t.turnSignal !== expectedSig) {
+              store.recordICBCIncident({
+                itemKey: 'rp_signal',
+                titleZh: `轉線未打${movingRight ? '右' : '左'}指揮燈`,
+                titleEn: 'Lane Change Without Signal',
+                tipZh: `轉線前必須預早打${movingRight ? '右 (E)' : '左 (Q)'}指揮燈，讓周圍車輛知悉意圖。`,
+                severity: 'minor',
+                location: roadName,
+              });
+            }
+            if (!checkedShoulder) {
+              store.recordICBCIncident({
+                itemKey: 'rp_observation',
+                titleZh: `轉線未望${movingRight ? '右' : '左'}盲點 (Shoulder Check)`,
+                titleEn: 'No Shoulder Check Before Lane Change',
+                tipZh: `ICBC 規定每次轉線前必須按 ${movingRight ? 'C' : 'Z'} 或用滑鼠拖曳回頭望盲點！`,
+                severity: 'major',
+                location: roadName,
+              });
+            }
+
+            this.stableLaneIndex = sem.laneIndex;
+            this.candidateLaneIndex = -1;
+            this.candidateLaneTimer = 0;
+          }
         }
-        if (!checkedShoulder) {
-          store.recordICBCIncident({
-            itemKey: 'rp_observation',
-            titleZh: `轉線未望${movingRight ? '右' : '左'}盲點 (Shoulder Check)`,
-            titleEn: 'No Shoulder Check Before Lane Change',
-            tipZh: `ICBC 規定每次轉線前必須按 ${movingRight ? 'C' : 'Z'} 或用滑鼠拖曳回頭望盲點！`,
-            severity: 'major',
-            location: roadName,
-          });
-        }
+      } else {
+        this.candidateLaneIndex = -1;
+        this.candidateLaneTimer = 0;
       }
-      this.lastLaneSign = laneBucket;
-      this.lastRoadId = sem.road.id;
+    } else if (!clearOfJunction) {
+      // Reset lane-change candidate inside/near intersections so turns don't trigger lane-change errors
+      this.candidateLaneIndex = -1;
+      this.candidateLaneTimer = 0;
+      this.stableLaneIndex = -1;
     }
 
     // 7. Stop Sign & Traffic Signal (incl. BC Right-Turn-on-Red & Official Turn Restrictions)
@@ -218,8 +295,8 @@ export class ICBCRuleEvaluator {
         inter.controlType === 'all_way_stop' ||
         (inter.controlType === 'two_way_stop' && inter.stopAxis === travelAxis);
 
-      const stopZoneOuter = inter.setback + 9.5;
-      const stopZoneInner = inter.setback + 0.4;
+      const stopZoneOuter = inter.setback + 10.5;
+      const stopZoneInner = inter.setback + 0.5;
 
       if (mustStopAtSign && sem.distanceToIntersection <= stopZoneOuter && sem.distanceToIntersection >= stopZoneInner) {
         if (!this.stopTracker || this.stopTracker.intersectionId !== inter.id) {
@@ -228,17 +305,22 @@ export class ICBCRuleEvaluator {
             stoppedDuration: 0,
             fullyStopped: false,
             evaluated: false,
+            notifiedGoodStop: false,
           };
         }
-        if (speedKmh < 0.7) {
+        if (speedKmh < 0.8) {
           this.stopTracker.stoppedDuration += dt;
-          if (this.stopTracker.stoppedDuration >= 0.9) {
+          if (this.stopTracker.stoppedDuration >= 0.85) {
             this.stopTracker.fullyStopped = true;
+            if (!this.stopTracker.notifiedGoodStop) {
+              this.stopTracker.notifiedGoodStop = true;
+              store.showPositiveNotice(`✓ STOP 標誌完全停定完成 (${inter.name})`);
+            }
           }
         }
       }
 
-      // Track complete stop before RED light (required before performing legal BC Right Turn on Red!)
+      // Track complete stop before RED light (required before legal BC Right Turn on Red!)
       const sig = liveWorldRefs.signals.get(inter.id);
       if (
         sig &&
@@ -257,7 +339,7 @@ export class ICBCRuleEvaluator {
               fullyStopped: false,
             };
           }
-          if (speedKmh < 0.8) {
+          if (speedKmh < 0.9) {
             this.redLightStopTracker.stoppedDuration += dt;
             if (this.redLightStopTracker.stoppedDuration >= 0.75) {
               this.redLightStopTracker.fullyStopped = true;
@@ -266,7 +348,6 @@ export class ICBCRuleEvaluator {
         }
 
         // Check Stop Position: stopped past the stop line onto crosswalk at red light
-        // (Allow brief creeping forward to check cross-traffic if already fully stopped for legal Right-on-Red)
         const legalRightCreep =
           t.turnSignal === 'right' &&
           this.redLightStopTracker?.intersectionId === inter.id &&
@@ -275,7 +356,7 @@ export class ICBCRuleEvaluator {
           aspect === 'red' &&
           !legalRightCreep &&
           speedKmh < 1.5 &&
-          sem.distanceToIntersection < inter.setback + 1.1 &&
+          sem.distanceToIntersection < inter.setback + 0.9 &&
           sem.distanceToIntersection > inter.setback - 2.2
         ) {
           store.recordICBCIncident({
@@ -296,7 +377,7 @@ export class ICBCRuleEvaluator {
         this.entryIntersection = inter;
         this.pendingRightOnRed = null;
 
-        // A) Check Red Light (with BC Legal Right-Turn-on-Red!) / Amber Light violation
+        // A) Red Light (with BC Legal Right-Turn-on-Red!) / Amber Light violation
         if (sig && (inter.controlType === 'traffic_signal' || inter.controlType === 'pedestrian_signal')) {
           const aspect = travelAxis === 'ns' ? sig.nsAspect : sig.ewAspect;
           if (aspect === 'red' && speedKmh > 3) {
@@ -317,7 +398,6 @@ export class ICBCRuleEvaluator {
                   location: inter.name,
                 });
               } else {
-                // Legal BC Right Turn on Red! Must have come to a complete stop first behind the stop line.
                 const stoppedFirst =
                   this.redLightStopTracker?.intersectionId === inter.id &&
                   this.redLightStopTracker.fullyStopped;
@@ -330,7 +410,7 @@ export class ICBCRuleEvaluator {
                 if (!stoppedFirst) {
                   store.recordICBCIncident({
                     itemKey: 'rt_rolling_stop',
-                    titleZh: `紅燈右轉未先完全停定 (Rolling Stop on Red)`,
+                    titleZh: '紅燈右轉未先完全停定 (Rolling Stop on Red)',
                     titleEn: 'Right Turn on Red Without Complete Stop',
                     tipZh: '卑詩省允許紅燈右轉，但必須先在白色停車線前完全停定至 0 km/h、望右盲點 (C) 並禮讓行人與橫向車流，才可安全右轉！',
                     severity: 'major',
@@ -348,7 +428,7 @@ export class ICBCRuleEvaluator {
                 location: inter.name,
               });
             }
-          } else if (aspect === 'amber' && speedKmh > 12 && sig.secondsRemaining < 1.8) {
+          } else if (aspect === 'amber' && speedKmh > 14 && sig.secondsRemaining < 1.5) {
             store.recordICBCIncident({
               itemKey: 'lt_amber_light',
               titleZh: `尾段黃燈強行衝過路口 (${inter.name})`,
@@ -360,16 +440,16 @@ export class ICBCRuleEvaluator {
           }
         }
 
-        // B) Check Rolling Stop at Stop Sign
+        // B) Rolling Stop at Stop Sign
         if (mustStopAtSign && speedKmh > 4) {
           const fullyStopped =
             this.stopTracker?.intersectionId === inter.id && this.stopTracker.fullyStopped;
           if (!fullyStopped) {
             store.recordICBCIncident({
               itemKey: 'lt_rolling_stop',
-              titleZh: `STOP 標誌未完全停定 (Rolling Stop)`,
+              titleZh: 'STOP 標誌未完全停定 (Rolling Stop)',
               titleEn: 'Rolling Stop at Stop Sign',
-              tipZh: '在溫哥華 STOP Sign 前必須將車速降至 0 km/h 完全停定至少 1–2 秒並左右掃視，才可起步。',
+              tipZh: '在溫哥華 STOP Sign 前必須將車速降至 0 km/h 完全停定至少 1 秒並左右掃視，才可起步。',
               severity: 'major',
               location: inter.name,
             });
@@ -378,7 +458,7 @@ export class ICBCRuleEvaluator {
         }
       }
 
-      // Detect exiting intersection box -> Verify Right-on-Red completion, Official Turn Restrictions & Turn Skills!
+      // Detect exiting intersection box -> Verify Right-on-Red completion, Turn Restrictions & Turn Skills
       if (!sem.inIntersectionBox && this.lastInIntersection && this.entryIntersection) {
         const turnDelta = normalizeAngle(rotY - this.entryHeadingY);
         const turnDeg = (turnDelta * 180) / Math.PI;
@@ -386,10 +466,8 @@ export class ICBCRuleEvaluator {
         const entryInter = this.entryIntersection;
         const entryDir = this.entryApproachDir;
 
-        // 1) Resolve Pending BC Right-Turn-on-Red
         if (this.pendingRightOnRed) {
           if (turnDeg > -45) {
-            // Driver entered on RED with right blinker/steering, then drove STRAIGHT or LEFT instead of right!
             store.recordICBCIncident({
               itemKey: 'rp_fails_yield',
               titleZh: `衝紅燈！(${this.pendingRightOnRed.inter.name})`,
@@ -398,12 +476,13 @@ export class ICBCRuleEvaluator {
               severity: 'violation',
               location: this.pendingRightOnRed.inter.name,
             });
+          } else if (this.pendingRightOnRed.stoppedFirst) {
+            store.showPositiveNotice(`✓ 合法完成 BC 紅燈右轉 (${entryInter.name})`);
           }
           this.pendingRightOnRed = null;
         }
 
         if (turnDeg > 52) {
-          // Completed a LEFT TURN (+rotY is counter-clockwise = Left!)
           const leftRestr = entryInter.leftRestrictions?.[entryDir];
           if (leftRestr) {
             store.recordICBCIncident({
@@ -425,7 +504,7 @@ export class ICBCRuleEvaluator {
               location: entryInter.name,
             });
           }
-          if (now - t.lastLeftShoulderCheckAt > 7500) {
+          if (now - t.lastLeftShoulderCheckAt > 8000) {
             store.recordICBCIncident({
               itemKey: 'lt_observation',
               titleZh: '左轉未望左盲點與對頭車 (Observation)',
@@ -435,10 +514,8 @@ export class ICBCRuleEvaluator {
               location: entryInter.name,
             });
           }
-          // Auto-cancel left turn signal after completing left turn
           if (t.turnSignal === 'left') store.setTurnSignal('off');
         } else if (turnDeg < -52) {
-          // Completed a RIGHT TURN (-rotY is clockwise = Right!)
           const rightRestr = entryInter.rightRestrictions?.[entryDir];
           const upperRR = rightRestr?.toUpperCase() || '';
           if (rightRestr && upperRR.includes('NRT') && !upperRR.includes('NRTOR')) {
@@ -461,7 +538,7 @@ export class ICBCRuleEvaluator {
               location: entryInter.name,
             });
           }
-          if (now - t.lastRightShoulderCheckAt > 7500) {
+          if (now - t.lastRightShoulderCheckAt > 8000) {
             store.recordICBCIncident({
               itemKey: 'rt_observation',
               titleZh: '右轉未望右盲點 / 單車徑 (Right Shoulder Check)',
@@ -471,7 +548,6 @@ export class ICBCRuleEvaluator {
               location: entryInter.name,
             });
           }
-          // Auto-cancel right turn signal after completing right turn
           if (t.turnSignal === 'right') store.setTurnSignal('off');
         }
         this.entryIntersection = null;
@@ -481,7 +557,7 @@ export class ICBCRuleEvaluator {
       this.lastInIntersection = sem.inIntersectionBox;
     }
 
-    // 8. Crosswalk Pedestrian Yield Check (Feature 8!)
+    // 8. Crosswalk Pedestrian Yield Check
     if (speedKmh > 4) {
       const vfx = -Math.sin(rotY);
       const vfz = -Math.cos(rotY);
@@ -491,7 +567,7 @@ export class ICBCRuleEvaluator {
         const dz = ped.z - z;
         const dist = Math.hypot(dx, dz);
         const forwardDot = (dx * vfx + dz * vfz) / (dist || 1);
-        if (dist < 6.2 && forwardDot > 0.45) {
+        if (dist < 6.0 && forwardDot > 0.45) {
           store.recordICBCIncident({
             itemKey: 'rp_fails_yield',
             titleZh: '未禮讓斑馬線過路行人！(Dangerous Action)',
@@ -505,11 +581,11 @@ export class ICBCRuleEvaluator {
       }
     }
 
-    // 9. Cyclist Proximity / Right Hook Check
+    // 9. Cyclist Proximity / 1m Safe Passing Check
     if (speedKmh > 8) {
       for (const cyc of liveWorldRefs.cyclists) {
         const dist = Math.hypot(cyc.x - x, cyc.z - z);
-        if (dist < 2.6) {
+        if (dist < 2.5) {
           store.recordICBCIncident({
             itemKey: 'rt_fails_yield',
             titleZh: '過度貼近單車手 (未保持 1 米安全距離)',
@@ -532,7 +608,7 @@ export class ICBCRuleEvaluator {
         const dx = ai.x - x;
         const dz = ai.z - z;
         const dist = Math.hypot(dx, dz);
-        if (dist < 7.2 && dist > 2.2) {
+        if (dist < 7.0 && dist > 2.2) {
           const dot = (dx * vfx + dz * vfz) / dist;
           if (dot > 0.92) {
             tooClose = true;
@@ -542,7 +618,7 @@ export class ICBCRuleEvaluator {
       }
       if (tooClose) {
         this.tailgateTimer += dt;
-        if (this.tailgateTimer > 1.8) {
+        if (this.tailgateTimer > 2.0) {
           this.tailgateTimer = 0;
           store.recordICBCIncident({
             itemKey: 'rp_follows_close_blindspot',
