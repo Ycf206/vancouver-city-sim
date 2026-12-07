@@ -140,17 +140,50 @@ export function sampleRoadWithSetback(
   return out;
 }
 
+export const BRIDGE_DECK_ELEV = 6.2;
+
+/**
+ * Smooth bridge/viaduct vertical lift profile (eliminates steep ski-jump ramps on Granville/Burrard/Cambie Bridges!).
+ * - Connected on both ends (`bridgeStartElev && bridgeEndElev`) -> flat horizontal +6.2m viaduct deck
+ * - Connected on one end -> smooth cubic S-curve approach ramp (0 <-> 6.2m)
+ * - Standalone span -> gently arched span capped at ~8.5% max grade
+ */
+export function computeBridgeLift(
+  t: number,
+  totalLen: number,
+  bridgeStartElev = false,
+  bridgeEndElev = false
+): number {
+  if (bridgeStartElev && bridgeEndElev) return BRIDGE_DECK_ELEV;
+  if (!bridgeStartElev && bridgeEndElev) {
+    const s = Math.max(0, Math.min(1, t));
+    return BRIDGE_DECK_ELEV * (s * s * (3 - 2 * s));
+  }
+  if (bridgeStartElev && !bridgeEndElev) {
+    const s = Math.max(0, Math.min(1, 1 - t));
+    return BRIDGE_DECK_ELEV * (s * s * (3 - 2 * s));
+  }
+  const maxH = Math.min(5.2, Math.max(1.0, totalLen * 0.085));
+  const ramp = Math.min(1, Math.min(t, 1 - t) / 0.28);
+  return maxH * (ramp * ramp * (3 - 2 * ramp));
+}
+
 /**
  * Extrudes a solid 3D roadbed ribbon draped smoothly over the terrain heightfield
- * with elevated asphalt surface (+0.082m) + deep downward edge skirts (-0.65m)
+ * with elevated asphalt surface (+0.082m) + deep downward edge skirts (-0.72m)
  * so terrain grass NEVER pokes through roads on steep Vancouver hills!
+ * Bridges render ONLY the clean asphalt top deck here (their neutral grey concrete beams,
+ * Jersey barriers, soffit & piers are rendered via `buildBridgeStructureGeometry` so green
+ * bike-lane textures NEVER stretch into vertical bridge walls!).
  */
 export function buildRoadMeshGeometry(
   samples: SampledPoint[],
   roadWidth: number,
   yOffset = 0.082,
   heightFn: (x: number, z: number) => number = () => 0,
-  isBridge = false
+  isBridge = false,
+  bridgeStartElev = false,
+  bridgeEndElev = false
 ): THREE.BufferGeometry {
   const geom = new THREE.BufferGeometry();
   if (samples.length < 2) return geom;
@@ -161,41 +194,186 @@ export function buildRoadMeshGeometry(
   const uvs: number[] = [];
   const indices: number[] = [];
 
-  // 4 vertices per cross-section: 0=leftSkirtBot, 1=leftTop, 2=rightTop, 3=rightSkirtBot
+  if (isBridge) {
+    // 2 vertices per cross-section: 0=leftTop, 1=rightTop (clean asphalt deck ONLY!)
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      const lx = s.x - s.nx * halfW;
+      const lz = s.z - s.nz * halfW;
+      const rx = s.x + s.nx * halfW;
+      const rz = s.z + s.nz * halfW;
+      const t = s.dist / totalLen;
+      const lift = computeBridgeLift(t, totalLen, bridgeStartElev, bridgeEndElev);
+      const ly = heightFn(lx, lz) + yOffset + lift;
+      const ry = heightFn(rx, rz) + yOffset + lift;
+      const v = s.dist / TEXTURE_CYCLE_METERS;
+
+      positions.push(lx, ly, lz, rx, ry, rz);
+      uvs.push(0, v, 1, v);
+
+      if (i < samples.length - 1) {
+        const b = i * 2;
+        const n = (i + 1) * 2;
+        indices.push(b + 0, b + 1, n + 0, b + 1, n + 1, n + 0);
+      }
+    }
+  } else {
+    // 4 vertices per cross-section: 0=leftSkirtBot, 1=leftTop, 2=rightTop, 3=rightSkirtBot
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      const lx = s.x - s.nx * halfW;
+      const lz = s.z - s.nz * halfW;
+      const rx = s.x + s.nx * halfW;
+      const rz = s.z + s.nz * halfW;
+
+      const ly = heightFn(lx, lz) + yOffset;
+      const ry = heightFn(rx, rz) + yOffset;
+      const skirtDepth = 0.72;
+      const v = s.dist / TEXTURE_CYCLE_METERS;
+
+      positions.push(
+        lx, ly - skirtDepth, lz, // 0: left skirt bottom
+        lx, ly, lz,              // 1: left road top
+        rx, ry, rz,              // 2: right road top
+        rx, ry - skirtDepth, rz  // 3: right skirt bottom
+      );
+      uvs.push(0.22, v, 0, v, 1, v, 0.78, v);
+
+      if (i < samples.length - 1) {
+        const b = i * 4;
+        const n = (i + 1) * 4;
+        indices.push(b + 1, b + 2, n + 1, b + 2, n + 2, n + 1);
+        indices.push(b + 0, b + 1, n + 0, b + 1, n + 1, n + 0);
+        indices.push(b + 2, b + 3, n + 2, b + 3, n + 3, n + 2);
+      }
+    }
+  }
+
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geom.setIndex(indices);
+  geom.computeVertexNormals();
+  return geom;
+}
+
+/**
+ * Builds neutral grey concrete bridge deck side-beams, Jersey safety barriers, concrete underside soffit,
+ * and concrete ground support piers (placed strictly off underlying surface roads!).
+ */
+export function buildBridgeStructureGeometry(
+  samples: SampledPoint[],
+  roadWidth: number,
+  yOffset = 0.088,
+  heightFn: (x: number, z: number) => number = () => 0,
+  bridgeStartElev = false,
+  bridgeEndElev = false,
+  isPierBlockedFn?: (x: number, z: number) => boolean
+): THREE.BufferGeometry {
+  const geom = new THREE.BufferGeometry();
+  if (samples.length < 2) return geom;
+
+  const halfW = roadWidth / 2;
+  const parapetW = 0.42;
+  const parapetH = 0.56;
+  const deckDepth = 0.85;
+  const totalLen = samples[samples.length - 1].dist || 1;
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i];
-    const lx = s.x - s.nx * halfW;
-    const lz = s.z - s.nz * halfW;
-    const rx = s.x + s.nx * halfW;
-    const rz = s.z + s.nz * halfW;
+    const t = s.dist / totalLen;
+    const lift = computeBridgeLift(t, totalLen, bridgeStartElev, bridgeEndElev);
 
-    // Smoothly elevate grade-separated bridge/viaduct decks (+6.8m overhead) so they NEVER collide with roads below!
-    let bridgeLift = 0;
-    if (isBridge) {
-      const t = s.dist / totalLen;
-      const ramp = Math.min(1, Math.min(t, 1 - t) / 0.16);
-      bridgeLift = 6.8 * (ramp * ramp * (3 - 2 * ramp));
-    }
+    const lox = s.x - s.nx * (halfW + parapetW);
+    const loz = s.z - s.nz * (halfW + parapetW);
+    const lix = s.x - s.nx * halfW;
+    const liz = s.z - s.nz * halfW;
+    const rix = s.x + s.nx * halfW;
+    const riz = s.z + s.nz * halfW;
+    const rox = s.x + s.nx * (halfW + parapetW);
+    const roz = s.z + s.nz * (halfW + parapetW);
 
-    const ly = heightFn(lx, lz) + yOffset + bridgeLift;
-    const ry = heightFn(rx, rz) + yOffset + bridgeLift;
-    const skirtDepth = isBridge ? 1.1 : 0.72;
-    const v = s.dist / TEXTURE_CYCLE_METERS;
+    const ly = heightFn(lix, liz) + yOffset + lift;
+    const ry = heightFn(rix, riz) + yOffset + lift;
+    const v = s.dist / 4;
 
+    // 8 vertices per cross-section:
+    // 0: left outer bottom, 1: left outer parapet top, 2: left inner parapet top, 3: left curb base
+    // 4: right curb base,   5: right inner parapet top, 6: right outer parapet top, 7: right outer bottom
     positions.push(
-      lx, ly - skirtDepth, lz, // 0: left skirt / bridge deck bottom
-      lx, ly, lz,              // 1: left road top
-      rx, ry, rz,              // 2: right road top
-      rx, ry - skirtDepth, rz  // 3: right skirt / bridge deck bottom
+      lox, ly - deckDepth, loz,
+      lox, ly + parapetH, loz,
+      lix, ly + parapetH, liz,
+      lix, ly - 0.03, liz,
+      rix, ry - 0.03, riz,
+      rix, ry + parapetH, riz,
+      rox, ry + parapetH, roz,
+      rox, ry - deckDepth, roz
     );
-    uvs.push(0.01, v, 0, v, 1, v, 0.99, v);
+    uvs.push(
+      0, v, 0.15, v, 0.25, v, 0.35, v,
+      0.65, v, 0.75, v, 0.85, v, 1, v
+    );
 
     if (i < samples.length - 1) {
-      const b = i * 4;
-      const n = (i + 1) * 4;
-      indices.push(b + 1, b + 2, n + 1, b + 2, n + 2, n + 1);
+      const b = i * 8;
+      const n = (i + 1) * 8;
+      // Left outer beam (-X)
       indices.push(b + 0, b + 1, n + 0, b + 1, n + 1, n + 0);
+      // Left parapet top (+Y)
+      indices.push(b + 1, b + 2, n + 1, b + 2, n + 2, n + 1);
+      // Left inner barrier (+X)
       indices.push(b + 2, b + 3, n + 2, b + 3, n + 3, n + 2);
+      // Right inner barrier (-X)
+      indices.push(b + 4, b + 5, n + 4, b + 5, n + 5, n + 4);
+      // Right parapet top (+Y)
+      indices.push(b + 5, b + 6, n + 5, b + 6, n + 6, n + 5);
+      // Right outer beam (+X)
+      indices.push(b + 6, b + 7, n + 6, b + 7, n + 7, n + 6);
+      // Concrete underside soffit (-Y)
+      indices.push(b + 7, b + 0, n + 7, b + 0, n + 0, n + 7);
+    }
+  }
+
+  // Add concrete bridge support columns every ~34m where deck is elevated >= 2.2m and ground is clear of surface roads
+  const pushColumn = (cx: number, cz: number, yBot: number, yTop: number, halfSize = 0.55) => {
+    const base = positions.length / 3;
+    const x0 = cx - halfSize;
+    const x1 = cx + halfSize;
+    const z0 = cz - halfSize;
+    const z1 = cz + halfSize;
+    positions.push(
+      x0, yBot, z1, x1, yBot, z1, x1, yTop, z1, x0, yTop, z1, // +Z face
+      x1, yBot, z0, x0, yBot, z0, x0, yTop, z0, x1, yTop, z0, // -Z face
+      x0, yBot, z0, x0, yBot, z1, x0, yTop, z1, x0, yTop, z0, // -X face
+      x1, yBot, z1, x1, yBot, z0, x1, yTop, z0, x1, yTop, z1  // +X face
+    );
+    for (let k = 0; k < 16; k++) uvs.push(0.5, 0.5);
+    for (let f = 0; f < 4; f++) {
+      const fb = base + f * 4;
+      indices.push(fb, fb + 1, fb + 2, fb, fb + 2, fb + 3);
+    }
+  };
+
+  let nextPierDist = 18;
+  for (let i = 1; i < samples.length - 1; i++) {
+    const s = samples[i];
+    if (s.dist < nextPierDist || s.dist > totalLen - 12) continue;
+    const t = s.dist / totalLen;
+    const lift = computeBridgeLift(t, totalLen, bridgeStartElev, bridgeEndElev);
+    if (lift >= 2.2) {
+      const offsets = halfW > 5.5 ? [-halfW * 0.55, halfW * 0.55] : [0];
+      for (const off of offsets) {
+        const px = s.x + s.nx * off;
+        const pz = s.z + s.nz * off;
+        if (isPierBlockedFn && isPierBlockedFn(px, pz)) continue;
+        const groundY = heightFn(px, pz);
+        pushColumn(px, pz, groundY - 0.8, groundY + yOffset + lift - deckDepth + 0.12, 0.52);
+      }
+      nextPierDist = s.dist + 34;
     }
   }
 
@@ -265,13 +443,15 @@ export function buildSidewalkGeometry(
     const b = i * 4;
     const n = (i + 1) * 4;
     if (side === 'right') {
-      indices.push(b + 0, n + 0, b + 1, n + 0, n + 1, b + 1);
-      indices.push(b + 1, n + 1, b + 2, n + 1, n + 2, b + 2);
-      indices.push(b + 2, n + 2, b + 3, n + 2, n + 3, b + 3);
-    } else {
+      // Outward normals: inner curb -> -X (facing road), top -> +Y (upward), outer skirt -> +X
       indices.push(b + 0, b + 1, n + 0, n + 0, b + 1, n + 1);
       indices.push(b + 1, b + 2, n + 1, n + 1, b + 2, n + 2);
       indices.push(b + 2, b + 3, n + 2, n + 2, b + 3, n + 3);
+    } else {
+      // Outward normals: inner curb -> +X (facing road), top -> +Y (upward), outer skirt -> -X
+      indices.push(b + 0, n + 0, b + 1, n + 0, n + 1, b + 1);
+      indices.push(b + 1, n + 1, b + 2, n + 1, n + 2, b + 2);
+      indices.push(b + 2, n + 2, b + 3, n + 2, n + 3, b + 3);
     }
   }
 

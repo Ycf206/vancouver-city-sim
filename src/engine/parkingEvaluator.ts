@@ -144,7 +144,7 @@ export function evaluateParkingBay(
       feedback = '⚠️ 位置良好！上斜有路邊石請按住 A 將前輪向左扭離路邊，再轉 P 波拉手掣。';
     } else if (!isStoppedInPark) {
       status = 'maneuvering';
-      feedback = '✅ 完美進入車位！請轉入 P 波 (按 1) 並拉緊手掣 (Space) 完成泊車。';
+      feedback = '✅ 完美進入車位！請轉入 P 波 (按 1) 並拉緊手掣 (按 B) 完成泊車。';
     } else {
       status = 'passed';
       feedback = `🎉 泊車合格！角度誤差 ${headingErrorDeg}°，距路邊 ${curbDistanceCm}cm，符合 ICBC 路試標準！`;

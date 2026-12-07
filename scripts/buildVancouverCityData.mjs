@@ -345,8 +345,12 @@ function loadExistingTurnRestrictions() {
  * into 1km x 1km static tiles (`public/maps/buildings/{gx}_{gz}.json`) strictly clearing roads & sidewalks!
  */
 function buildRealBuildingTiles(roads) {
-  const fp = 'C:/Users/yeung/Downloads/BuildingFootprint_373668949344112671.geojson';
-  const outDir = 'C:/Users/yeung/.gemini/antigravity/scratch/vancouver-driving-sim/public/maps/buildings';
+  const candidates = [
+    path.join(REPO_ROOT, 'data/sources/BuildingFootprint.geojson'),
+    'C:/Users/yeung/Downloads/BuildingFootprint_373668949344112671.geojson',
+  ];
+  const fp = candidates.find((p) => fs.existsSync(p)) || candidates[0];
+  const outDir = path.join(REPO_ROOT, 'public/maps/buildings');
   fs.mkdirSync(outDir, { recursive: true });
 
   if (!fs.existsSync(fp)) {
@@ -416,58 +420,102 @@ function buildRealBuildingTiles(roads) {
     const [lng0, lat0] = ring[0];
     if (!isInsideVancouver(lat0, lng0)) continue;
 
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    const pts = [];
     for (let k = 0; k < ring.length; k++) {
-      const m = latLngToMeters(ring[k][1], ring[k][0]);
-      if (m.x < minX) minX = m.x;
-      if (m.x > maxX) maxX = m.x;
-      if (m.z < minZ) minZ = m.z;
-      if (m.z > maxZ) maxZ = m.z;
+      pts.push(latLngToMeters(ring[k][1], ring[k][0]));
     }
 
-    const w = maxX - minX;
-    const d = maxZ - minZ;
-    // Keep ALL real BuildingFootprint structures (houses, laneway homes, townhouses, malls, towers, hospitals!)
-    if (w < 3.0 || d < 3.0 || w * d < 14 || w > 450 || d > 450) continue;
+    // Compute exact Minimum-Area Oriented Bounding Box (OBB) aligned with the building's real longest edge!
+    // Fixes 45°-rotated Downtown towers & Granville Island buildings that were falsely rejected by axis-aligned boxes!
+    let bestEdgeLenSq = 0;
+    let theta = 0;
+    for (let k = 0; k < pts.length - 1; k++) {
+      const edx = pts[k + 1].x - pts[k].x;
+      const edz = pts[k + 1].z - pts[k].z;
+      const lsq = edx * edx + edz * edz;
+      if (lsq > bestEdgeLenSq) {
+        bestEdgeLenSq = lsq;
+        theta = Math.atan2(edz, edx);
+      }
+    }
+    // Normalize angle to [-PI/2, PI/2] for compact encoding
+    while (theta > Math.PI / 2) theta -= Math.PI;
+    while (theta < -Math.PI / 2) theta += Math.PI;
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
 
-    const cx = (minX + maxX) / 2;
-    const cz = (minZ + maxZ) / 2;
-    const nearSegs = roadGrid.queryRadius(cx, cz, Math.max(w, d) * 0.6 + 24);
+    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+    for (let k = 0; k < pts.length; k++) {
+      const u = pts[k].x * cosT + pts[k].z * sinT;
+      const v = -pts[k].x * sinT + pts[k].z * cosT;
+      if (u < minU) minU = u;
+      if (u > maxU) maxU = u;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
 
-    // Exact oriented-box vs road-edge clearance (NEVER rejects long Downtown towers or inner-block buildings!)
+    let w = maxU - minU;
+    let d = maxV - minV;
+    if (w < 2.6 || d < 2.6 || w * d < 10 || w > 450 || d > 450) continue;
+
+    const midU = (minU + maxU) * 0.5;
+    const midV = (minV + maxV) * 0.5;
+    const cx = midU * cosT - midV * sinT;
+    const cz = midU * sinT + midV * cosT;
+    // Three.js rotateY(rotY) maps local +X to (cos(rotY), -sin(rotY)) => rotY = -theta!
+    const rotY = Math.round(-theta * 100) / 100;
+
+    // Exact OBB-vs-Road clearance check: trim overhang gently if grazing curb; ONLY skip if center literally sits on asphalt!
+    const nearSegs = roadGrid.queryRadius(cx, cz, Math.max(w, d) * 0.65 + 22);
     let nearestIsArterial = false;
-    let overlapsRoad = false;
+    let centerOnRoad = false;
     let minClearance = Infinity;
 
     for (let s = 0; s < nearSegs.length; s++) {
       const seg = nearSegs[s];
       const res = pointToSegDist(cx, cz, seg.ax, seg.az, seg.bx, seg.bz);
-      const boxHalfProj = Math.abs(-res.tz) * (w / 2) + Math.abs(res.tx) * (d / 2);
-      const clearance = res.dist - seg.hw - boxHalfProj;
-      if (clearance < 0.75) {
-        overlapsRoad = true;
+      if (res.dist < seg.hw + 0.55) {
+        centerOnRoad = true;
         break;
+      }
+      const rnx = -res.tz;
+      const rnz = res.tx;
+      const projU = Math.abs(cosT * rnx + sinT * rnz);
+      const projV = Math.abs(-sinT * rnx + cosT * rnz);
+      const obbHalfProj = projU * (w / 2) + projV * (d / 2);
+      const clearance = res.dist - seg.hw - obbHalfProj;
+      if (clearance < 0.35) {
+        // Shrink only the protruding dimension cleanly so real Downtown/Granville Island buildings stay visible!
+        const needed = 0.45 - clearance;
+        if (projU >= projV && w - needed * 2 >= 2.8) {
+          w -= needed * 2;
+        } else if (d - needed * 2 >= 2.8) {
+          d -= needed * 2;
+        } else if (clearance < -1.8) {
+          centerOnRoad = true;
+          break;
+        }
       }
       if (clearance < minClearance) {
         minClearance = clearance;
         nearestIsArterial = seg.highway === 'primary' || seg.highway === 'secondary';
       }
     }
-    if (overlapsRoad) continue;
+    if (centerOnRoad) continue;
 
     // Realistic Vancouver height & architectural style from real footprint area + Downtown/Arterial zone
-    const isDowntown = cz < -2600 && cx > 1800 && cx < 5400;
+    const isDowntown = cz < -2450 && cx > 1650 && cx < 5400;
     const area = w * d;
     const bType = String(feat.properties?.BLDGTYPE || '').toLowerCase();
-    const isCommercial = isDowntown || area > 420 || nearestIsArterial || bType.includes('comm');
+    const isCommercial = isDowntown || area > 400 || nearestIsArterial || bType.includes('comm');
     const seed = (feat.properties?.OBJECTID || fi) >>> 0;
 
-    let height = 7.2 + (seed % 3) * 1.4;
+    let height = 7.0 + (seed % 3) * 1.4;
     let styleIdx = seed % 2; // 0 = wood_vancouver, 1 = brick
-    if (isDowntown && area > 260) {
-      height = area > 900 ? 28 + (seed % 8) * 7.5 : 16 + (seed % 5) * 5;
+    if (isDowntown && area > 240) {
+      height = area > 850 ? 28 + (seed % 8) * 7.5 : 16 + (seed % 5) * 5;
       styleIdx = 2 + (seed % 2); // concrete / glass tower
-    } else if (isCommercial && area > 220) {
+    } else if (isCommercial && area > 200) {
       height = 10.5 + (seed % 4) * 3.5;
       styleIdx = 1 + (seed % 3); // brick / concrete / glass
     }
@@ -480,7 +528,8 @@ function buildRealBuildingTiles(roads) {
       arr = [];
       tiles.set(tk, arr);
     }
-    arr.push([round1(minX), round1(minZ), round1(maxX), round1(maxZ), round1(height), styleIdx]);
+    // Oriented 7-tuple: [cx, cz, width, depth, rotY, height, styleIdx]
+    arr.push([round1(cx), round1(cz), round1(w), round1(d), rotY, round1(height), styleIdx]);
     kept++;
   }
 
@@ -1392,6 +1441,11 @@ async function main() {
     const lKey = oneway ? `${lanes} OW` : `${lanes} (${lanesForward}+${lanesBackward})`;
     laneHistogram.set(lKey, (laneHistogram.get(lKey) || 0) + 1);
 
+    // Never paint green bike lane strips onto elevated freeway/bridge ramp decks (eliminates green curtain walls!)
+    if (seg.bridge && isBridgeOrRampName(seg.name)) {
+      cycleway = 'none';
+    }
+
     const hasGreenBike = cycleway === 'lane' || cycleway === 'protected';
     const bikeExtra = hasGreenBike ? (oneway ? 1.5 : 2.6) : 0;
     const roadHalfW = (lanes * laneWidth + bikeExtra) / 2;
@@ -1478,12 +1532,134 @@ async function main() {
       speedLimitKmh,
       cycleway,
       bridge: seg.bridge,
+      bridgeStartElev: false,
+      bridgeEndElev: false,
+      totalLen: seg.totalLen,
       points: pts,
       startV: seg.vStart,
       endV: seg.vEnd,
       swLeft,
       swRight,
     });
+  }
+
+  // 6b. CORRIDOR LANE SMOOTHING & CONTINUOUS BRIDGE ENDPOINT PROPAGATION (Fixes Screenshots 1 & 2!)
+  const roadsByVertex = new Map();
+  for (const r of roads) {
+    if (!roadsByVertex.has(r.startV.id)) roadsByVertex.set(r.startV.id, []);
+    if (!roadsByVertex.has(r.endV.id)) roadsByVertex.set(r.endV.id, []);
+    roadsByVertex.get(r.startV.id).push(r);
+    roadsByVertex.get(r.endV.id).push(r);
+  }
+
+  const recalcRoadWidth = (r) => {
+    r.laneWidth = r.lanes >= 5 ? 3.15 : r.highway === 'residential' ? 3.5 : r.highway === 'tertiary' ? 3.4 : 3.25;
+    const hasGB = r.cycleway === 'lane' || r.cycleway === 'protected';
+    const bEx = hasGB ? (r.oneway ? 1.5 : 2.6) : 0;
+    r.roadHalfW = (r.lanes * r.laneWidth + bEx) / 2;
+  };
+
+  // Pass 1: Smooth isolated OSM turn-bay blips (e.g. Macdonald St 2 -> 3(2+1) -> 2 stair-step!)
+  let smoothedLanesCount = 0;
+  for (let pass = 0; pass < 2; pass++) {
+    for (const r of roads) {
+      if (r.oneway || r.bridge) continue;
+      const startNeighbors = (roadsByVertex.get(r.startV.id) || []).filter(
+        (n) => n !== r && !n.oneway && !n.bridge && n.name === r.name
+      );
+      const endNeighbors = (roadsByVertex.get(r.endV.id) || []).filter(
+        (n) => n !== r && !n.oneway && !n.bridge && n.name === r.name
+      );
+      const allSame = [...startNeighbors, ...endNeighbors];
+      if (allSame.length === 0) continue;
+
+      const isAsymmetric = r.lanesForward !== r.lanesBackward;
+      // Case A: Both sides of this same-name corridor agree on a lane count -> smooth isolated blip!
+      if (startNeighbors.length > 0 && endNeighbors.length > 0) {
+        const sN = startNeighbors[0];
+        const eN = endNeighbors[0];
+        if (sN.lanes === eN.lanes && sN.lanesForward === sN.lanesBackward && r.lanes !== sN.lanes && r.totalLen < 145) {
+          r.lanes = sN.lanes;
+          r.lanesForward = sN.lanesForward;
+          r.lanesBackward = sN.lanesBackward;
+          recalcRoadWidth(r);
+          smoothedLanesCount++;
+          continue;
+        }
+      }
+      // Case B: Isolated odd turn-bay segment (3(2+1) or 5(3+2) or 4(3+1)) next to a symmetric corridor block -> align cleanly!
+      if (isAsymmetric) {
+        const symNeighbor = allSame.find((n) => n.lanesForward === n.lanesBackward);
+        if (symNeighbor && Math.abs(symNeighbor.lanes - r.lanes) <= 1) {
+          r.lanes = symNeighbor.lanes;
+          r.lanesForward = symNeighbor.lanesForward;
+          r.lanesBackward = symNeighbor.lanesBackward;
+          recalcRoadWidth(r);
+          smoothedLanesCount++;
+        }
+      }
+    }
+  }
+
+  // Pass 2: Unify mid-block continuation vertices (degree === 2 same-name bends) so width NEVER jumps mid-block!
+  for (const v of vertices) {
+    if (v.isBridge || v.degree !== 2) continue;
+    const adj = roadsByVertex.get(v.id) || [];
+    if (adj.length === 2 && adj[0].name === adj[1].name && adj[0].oneway === adj[1].oneway) {
+      const [a, b] = adj;
+      if (a.lanes !== b.lanes || a.lanesForward !== b.lanesForward) {
+        const keep = a.totalLen >= b.totalLen ? a : b;
+        const fix = keep === a ? b : a;
+        fix.lanes = keep.lanes;
+        fix.lanesForward = keep.lanesForward;
+        fix.lanesBackward = keep.lanesBackward;
+        recalcRoadWidth(fix);
+        smoothedLanesCount++;
+      }
+    }
+  }
+  console.log(`[Corridor Lane Smoothing] Smoothed ${smoothedLanesCount} jagged turn-bay / mid-block width jumps!`);
+
+  // Pass 3: Continuous Bridge Deck Elevation Propagation (eliminates roller-coaster ramps in Screenshot 2!)
+  const bridgeEndGrid = new SpatialGrid(25);
+  for (const r of roads) {
+    if (!r.bridge) continue;
+    const p0 = r.points[0];
+    const p1 = r.points[r.points.length - 1];
+    bridgeEndGrid.addPoint(p0.x, p0.z, { r, x: p0.x, z: p0.z });
+    bridgeEndGrid.addPoint(p1.x, p1.z, { r, x: p1.x, z: p1.z });
+  }
+  for (const r of roads) {
+    if (!r.bridge) continue;
+    const p0 = r.points[0];
+    const p1 = r.points[r.points.length - 1];
+    const startHasOtherBridge = bridgeEndGrid
+      .queryRadius(p0.x, p0.z, 10)
+      .some((e) => e.r !== r && Math.hypot(e.x - p0.x, e.z - p0.z) < 9.5);
+    const endHasOtherBridge = bridgeEndGrid
+      .queryRadius(p1.x, p1.z, 10)
+      .some((e) => e.r !== r && Math.hypot(e.x - p1.x, e.z - p1.z) < 9.5);
+    r.bridgeStartElev = startHasOtherBridge;
+    r.bridgeEndElev = endHasOtherBridge;
+  }
+
+  // Recompute vertex half-widths after lane smoothing so intersection aprons & setbacks match 100%!
+  for (const v of vertices) {
+    v.maxEwHalfW = 0;
+    v.maxNsHalfW = 0;
+  }
+  for (const r of roads) {
+    const sDx = r.points[1].x - r.points[0].x;
+    const sDz = r.points[1].z - r.points[0].z;
+    const eDx = r.points[r.points.length - 2].x - r.points[r.points.length - 1].x;
+    const eDz = r.points[r.points.length - 2].z - r.points[r.points.length - 1].z;
+    for (const [v, dx, dz] of [
+      [r.startV, sDx, sDz],
+      [r.endV, eDx, eDz],
+    ]) {
+      if (Math.abs(dx) >= Math.abs(dz)) v.maxEwHalfW = Math.max(v.maxEwHalfW, r.roadHalfW);
+      else v.maxNsHalfW = Math.max(v.maxNsHalfW, r.roadHalfW);
+    }
   }
 
   console.log(
@@ -1686,12 +1862,12 @@ async function main() {
   };
   const interIdToIdx = new Map(intersections.map((it, idx) => [it.id, idx]));
 
-  // flags bitfield on road[2]: bit 0 = oneway, bit 1 = bridge/overpass
+  // flags bitfield on road[2]: bit 0 = oneway, bit 1 = bridge/overpass, bit 2 = bridgeStartElevated, bit 3 = bridgeEndElevated
   // lanesPacked on road[3] (v: 5): (lanesForward << 4) | lanesBackward (preserves exact asymmetric 3+2 / 2+1 & 6-lane 3+3 splits!)
   const packedRoads = roads.map((r) => [
     internName(r.name),
     hwCode[r.highway],
-    (r.oneway ? 1 : 0) | (r.bridge ? 2 : 0),
+    (r.oneway ? 1 : 0) | (r.bridge ? 2 : 0) | (r.bridgeStartElev ? 4 : 0) | (r.bridgeEndElev ? 8 : 0),
     ((r.lanesForward & 0x0f) << 4) | (r.lanesBackward & 0x0f),
     r.speedLimitKmh,
     cwCode[r.cycleway],

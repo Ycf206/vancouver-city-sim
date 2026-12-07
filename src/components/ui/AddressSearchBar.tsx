@@ -143,7 +143,7 @@ export const AddressSearchBar: React.FC<AddressSearchBarProps> = ({
             setQuery(e.target.value);
             setOpen(true);
           }}
-          placeholder="搜尋溫哥華市地址 (e.g. Robson / Broadway)..."
+          placeholder="搜尋溫哥華市地址 (BC Geocoder)..."
           className="w-full pl-8 pr-7 py-1.5 rounded-xl bg-[#0f172a] border border-slate-600 text-xs text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-sky-400"
         />
         {searching || jumping ? (
@@ -175,7 +175,7 @@ export const AddressSearchBar: React.FC<AddressSearchBarProps> = ({
             className="px-2.5 py-1.5 border-b border-slate-700 flex items-center justify-between text-[10px] text-slate-300 sticky top-0 z-10"
             style={{ backgroundColor: '#131f36' }}
           >
-            <span>溫哥華市地址建議 (Property Addresses)</span>
+            <span>溫哥華市地址建議 (BC Address Geocoder)</span>
             <span className="text-sky-400 font-semibold">點擊跳轉 / 設導航</span>
           </div>
           {suggestions.length === 0 ? (
@@ -202,7 +202,7 @@ export const AddressSearchBar: React.FC<AddressSearchBarProps> = ({
                     <div className="text-[10px] text-slate-400 pl-4 flex items-center gap-2">
                       <span>{item.neighborhood}</span>
                       <span className="text-[9px] px-1.5 rounded bg-slate-800 text-slate-200">
-                        {item.source === 'vancouver_opendata' ? 'OpenData' : '溫哥華熱點'}
+                        {item.source === 'bc_geocoder' ? 'BC Geocoder' : '溫哥華熱點'}
                       </span>
                     </div>
                   </button>

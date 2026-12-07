@@ -4,6 +4,7 @@ import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, RigidBody } from '@react-three/rapier';
 import { IntersectionNode, RoadMapData, RoadSegment, RoadSignDef, Vec2 } from '../../types/map';
 import {
+  buildBridgeStructureGeometry,
   buildDrapedDecalQuad,
   buildIntersectionPolygonGeometry,
   buildRoadMeshGeometry,
@@ -155,6 +156,7 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     const swGoodGeoms: THREE.BufferGeometry[] = [];
     const swFairGeoms: THREE.BufferGeometry[] = [];
     const swPoorGeoms: THREE.BufferGeometry[] = [];
+    const bridgeStructGeoms: THREE.BufferGeometry[] = [];
     const intersectionGeoms: THREE.BufferGeometry[] = [];
 
     const crosswalkGeoms: THREE.BufferGeometry[] = [];
@@ -312,7 +314,10 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
       if (samples.length < 2) continue;
 
       const yOff = getRoadSurfaceYOffset(road);
-      const geom = buildRoadMeshGeometry(samples, width, yOff, hFn, Boolean(road.bridge));
+      const isBridge = Boolean(road.bridge);
+      const bStartElev = Boolean(road.bridgeStartElev);
+      const bEndElev = Boolean(road.bridgeEndElev);
+      const geom = buildRoadMeshGeometry(samples, width, yOff, hFn, isBridge, bStartElev, bEndElev);
       const texKey = `${road.highway}_${road.oneway}_${road.lanes}_${road.lanesForward}_${road.lanesBackward}_${(road.laneWidth || 3.4).toFixed(2)}_${road.cycleway}`;
       if (!roadGroups.has(texKey)) {
         roadGroups.set(texKey, {
@@ -330,8 +335,21 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
       }
       roadGroups.get(texKey)!.geoms.push(geom);
 
-      // Bridges/overpasses elevate overhead cleanly without dropping surface sidewalks or ground props onto streets below!
-      if (road.bridge) continue;
+      // Bridges/overpasses get clean grey concrete side-beams, Jersey barriers, underside soffit & ground piers!
+      if (isBridge) {
+        const isPierBlocked = (x: number, z: number) => spatial.isPointOnAnyRoad(x, z, 1.2);
+        const structG = buildBridgeStructureGeometry(
+          samples,
+          width,
+          yOff,
+          hFn,
+          bStartElev,
+          bEndElev,
+          isPierBlocked
+        );
+        if (structG.attributes.position) bridgeStructGeoms.push(structG);
+        continue;
+      }
 
       // Extrude Sidewalks strictly OUTSIDE curbs AND clip away wherever another road merges/crosses (fixes Screenshots 3 & 4!)
       const isSwBlocked = (x: number, z: number) => spatial.isPointOnAnyRoad(x, z, 0.3, road.id);
@@ -603,9 +621,11 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     const mergedSwGood = mergeBufferGeometries(swGoodGeoms);
     const mergedSwFair = mergeBufferGeometries(swFairGeoms);
     const mergedSwPoor = mergeBufferGeometries(swPoorGeoms);
+    const mergedBridgeStruct = mergeBufferGeometries(bridgeStructGeoms);
     swGoodGeoms.forEach((g) => g.dispose());
     swFairGeoms.forEach((g) => g.dispose());
     swPoorGeoms.forEach((g) => g.dispose());
+    bridgeStructGeoms.forEach((g) => g.dispose());
 
     for (const inter of activeInters) {
       const poly = buildIntersectionPolygonGeometry(inter, cornerMap.get(inter.id) || [], hFn);
@@ -673,6 +693,7 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
       mergedSwGood,
       mergedSwFair,
       mergedSwPoor,
+      mergedBridgeStruct,
       mergedIntersections,
       mergedCrosswalks,
       mergedStopLines,
@@ -799,6 +820,12 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
       {built.mergedSwPoor.attributes.position && (
         <mesh geometry={built.mergedSwPoor} receiveShadow castShadow>
           <meshStandardMaterial color="#8d8a84" roughness={0.97} />
+        </mesh>
+      )}
+
+      {built.mergedBridgeStruct.attributes.position && (
+        <mesh geometry={built.mergedBridgeStruct} receiveShadow castShadow>
+          <meshStandardMaterial color="#94a3b8" roughness={0.86} metalness={0.08} />
         </mesh>
       )}
 

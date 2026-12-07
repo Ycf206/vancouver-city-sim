@@ -57,7 +57,7 @@ export const SeatMirrorPanel: React.FC = () => {
                   : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800'
               }`}
             >
-              手動波 (1-5 + Shift離合)
+              手動波 (1-5 + Ctrl離合)
             </button>
           </div>
         </div>

@@ -14,7 +14,7 @@ import { latLngToMeters, VANCOUVER_ORIGIN } from '../utils/geoProjection';
 import { isInsideCityOfVancouver } from '../utils/vancouverBoundary';
 
 /**
- * All 11 City of Vancouver Open Data v2.1 endpoints (incl. Sidewalk Condition Rating + Property Addresses)
+ * City of Vancouver Open Data v2.1 + Official BC Address Geocoder endpoints
  */
 export const VANCOUVER_OPENDATA_ENDPOINTS = {
   publicStreets: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/public-streets/records',
@@ -27,7 +27,7 @@ export const VANCOUVER_OPENDATA_ENDPOINTS = {
   rightOfWayWidths: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/right-of-way-widths/records',
   elevationContours: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/elevation-contour-lines-1-metre-contours/records',
   sidewalkConditionRating: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/sidewalk-condition-rating/records',
-  propertyAddresses: 'https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/property-addresses/records',
+  bcAddressGeocoder: 'https://geocoder.api.gov.bc.ca/addresses.json',
 } as const;
 
 interface CityTurnRestrictionEntry {
@@ -61,7 +61,7 @@ export interface AddressSuggestion {
   fullAddress: string;
   neighborhood: string;
   latLng: LatLng;
-  source: 'vancouver_opendata' | 'preset_landmark';
+  source: 'bc_geocoder' | 'preset_landmark';
 }
 
 export const VANCOUVER_SYNC_AREAS: VancouverAreaPreset[] = [
@@ -209,13 +209,35 @@ interface OverpassResponse {
   }>;
 }
 
+interface BCGeocoderFeature {
+  type?: string;
+  geometry?: {
+    type?: string;
+    coordinates?: [number, number];
+  };
+  properties?: {
+    fullAddress?: string;
+    siteName?: string;
+    civicNumber?: string | number;
+    streetName?: string;
+    localityName?: string;
+    matchPrecision?: string;
+    score?: number;
+  };
+}
+
+interface BCGeocoderResponse {
+  features?: BCGeocoderFeature[];
+}
+
 /**
- * Live autocomplete search backed by City of Vancouver Open Data `property-addresses/records`
- * merged with curated Vancouver ICBC / Kitsilano / Downtown suggestions for instant feedback.
+ * Live autocomplete search backed by the official Province of BC Address Geocoder API
+ * strictly scoped to City of Vancouver ONLY (`localities=Vancouver` + exact localityName & polygon guard),
+ * excluding North Vancouver, West Vancouver, Burnaby, Richmond, and UBC/UEL.
  */
 export async function searchVancouverAddresses(rawQuery: string): Promise<AddressSuggestion[]> {
   const q = rawQuery.trim();
-  if (!q) return VANCOUVER_LANDMARK_ADDRESSES.slice(0, 6);
+  if (!q) return VANCOUVER_LANDMARK_ADDRESSES.slice(0, 7);
 
   const lower = q.toLowerCase();
   const localMatches = VANCOUVER_LANDMARK_ADDRESSES.filter(
@@ -224,35 +246,53 @@ export async function searchVancouverAddresses(rawQuery: string): Promise<Addres
       item.neighborhood.toLowerCase().includes(lower)
   );
 
-  // Query official City of Vancouver property-addresses v2.1 API
   const safeQ = q.replace(/['"\\]/g, ' ').trim();
-  const where = encodeURIComponent(`search(full_address, '${safeQ}')`);
-  const url = `${VANCOUVER_OPENDATA_ENDPOINTS.propertyAddresses}?where=${where}&limit=8`;
-  const data = await fetchJsonSafe<OpenDataResponse>(url, 5500);
+  const params = new URLSearchParams({
+    addressString: safeQ,
+    localities: 'Vancouver',
+    autoComplete: 'true',
+    maxResults: '10',
+    echo: 'false',
+    outputSRS: '4326',
+  });
+  const url = `${VANCOUVER_OPENDATA_ENDPOINTS.bcAddressGeocoder}?${params.toString()}`;
+  const data = await fetchJsonSafe<BCGeocoderResponse>(url, 5500);
 
   const remoteMatches: AddressSuggestion[] = [];
-  if (data?.results) {
-    data.results.forEach((rec, idx) => {
-      const gp = rec.geo_point_2d as { lat?: number; lon?: number } | undefined;
-      if (!gp || typeof gp.lat !== 'number' || typeof gp.lon !== 'number') return;
-      // Strictly exclude any address outside City of Vancouver (no North Van, Richmond, Burnaby)
-      if (!isInsideCityOfVancouver(gp.lat, gp.lon)) return;
-      const civic = String(rec.civic_number || '').trim();
-      const street = String(rec.std_street || rec.street_name || '').trim();
-      const full = String(rec.full_address || `${civic} ${street}`).trim();
-      if (!full) return;
-      const area = String(rec.geo_local_area || 'Vancouver, BC');
+  if (data?.features) {
+    data.features.forEach((feat, idx) => {
+      const coords = feat.geometry?.coordinates;
+      const props = feat.properties;
+      if (!coords || coords.length < 2 || !props) return;
+      const [lng, lat] = coords;
+      if (typeof lat !== 'number' || typeof lng !== 'number') return;
+
+      // Double-guard: strictly City of Vancouver ONLY (reject Burnaby, Richmond, North Van, West Van, UEL)
+      const locality = String(props.localityName || '').trim().toLowerCase();
+      if (locality !== 'vancouver') return;
+      if (!isInsideCityOfVancouver(lat, lng)) return;
+
+      const rawFull = String(props.fullAddress || '').trim();
+      const cleanedFull = rawFull.replace(/,\s*Vancouver,\s*BC$/i, '').replace(/,\s*BC$/i, '').trim();
+      if (!cleanedFull) return;
+
+      const site = String(props.siteName || '').trim();
+      const displayAddress =
+        site && !cleanedFull.toLowerCase().includes(site.toLowerCase())
+          ? `${cleanedFull} (${site})`
+          : cleanedFull;
+
       remoteMatches.push({
-        id: `cov_addr_${idx}_${civic}_${street}`,
-        fullAddress: full,
-        neighborhood: area,
-        latLng: { lat: gp.lat, lng: gp.lon },
-        source: 'vancouver_opendata',
+        id: `bc_geo_${idx}_${lat.toFixed(5)}_${lng.toFixed(5)}`,
+        fullAddress: displayAddress,
+        neighborhood: 'Vancouver, BC',
+        latLng: { lat, lng },
+        source: 'bc_geocoder',
       });
     });
   }
 
-  // Deduplicate & merge (remote official Vancouver OpenData + local landmarks)
+  // Deduplicate & merge (official BC Address Geocoder + curated Vancouver landmarks)
   const combined = [...remoteMatches, ...localMatches];
   const seen = new Set<string>();
   return combined

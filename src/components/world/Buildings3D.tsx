@@ -23,13 +23,14 @@ interface BuildingColliderBox {
   w: number;
   totalH: number;
   d: number;
+  rotY: number;
 }
 
-const STREAM_RADIUS = 385;
+const STREAM_RADIUS = 440;
 const RECHUNK_DIST = 145;
 const TILE_SIZE = 1000;
 
-// Module-level cache of ALL 149,566 real BuildingFootprint 1km x 1km tiles (shared with WorldMapModal & PlayerVehicle collisions!)
+// Module-level cache of ALL 153,301 real oriented BuildingFootprint 1km x 1km tiles (shared with WorldMapModal & PlayerVehicle!)
 let availableTilesSet: Set<string> | null = null;
 let indexFetchPromise: Promise<Set<string>> | null = null;
 const loadedTileCache = new Map<string, BuildingFootprint[]>();
@@ -37,6 +38,11 @@ const inflightTiles = new Map<string, Promise<BuildingFootprint[]>>();
 
 export interface LoadedBuildingAABB {
   id: string;
+  cx: number;
+  cz: number;
+  halfW: number;
+  halfD: number;
+  rotY: number;
   minX: number;
   maxX: number;
   minZ: number;
@@ -67,15 +73,49 @@ async function loadRealBuildingTile(tileKey: string): Promise<BuildingFootprint[
 
   const p = fetch(`/maps/buildings/${tileKey}.json`)
     .then((r) => (r.ok ? r.json() : []))
-    .then((tuples: Array<[number, number, number, number, number, number]>) => {
+    .then((tuples: Array<number[]>) => {
       const unpacked = unpackBuildingTuples(tuples, `tb_${tileKey}`);
-      const aabbs: LoadedBuildingAABB[] = tuples.map((t, i) => ({
-        id: `tb_${tileKey}_${i}`,
-        minX: t[0],
-        minZ: t[1],
-        maxX: t[2],
-        maxZ: t[3],
-      }));
+      const aabbs: LoadedBuildingAABB[] = tuples.map((t, i) => {
+        if (t.length >= 7) {
+          const cx = t[0];
+          const cz = t[1];
+          const halfW = t[2] * 0.5;
+          const halfD = t[3] * 0.5;
+          const rotY = t[4];
+          const c = Math.abs(Math.cos(rotY));
+          const s = Math.abs(Math.sin(rotY));
+          const ex = halfW * c + halfD * s;
+          const ez = halfW * s + halfD * c;
+          return {
+            id: `tb_${tileKey}_${i}`,
+            cx,
+            cz,
+            halfW,
+            halfD,
+            rotY,
+            minX: cx - ex,
+            maxX: cx + ex,
+            minZ: cz - ez,
+            maxZ: cz + ez,
+          };
+        }
+        const cx = (t[0] + t[2]) * 0.5;
+        const cz = (t[1] + t[3]) * 0.5;
+        const halfW = Math.max(1.3, (t[2] - t[0]) * 0.5);
+        const halfD = Math.max(1.3, (t[3] - t[1]) * 0.5);
+        return {
+          id: `tb_${tileKey}_${i}`,
+          cx,
+          cz,
+          halfW,
+          halfD,
+          rotY: 0,
+          minX: t[0],
+          minZ: t[1],
+          maxX: t[2],
+          maxZ: t[3],
+        };
+      });
       loadedTileCache.set(tileKey, unpacked);
       loadedTileAABBs.set(tileKey, aabbs);
       inflightTiles.delete(tileKey);
@@ -218,8 +258,9 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
           if (!tileBldgs) continue;
           for (let i = 0; i < tileBldgs.length; i++) {
             const b = tileBldgs[i];
-            const p0 = b.polygon[0];
-            if (p0 && Math.hypot(p0.x - chunkCenter.x, p0.z - chunkCenter.z) <= STREAM_RADIUS) {
+            const bx = b.center?.x ?? b.polygon[0]?.x ?? 0;
+            const bz = b.center?.z ?? b.polygon[0]?.z ?? 0;
+            if (Math.hypot(bx - chunkCenter.x, bz - chunkCenter.z) <= STREAM_RADIUS) {
               chunkBuildings.push(b);
             }
           }
@@ -231,14 +272,14 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
         chunkBuildings = spatial.queryBuildingsInRadius(chunkCenter.x, chunkCenter.z, STREAM_RADIUS);
       }
 
-      // Render ALL real buildings in the active 385m neighborhood (merged into just 4 GPU draw calls!)
-      if (chunkBuildings.length > 2600) {
+      // Render ALL dense real BuildingFootprint structures in the active 440m neighborhood (only 4 GPU draw calls!)
+      if (chunkBuildings.length > 3800) {
         chunkBuildings.sort((a, b) => {
-          const da = Math.hypot((a.polygon[0]?.x ?? 0) - chunkCenter.x, (a.polygon[0]?.z ?? 0) - chunkCenter.z);
-          const db = Math.hypot((b.polygon[0]?.x ?? 0) - chunkCenter.x, (b.polygon[0]?.z ?? 0) - chunkCenter.z);
+          const da = Math.hypot((a.center?.x ?? a.polygon[0]?.x ?? 0) - chunkCenter.x, (a.center?.z ?? a.polygon[0]?.z ?? 0) - chunkCenter.z);
+          const db = Math.hypot((b.center?.x ?? b.polygon[0]?.x ?? 0) - chunkCenter.x, (b.center?.z ?? b.polygon[0]?.z ?? 0) - chunkCenter.z);
           return da - db;
         });
-        chunkBuildings = chunkBuildings.slice(0, 2600);
+        chunkBuildings = chunkBuildings.slice(0, 3800);
       }
     } else {
       chunkBuildings = mapData.buildings;
@@ -252,19 +293,38 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
     const colliders: BuildingColliderBox[] = [];
 
     for (const b of chunkBuildings) {
-      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity, minElev = Infinity;
-      for (const p of b.polygon) {
-        if (p.x < minX) minX = p.x;
-        if (p.x > maxX) maxX = p.x;
-        if (p.z < minZ) minZ = p.z;
-        if (p.z > maxZ) maxZ = p.z;
-        const h = getTerrainHeight(p.x, p.z, mode, slopeMult);
-        if (h < minElev) minElev = h;
+      let minElev = Infinity;
+      let cx: number;
+      let cz: number;
+      let w: number;
+      let d: number;
+      const rotY = b.rotY ?? 0;
+
+      if (b.center && b.width && b.depth) {
+        cx = b.center.x;
+        cz = b.center.z;
+        w = Math.max(2.6, b.width);
+        d = Math.max(2.6, b.depth);
+        for (const p of b.polygon) {
+          const h = getTerrainHeight(p.x, p.z, mode, slopeMult);
+          if (h < minElev) minElev = h;
+        }
+      } else {
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+        for (const p of b.polygon) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.z < minZ) minZ = p.z;
+          if (p.z > maxZ) maxZ = p.z;
+          const h = getTerrainHeight(p.x, p.z, mode, slopeMult);
+          if (h < minElev) minElev = h;
+        }
+        cx = (minX + maxX) / 2;
+        cz = (minZ + maxZ) / 2;
+        w = Math.max(3, maxX - minX);
+        d = Math.max(3, maxZ - minZ);
       }
-      const cx = (minX + maxX) / 2;
-      const cz = (minZ + maxZ) / 2;
-      const w = Math.max(3, maxX - minX);
-      const d = Math.max(3, maxZ - minZ);
+
       const baseElev = Number.isFinite(minElev) ? minElev - 2.4 : -2.4;
       const totalH = b.height + 2.8;
 
@@ -273,6 +333,7 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
       for (let i = 0; i < uv.count; i++) {
         uv.setXY(i, uv.getX(i) * (w / 10), uv.getY(i) * (totalH / 9));
       }
+      if (Math.abs(rotY) > 0.005) box.rotateY(rotY);
       box.translate(cx, baseElev + totalH / 2, cz);
 
       const groupKey = `${b.style}_${b.color}`;
@@ -282,6 +343,7 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
       groups.get(groupKey)!.geoms.push(box);
 
       const roof = new THREE.BoxGeometry(w * 0.96, 0.2, d * 0.96);
+      if (Math.abs(rotY) > 0.005) roof.rotateY(rotY);
       roof.translate(cx, baseElev + totalH + 0.1, cz);
       roofGeoms.push(roof);
 
@@ -294,6 +356,7 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
         w,
         totalH,
         d,
+        rotY,
       });
     }
 
@@ -368,6 +431,7 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
           key={c.id}
           type="fixed"
           position={[c.cx, c.baseElev + c.totalH / 2, c.cz]}
+          rotation={[0, c.rotY, 0]}
           onCollisionEnter={() => registerCollision(c.name)}
         >
           <CuboidCollider args={[c.w / 2, c.totalH / 2, c.d / 2]} />

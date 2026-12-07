@@ -820,6 +820,28 @@ export const DrivingHUD: React.FC = () => {
                   style={{ left: `calc(${50 + steerNormPct}% - 5px)` }}
                 />
               </div>
+
+              <div className="mt-1 flex items-center justify-between gap-1 text-[9px] font-mono">
+                <span
+                  className={`px-1 rounded ${
+                    telemetry.throttle > 0.1
+                      ? 'bg-emerald-500/30 text-emerald-300 font-bold'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  Shift 油門
+                </span>
+                <span
+                  className={`px-1 rounded ${
+                    telemetry.brake > 0.1
+                      ? 'bg-rose-500/35 text-rose-300 font-bold'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  Space 剎車
+                </span>
+                <span className="text-slate-500">A/D 轉向</span>
+              </div>
             </div>
           </div>
 
@@ -838,7 +860,10 @@ export const DrivingHUD: React.FC = () => {
               {(telemetry.transmission === 'auto' ? AUTO_GEARS : MANUAL_GEARS).map((g) => (
                 <button
                   key={g}
-                  onClick={() => setGear(g)}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setGear(g);
+                  }}
                   className={`w-7 h-7 rounded-lg font-mono text-xs font-extrabold transition ${
                     telemetry.gear === g
                       ? g === 'R'
@@ -855,15 +880,18 @@ export const DrivingHUD: React.FC = () => {
             </div>
 
             <button
-              onClick={toggleHandbrake}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                toggleHandbrake();
+              }}
               className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition ${
                 telemetry.handbrake
                   ? 'bg-rose-600 border-rose-400 text-white shadow'
                   : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
               }`}
-              title="手掣 (Space)"
+              title="手掣 (按 B)"
             >
-              (P) 手掣
+              (P) 手掣 [B]
             </button>
           </div>
         </div>

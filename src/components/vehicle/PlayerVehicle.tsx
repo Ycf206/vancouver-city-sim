@@ -183,7 +183,9 @@ export const PlayerVehicle: React.FC = () => {
       } else if (code === 'KeyH') {
         store.setTurnSignal('hazard');
       } else if (code === 'Space') {
+        // Spacebar = Foot Brake Pedal (prevent button activation / page scroll)
         e.preventDefault();
+      } else if (code === 'KeyB') {
         store.toggleHandbrake();
       } else if (code === 'Tab') {
         e.preventDefault();
@@ -232,6 +234,9 @@ export const PlayerVehicle: React.FC = () => {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && !isTypingInInput(e.target)) {
+        e.preventDefault();
+      }
       keysRef.current[e.code] = false;
     };
 
@@ -378,13 +383,14 @@ export const PlayerVehicle: React.FC = () => {
     const desiredY = terrain.height + 0.66;
     const vy = THREE.MathUtils.clamp((desiredY - pos.y) * 18, -10, 10);
 
-    // 3) SMOOTHED PEDALS & PROGRESSIVE SPEED-SENSITIVE STEERING!
+    // 3) REAL-PEDAL CONTROLS: Shift = Gas Pedal, Spacebar = Foot Brake, A/D (←/→) = Steering ONLY, Ctrl = Manual Clutch!
+    // (W/S and ↑/↓ are intentionally decoupled from throttle/brake!)
     const t = store.telemetry;
-    const rawThrottle = keys['KeyW'] || keys['ArrowUp'] ? 1 : 0;
-    const rawBrake = keys['KeyS'] || keys['ArrowDown'] ? 1 : 0;
+    const rawThrottle = keys['ShiftLeft'] || keys['ShiftRight'] ? 1 : 0;
+    const rawBrake = keys['Space'] ? 1 : 0;
     const steerLeft = keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0;
     const steerRight = keys['KeyD'] || keys['ArrowRight'] ? 1 : 0;
-    const clutch = keys['ShiftLeft'] || keys['ShiftRight'] ? 1 : 0;
+    const clutch = keys['ControlLeft'] || keys['ControlRight'] ? 1 : 0;
     if (rawThrottle > 0 || rawBrake > 0) phys.userEngaged = true;
 
     phys.throttleSmooth = THREE.MathUtils.lerp(phys.throttleSmooth, rawThrottle, 1 - Math.exp(-8.5 * dt));
@@ -518,7 +524,7 @@ export const PlayerVehicle: React.FC = () => {
             itemKey: 'rp_shifting',
             titleZh: `手波死火 (Engine Stalled in Gear ${mg})`,
             titleEn: 'Engine Stall / Improper Shifting',
-            tipZh: '手波起步需用 1 波並配合半離合 (Shift) 與輕踏油門 (W)；按 K 可重新著車。',
+            tipZh: '手波起步需用 1 波並配合半離合 (Ctrl) 與輕踏油門 (Shift)；按 K 可重新著車。',
             severity: 'minor',
           });
         }
@@ -596,7 +602,7 @@ export const PlayerVehicle: React.FC = () => {
         }
       }
 
-      // B) Direct Geometric Solid Guard against ALL 149,566 Real BuildingFootprint AABBs (zero pass-through!)
+      // B) Direct Geometric Solid Guard against ALL 153,301 Real Oriented BuildingFootprint OBBs (zero pass-through!)
       const bldgBoxes =
         store.activeMap.id === 'vancouver-city-full'
           ? queryLoadedBuildingAABBs(nextX - 24, nextZ - 24, nextX + 24, nextZ + 24)
@@ -608,7 +614,18 @@ export const PlayerVehicle: React.FC = () => {
                 if (p.z < minZ) minZ = p.z;
                 if (p.z > maxZ) maxZ = p.z;
               }
-              return { id: b.id, minX, maxX, minZ, maxZ };
+              return {
+                id: b.id,
+                cx: b.center?.x ?? (minX + maxX) * 0.5,
+                cz: b.center?.z ?? (minZ + maxZ) * 0.5,
+                halfW: (b.width ?? Math.max(2.6, maxX - minX)) * 0.5,
+                halfD: (b.depth ?? Math.max(2.6, maxZ - minZ)) * 0.5,
+                rotY: b.rotY ?? 0,
+                minX,
+                maxX,
+                minZ,
+                maxZ,
+              };
             });
 
       const carRadius = 0.96;
@@ -620,32 +637,41 @@ export const PlayerVehicle: React.FC = () => {
       let hitSolidLabel: string | null = null;
       for (let bi = 0; bi < bldgBoxes.length; bi++) {
         const box = bldgBoxes[bi];
+        const cosT = Math.cos(box.rotY);
+        const sinT = -Math.sin(box.rotY);
         for (let ci = 0; ci < 2; ci++) {
           const [cx, cz] = carCenters[ci];
-          const clampedX = Math.max(box.minX, Math.min(box.maxX, cx));
-          const clampedZ = Math.max(box.minZ, Math.min(box.maxZ, cz));
-          const dx = cx - clampedX;
-          const dz = cz - clampedZ;
-          const distSq = dx * dx + dz * dz;
+          // Transform circle center into building's exact oriented local frame (u, v)
+          const rdx = cx - box.cx;
+          const rdz = cz - box.cz;
+          const u = rdx * cosT + rdz * sinT;
+          const v = -rdx * sinT + rdz * cosT;
+          const clampedU = Math.max(-box.halfW, Math.min(box.halfW, u));
+          const clampedV = Math.max(-box.halfD, Math.min(box.halfD, v));
+          const du = u - clampedU;
+          const dv = v - clampedV;
+          const distSq = du * du + dv * dv;
           if (distSq < carRadius * carRadius) {
             const dist = Math.sqrt(distSq);
-            let nx = 0;
-            let nz = 0;
+            let nu = 0;
+            let nv = 0;
             if (dist > 1e-4) {
-              nx = dx / dist;
-              nz = dz / dist;
+              nu = du / dist;
+              nv = dv / dist;
             } else {
-              // Inside box fallback: push out nearest edge
-              const dL = Math.abs(cx - box.minX);
-              const dR = Math.abs(box.maxX - cx);
-              const dT = Math.abs(cz - box.minZ);
-              const dB = Math.abs(box.maxZ - cz);
+              const dL = u + box.halfW;
+              const dR = box.halfW - u;
+              const dT = v + box.halfD;
+              const dB = box.halfD - v;
               const m = Math.min(dL, dR, dT, dB);
-              if (m === dL) nx = -1;
-              else if (m === dR) nx = 1;
-              else if (m === dT) nz = -1;
-              else nz = 1;
+              if (m === dL) nu = -1;
+              else if (m === dR) nu = 1;
+              else if (m === dT) nv = -1;
+              else nv = 1;
             }
+            // Transform pushout normal back to world XZ
+            const nx = nu * cosT - nv * sinT;
+            const nz = nu * sinT + nv * cosT;
             const pen = carRadius - dist;
             const intoWall = -(vx * nx + vz * nz);
             if (intoWall > 0) {
@@ -938,7 +964,7 @@ export const PlayerVehicle: React.FC = () => {
         const evalDt = phys.syncTimer;
         phys.syncTimer = 0;
         const t = store.telemetry;
-        const clutch = keys['ShiftLeft'] || keys['ShiftRight'] ? 1 : 0;
+        const clutch = keys['ControlLeft'] || keys['ControlRight'] ? 1 : 0;
 
         const telemetryPatch: Partial<typeof t> = {
           x: pos.x,

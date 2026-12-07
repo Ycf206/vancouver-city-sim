@@ -173,7 +173,7 @@ export const SettingsModal: React.FC = () => {
                           : 'bg-slate-900 border-slate-700 text-slate-400'
                       }`}
                     >
-                      手動波 (1-5 + Shift)
+                      手動波 (1-5 + Ctrl離合)
                     </button>
                   </div>
                 </div>
@@ -387,10 +387,14 @@ export const SettingsModal: React.FC = () => {
 
           {tab === 'keys' && (
             <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 grid grid-cols-2 gap-y-2.5 gap-x-4 text-xs">
-              <span className="text-slate-400">油門 / 煞車</span>
-              <span className="font-mono text-white font-semibold">W / S 或 ↑ / ↓</span>
-              <span className="text-slate-400">左右轉向</span>
+              <span className="text-slate-400">油門 (D 波前進 · R 波倒車)</span>
+              <span className="font-mono text-emerald-300 font-bold">Shift (左/右 Shift)</span>
+              <span className="text-slate-400">腳掣剎車 (Foot Brake)</span>
+              <span className="font-mono text-rose-300 font-bold">Spacebar (空白鍵)</span>
+              <span className="text-slate-400">左右轉向 (W/S 不加速不煞車)</span>
               <span className="font-mono text-white font-semibold">A / D 或 ← / →</span>
+              <span className="text-slate-400">手掣 (Handbrake)</span>
+              <span className="font-mono text-amber-300 font-bold">B</span>
               <span className="text-slate-400">左 / 右指揮燈 / 死火燈</span>
               <span className="font-mono text-amber-300 font-bold">Q (左) · E (右) · H (死火燈)</span>
               <span className="text-slate-400">三方盲點觀察 (按住)</span>
@@ -402,9 +406,7 @@ export const SettingsModal: React.FC = () => {
               <span className="text-slate-400">轉波 (自動 P/R/N/D 或手波 1-5)</span>
               <span className="font-mono text-white">1 / 2 / 3 / 4 或 F / G</span>
               <span className="text-slate-400">手波離合器 / 死火著車</span>
-              <span className="font-mono text-white">Shift 離合 · K 重新著車</span>
-              <span className="text-slate-400">手掣 (Handbrake)</span>
-              <span className="font-mono text-white">Space</span>
+              <span className="font-mono text-white">Ctrl 離合 · K 重新著車</span>
               <span className="text-slate-400">切換視角 / 後視鏡 / 重設起點</span>
               <span className="font-mono text-white">V (視角) · M (開關鏡) · R (重設)</span>
             </div>

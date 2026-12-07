@@ -43,7 +43,7 @@ interface PackedCityMap {
   bikewayLines?: Array<number[]>;
   crosswalks?: Array<[number, number, string]>;
   schools?: Array<[number, number, string]>;
-  buildings?: Array<[number, number, number, number, number, number]>;
+  buildings?: Array<number[]>;
   elevationGrid?: ElevationGrid | null;
   meta?: {
     fetchedAt?: string;
@@ -79,11 +79,47 @@ export const BLDG_STYLES: Array<{ style: BuildingFootprint['style']; color: stri
 ];
 
 export function unpackBuildingTuples(
-  tuples: Array<[number, number, number, number, number, number]>,
+  tuples: Array<number[]>,
   prefix: string
 ): BuildingFootprint[] {
   return tuples.map((b, idx) => {
+    if (b.length >= 7) {
+      // Oriented 7-tuple: [cx, cz, width, depth, rotY, height, styleIdx]
+      const cx = b[0];
+      const cz = b[1];
+      const w = b[2];
+      const d = b[3];
+      const rotY = b[4];
+      const height = b[5];
+      const look = BLDG_STYLES[b[6]] ?? BLDG_STYLES[0];
+      const hw = w * 0.5;
+      const hd = d * 0.5;
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
+      // Three.js rotateY(rotY): x' = lx*cosR + lz*sinR, z' = -lx*sinR + lz*cosR
+      const corner = (lx: number, lz: number): Vec2 => ({
+        x: cx + lx * cosR + lz * sinR,
+        z: cz - lx * sinR + lz * cosR,
+      });
+      return {
+        id: `${prefix}_${idx}`,
+        polygon: [corner(-hw, -hd), corner(hw, -hd), corner(hw, hd), corner(-hw, hd)],
+        center: { x: cx, z: cz },
+        width: w,
+        depth: d,
+        rotY,
+        height,
+        style: look.style,
+        color: look.color,
+      };
+    }
+
+    // Legacy axis-aligned 6-tuple: [minX, minZ, maxX, maxZ, height, styleIdx]
     const look = BLDG_STYLES[b[5]] ?? BLDG_STYLES[0];
+    const cx = (b[0] + b[2]) * 0.5;
+    const cz = (b[1] + b[3]) * 0.5;
+    const w = Math.max(2.6, b[2] - b[0]);
+    const d = Math.max(2.6, b[3] - b[1]);
     return {
       id: `${prefix}_${idx}`,
       polygon: [
@@ -92,6 +128,10 @@ export function unpackBuildingTuples(
         { x: b[2], z: b[3] },
         { x: b[0], z: b[3] },
       ],
+      center: { x: cx, z: cz },
+      width: w,
+      depth: d,
+      rotY: 0,
       height: b[4],
       style: look.style,
       color: look.color,
@@ -144,6 +184,8 @@ export function unpackCityMap(raw: unknown): RoadMapData {
     const flags = r[2];
     const oneway = (flags & 1) !== 0;
     const bridge = (flags & 2) !== 0;
+    const bridgeStartElev = (flags & 4) !== 0;
+    const bridgeEndElev = (flags & 8) !== 0;
     let lanes: number;
     let lanesForward: number;
     let lanesBackward: number;
@@ -173,6 +215,8 @@ export function unpackCityMap(raw: unknown): RoadMapData {
       highway,
       oneway,
       bridge,
+      bridgeStartElev,
+      bridgeEndElev,
       lanes,
       lanesForward,
       lanesBackward,

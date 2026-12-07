@@ -9,6 +9,9 @@ dist-ssr/
 .wrangler/
 .wrangler-dryrun/
 
+# Large raw >100MB GeoJSON kept locally in workspace (compiled into public/maps/buildings/*.json for GitHub/Cloudflare)
+data/sources/BuildingFootprint.geojson
+
 # Local env & secrets
 .env
 .env.local

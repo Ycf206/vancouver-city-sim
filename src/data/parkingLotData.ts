@@ -98,7 +98,7 @@ export const PARKING_BAYS: ParkingBayDef[] = [
     instructions: [
       '1. 開右指揮燈 (E)，駛上真實 7.5% 上斜坡道並停靠右側路邊 ≤ 30cm 內',
       '2. 上斜有路邊石 (Uphill with Curb)：按住 A 將前輪向左扭離路邊！',
-      '3. 轉入 P 波並拉緊手掣 (Space)，確保溜車時前輪會頂住路邊石',
+      '3. 轉入 P 波並拉緊手掣 (按 B)，確保溜車時前輪會頂住路邊石',
       '4. 系統會即時檢查你的前輪轉向角度與手掣狀態',
     ],
     center: { x: 24, z: 18 },

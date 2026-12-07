@@ -245,8 +245,8 @@ export const WorldMapModal: React.FC = () => {
     }
     ctx.stroke();
 
-    // 1. ALL Real BuildingFootprint Buildings (streamed from 137 1km tiles when zoomed in < 2.6km!)
-    if (viewMetersW < 2600) {
+    // 1. ALL 153,301 Real Oriented BuildingFootprint Buildings (streamed from 137 1km tiles when zoomed in < 3.4km!)
+    if (viewMetersW < 3400) {
       if (activeMap.id === 'vancouver-city-full') {
         ensureBuildingTilesForBounds(viewMinX, viewMinZ, viewMaxX, viewMaxZ).then((loadedNew) => {
           if (loadedNew) setBldgTileTick((t) => t + 1);
@@ -256,15 +256,25 @@ export const WorldMapModal: React.FC = () => {
           ctx.fillStyle = '#1b2940';
           ctx.strokeStyle = '#2d4160';
           ctx.lineWidth = 0.65;
+          const strokeDetail = viewMetersW < 1200;
           for (let i = 0; i < tileBldgs.length; i++) {
             const b = tileBldgs[i];
-            const [sx0, sy0] = worldToScreen(b.minX, b.minZ);
-            const [sx1, sy1] = worldToScreen(b.maxX, b.maxZ);
-            const bw = sx1 - sx0;
-            const bh = sy1 - sy0;
-            if (bw < 0.8 && bh < 0.8) continue;
-            ctx.fillRect(sx0, sy0, bw, bh);
-            if (viewMetersW < 1100) ctx.strokeRect(sx0, sy0, bw, bh);
+            const bw = b.halfW * 2 * pxPerMeter;
+            const bh = b.halfD * 2 * pxPerMeter;
+            if (bw < 0.7 && bh < 0.7) continue;
+            if (Math.abs(b.rotY) > 0.015) {
+              const [scx, scy] = worldToScreen(b.cx, b.cz);
+              ctx.save();
+              ctx.translate(scx, scy);
+              ctx.rotate(-b.rotY);
+              ctx.fillRect(-bw * 0.5, -bh * 0.5, bw, bh);
+              if (strokeDetail) ctx.strokeRect(-bw * 0.5, -bh * 0.5, bw, bh);
+              ctx.restore();
+            } else {
+              const [sx0, sy0] = worldToScreen(b.minX, b.minZ);
+              ctx.fillRect(sx0, sy0, bw, bh);
+              if (strokeDetail) ctx.strokeRect(sx0, sy0, bw, bh);
+            }
           }
         }
       } else if (activeMap.buildings.length > 0) {

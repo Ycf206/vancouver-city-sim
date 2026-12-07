@@ -36,6 +36,10 @@ export interface RoadSegment {
   turnArrows?: ('left' | 'straight' | 'right')[];
   /** True if segment is a grade-separated bridge deck / viaduct / overpass elevated above surface streets */
   bridge?: boolean;
+  /** True if bridge start endpoint connects to another elevated bridge deck (continuous flat span) */
+  bridgeStartElev?: boolean;
+  /** True if bridge end endpoint connects to another elevated bridge deck (continuous flat span) */
+  bridgeEndElev?: boolean;
   /** Official City of Vancouver sidewalk condition rating matched spatially to left/right curb */
   leftSidewalkCondition?: 'good' | 'fair' | 'poor';
   rightSidewalkCondition?: 'good' | 'fair' | 'poor';
@@ -89,6 +93,11 @@ export interface BuildingFootprint {
   name?: string;
   /** Polygon footprint in 3D meters */
   polygon: Vec2[];
+  /** Optional oriented bounding box parameters for exact rotated Downtown/Vancouver footprints */
+  center?: Vec2;
+  width?: number;
+  depth?: number;
+  rotY?: number;
   height: number;
   style: 'glass' | 'brick' | 'concrete' | 'wood_vancouver';
   color: string;
