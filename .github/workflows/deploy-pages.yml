@@ -1,4 +1,4 @@
-name: Build & Deploy to Cloudflare Pages
+name: Build & Deploy Vancouver Driving Sim
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  deploy:
+  build-and-deploy:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -30,10 +30,37 @@ jobs:
           VITE_TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
         run: npm run build
 
-      - name: Deploy to Cloudflare Pages
-        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+      - name: Check Cloudflare Credentials
+        id: cf_check
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TOMTOM_KEY: ${{ secrets.TOMTOM_API_KEY }}
+        run: |
+          if [ -n "$CF_API_TOKEN" ] && [ -n "$CF_ACCOUNT_ID" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "CLOUDFLARE_API_TOKEN/ACCOUNT_ID not set in GitHub Secrets — build check succeeded (Cloudflare Git integration handles auto-deploy)."
+          fi
+          if [ -n "$TOMTOM_KEY" ]; then
+            echo "has_tomtom=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_tomtom=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy to Cloudflare Workers
+        if: steps.cf_check.outputs.deploy == 'true'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy dist --project-name=vancouver-driving-sim --branch=main
+          command: deploy
+
+      - name: Sync TOMTOM_API_KEY Secret to Cloudflare Worker
+        if: steps.cf_check.outputs.deploy == 'true' && steps.cf_check.outputs.has_tomtom == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
+        run: printf '%s' "$TOMTOM_API_KEY" | npx wrangler secret put TOMTOM_API_KEY

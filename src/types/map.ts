@@ -1,4 +1,4 @@
-export type SimMode = 'vancouver' | 'tester' | 'parking';
+export type SimMode = 'vancouver' | 'freedrive' | 'tester' | 'parking';
 
 export type RoadClass = 'primary' | 'secondary' | 'tertiary' | 'residential' | 'oneway';
 

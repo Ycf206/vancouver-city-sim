@@ -64,15 +64,19 @@ export interface RoadTextureParams {
   lanes: number;
   lanesForward: number;
   lanesBackward: number;
+  laneWidth?: number;
   cycleway: CyclewayType;
 }
 
 /**
  * Dynamically generates a sharp 1024x1024 HTML5 Canvas road texture
  * representing 18 meters of longitudinal roadway (2 Vancouver 3m dash + 6m gap cycles).
+ * Uses EXACT metric bike-lane width ratios matching `getRoadWidth()` so every painted lane
+ * aligns to 0.00m with AI cars, turn arrows, and ICBC lane checks across 1..6 lanes!
  */
 export function getRoadTexture(params: RoadTextureParams): THREE.CanvasTexture {
-  const key = `road_${params.highway}_${params.oneway}_${params.lanes}_${params.lanesForward}_${params.lanesBackward}_${params.cycleway}`;
+  const lw = params.laneWidth ?? (params.lanes >= 5 ? 3.15 : params.highway === 'residential' ? 3.5 : 3.25);
+  const key = `road_${params.highway}_${params.oneway}_${params.lanes}_${params.lanesForward}_${params.lanesBackward}_${lw.toFixed(2)}_${params.cycleway}`;
   const cached = textureCache.get(key);
   if (cached) return cached;
 
@@ -85,7 +89,10 @@ export function getRoadTexture(params: RoadTextureParams): THREE.CanvasTexture {
   drawAsphaltNoise(ctx, size, size, params.highway === 'residential' ? '#363b44' : '#2b3038');
 
   const hasBike = params.cycleway === 'lane' || params.cycleway === 'protected';
-  const bikeWidthRatio = hasBike ? (params.oneway ? 0.14 : 0.11) : 0;
+  const bikeSideMeters = hasBike ? (params.oneway ? 1.5 : 1.3) : 0;
+  const bikeExtraMeters = hasBike ? (params.oneway ? 1.5 : 2.6) : 0;
+  const totalMeters = Math.max(3.2, params.lanes * lw + bikeExtraMeters);
+  const bikeWidthRatio = hasBike ? bikeSideMeters / totalMeters : 0;
 
   // Left & Right bike lanes (two-way gets green bike strip on both outer edges; one-way on right edge)
   const leftEdge = hasBike && !params.oneway ? bikeWidthRatio : 0;

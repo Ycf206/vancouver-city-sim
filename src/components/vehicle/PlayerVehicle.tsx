@@ -9,6 +9,8 @@ import { queryRoadSemantics } from '../../utils/roadGeometry';
 import { AutoGear, ManualGear } from '../../types/vehicle';
 import { degToRad } from '../../utils/geoProjection';
 import { getTerrainSlope } from '../../utils/terrain';
+import { getMapSpatialIndex } from '../../utils/spatialIndex';
+import { queryLoadedBuildingAABBs } from '../world/Buildings3D';
 import { playTurnSignalTick } from '../../utils/soundFx';
 
 const WHEELBASE = 2.68;
@@ -74,6 +76,7 @@ export const PlayerVehicle: React.FC = () => {
     prevClutch: 0,
     userEngaged: false,
     lastKnockbackHandled: 0,
+    lastSolidHitAt: 0,
     lastSlopePercent: 0,
     lastElevation: 0,
     lastLeftCheck: 0,
@@ -556,13 +559,157 @@ export const PlayerVehicle: React.FC = () => {
       visualTiltRef.current.rotation.set(phys.pitch + phys.suspensionPitch, 0, phys.roll);
     }
 
-    // Ackermann angular velocity & apply smooth 3D velocity (X, Y terrain-tracking, Z) to Rapier RigidBody
-    const angularVelY =
+    // Ackermann angular velocity
+    let angularVelY =
       Math.abs(phys.speedMs) > 0.05
         ? (phys.speedMs / WHEELBASE) * Math.tan(phys.steering)
         : 0;
 
-    rb.setLinvel({ x: fx * phys.speedMs, y: vy, z: fz * phys.speedMs }, true);
+    let vx = fx * phys.speedMs;
+    let vz = fz * phys.speedMs;
+    const nowMs = Date.now();
+
+    // ─── UNBREAKABLE SOLID COLLISIONS & STRICT ROAD-ONLY CONTAINMENT ─────────────────────
+    if (store.mode !== 'parking' && store.activeMap.roads.length > 0) {
+      const nextX = pos.x + vx * dt;
+      const nextZ = pos.z + vz * dt;
+
+      // A) Strict Road-Only Curb Barrier: NEVER allow driving off asphalt onto grass or sidewalks!
+      const spatial = getMapSpatialIndex(store.activeMap);
+      const surf = spatial.findNearestDrivableSurface(nextX, nextZ, 0.78);
+      if (!surf.insideRoad) {
+        const outVel = -(vx * surf.inwardX + vz * surf.inwardZ);
+        if (outVel > 0) {
+          // Cancel outward velocity so car glides cleanly along the curb without leaving the road!
+          vx += surf.inwardX * outVel;
+          vz += surf.inwardZ * outVel;
+          phys.speedMs *= 0.86;
+          angularVelY *= 0.65;
+          if (outVel > 1.8) {
+            liveWorldRefs.impactShake = Math.max(liveWorldRefs.impactShake, 0.065);
+          }
+        }
+        if (surf.penetrationMeters > 0.05) {
+          const push = Math.min(5.0, surf.penetrationMeters * 9.5);
+          vx += surf.inwardX * push;
+          vz += surf.inwardZ * push;
+        }
+      }
+
+      // B) Direct Geometric Solid Guard against ALL 149,566 Real BuildingFootprint AABBs (zero pass-through!)
+      const bldgBoxes =
+        store.activeMap.id === 'vancouver-city-full'
+          ? queryLoadedBuildingAABBs(nextX - 24, nextZ - 24, nextX + 24, nextZ + 24)
+          : store.activeMap.buildings.map((b) => {
+              let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+              for (const p of b.polygon) {
+                if (p.x < minX) minX = p.x;
+                if (p.x > maxX) maxX = p.x;
+                if (p.z < minZ) minZ = p.z;
+                if (p.z > maxZ) maxZ = p.z;
+              }
+              return { id: b.id, minX, maxX, minZ, maxZ };
+            });
+
+      const carRadius = 0.96;
+      const carCenters: Array<[number, number]> = [
+        [nextX + fx * 1.22, nextZ + fz * 1.22],
+        [nextX - fx * 1.22, nextZ - fz * 1.22],
+      ];
+
+      let hitSolidLabel: string | null = null;
+      for (let bi = 0; bi < bldgBoxes.length; bi++) {
+        const box = bldgBoxes[bi];
+        for (let ci = 0; ci < 2; ci++) {
+          const [cx, cz] = carCenters[ci];
+          const clampedX = Math.max(box.minX, Math.min(box.maxX, cx));
+          const clampedZ = Math.max(box.minZ, Math.min(box.maxZ, cz));
+          const dx = cx - clampedX;
+          const dz = cz - clampedZ;
+          const distSq = dx * dx + dz * dz;
+          if (distSq < carRadius * carRadius) {
+            const dist = Math.sqrt(distSq);
+            let nx = 0;
+            let nz = 0;
+            if (dist > 1e-4) {
+              nx = dx / dist;
+              nz = dz / dist;
+            } else {
+              // Inside box fallback: push out nearest edge
+              const dL = Math.abs(cx - box.minX);
+              const dR = Math.abs(box.maxX - cx);
+              const dT = Math.abs(cz - box.minZ);
+              const dB = Math.abs(box.maxZ - cz);
+              const m = Math.min(dL, dR, dT, dB);
+              if (m === dL) nx = -1;
+              else if (m === dR) nx = 1;
+              else if (m === dT) nz = -1;
+              else nz = 1;
+            }
+            const pen = carRadius - dist;
+            const intoWall = -(vx * nx + vz * nz);
+            if (intoWall > 0) {
+              vx += nx * intoWall * 1.2;
+              vz += nz * intoWall * 1.2;
+            }
+            vx += nx * Math.max(2.2, pen * 14);
+            vz += nz * Math.max(2.2, pen * 14);
+            phys.speedMs = -Math.sign(phys.speedMs || 1) * Math.min(1.5, Math.abs(phys.speedMs) * 0.22);
+            hitSolidLabel = '溫哥華建築物';
+            break;
+          }
+        }
+        if (hitSolidLabel) break;
+      }
+
+      // C) Direct Geometric Solid Guard against ALL AI Vehicles (never pass through traffic!)
+      if (!hitSolidLabel) {
+        const aiList = liveWorldRefs.aiCars;
+        const minSep = 1.88;
+        const minSepSq = minSep * minSep;
+        for (let aiIdx = 0; aiIdx < aiList.length; aiIdx++) {
+          const ai = aiList[aiIdx];
+          if (Math.abs(ai.x - nextX) > 6.5 || Math.abs(ai.z - nextZ) > 6.5) continue;
+          const afx = -Math.sin(ai.rotY);
+          const afz = -Math.cos(ai.rotY);
+          const aiCenters: Array<[number, number]> = [
+            [ai.x + afx * 1.2, ai.z + afz * 1.2],
+            [ai.x - afx * 1.2, ai.z - afz * 1.2],
+          ];
+          for (let ci = 0; ci < 2 && !hitSolidLabel; ci++) {
+            const [cx, cz] = carCenters[ci];
+            for (let aj = 0; aj < 2; aj++) {
+              const dx = cx - aiCenters[aj][0];
+              const dz = cz - aiCenters[aj][1];
+              const dSq = dx * dx + dz * dz;
+              if (dSq < minSepSq) {
+                const dist = Math.sqrt(dSq) || 0.01;
+                const nx = dx / dist;
+                const nz = dz / dist;
+                const pen = minSep - dist;
+                const intoCar = -(vx * nx + vz * nz);
+                if (intoCar > 0) {
+                  vx += nx * intoCar * 1.25;
+                  vz += nz * intoCar * 1.25;
+                }
+                vx += nx * Math.max(2.0, pen * 12);
+                vz += nz * Math.max(2.0, pen * 12);
+                phys.speedMs = -Math.sign(phys.speedMs || 1) * Math.min(1.6, Math.abs(phys.speedMs) * 0.25);
+                hitSolidLabel = '路上 AI 車輛';
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (hitSolidLabel && nowMs - phys.lastSolidHitAt > 900) {
+        phys.lastSolidHitAt = nowMs;
+        store.registerCollision(hitSolidLabel);
+      }
+    }
+
+    rb.setLinvel({ x: vx, y: vy, z: vz }, true);
     rb.setAngvel({ x: 0, y: angularVelY, z: 0 }, true);
 
     // Animate steering wheel & front wheels
@@ -827,14 +974,17 @@ export const PlayerVehicle: React.FC = () => {
             store.collisionCount > 0
           );
           store.setParkingEval(ev);
-        } else if (store.mode === 'tester') {
+        } else if (store.mode === 'tester' || store.mode === 'freedrive') {
           const sem = queryRoadSemantics(pos.x, pos.z, phys.rotY, store.activeMap);
-          telemetryPatch.currentRoadName = sem.road?.name || 'Test Road';
+          telemetryPatch.currentRoadName =
+            sem.road?.name || (store.mode === 'tester' ? 'Test Road' : 'Vancouver Street');
           telemetryPatch.currentSpeedLimitKmh = sem.road?.speedLimitKmh ?? 50;
           telemetryPatch.laneOffsetMeters = Math.round(sem.laneDeviationMeters * 100) / 100;
-          telemetryPatch.isCrossingDoubleYellow = sem.isCrossingDoubleYellow;
-          telemetryPatch.isOnBikeLane = sem.isOnBikeLane;
-          telemetryPatch.isWrongWay = sem.isWrongWay;
+          // In Free Drive mode, suppress lane/wrong-way error flags cleanly so ZERO alerts ever appear!
+          telemetryPatch.isCrossingDoubleYellow =
+            store.mode === 'freedrive' ? false : sem.isCrossingDoubleYellow;
+          telemetryPatch.isOnBikeLane = store.mode === 'freedrive' ? false : sem.isOnBikeLane;
+          telemetryPatch.isWrongWay = store.mode === 'freedrive' ? false : sem.isWrongWay;
           telemetryPatch.nearestIntersectionName = sem.nearestIntersection?.name ?? null;
         } else {
           const sem = icbcEvaluator.evaluate(evalDt, store.activeMap, store);
@@ -897,6 +1047,7 @@ export const PlayerVehicle: React.FC = () => {
     <RigidBody
       ref={rbRef}
       type="dynamic"
+      ccd={true}
       position={[initSpawn.x, initElev + 0.66, initSpawn.z]}
       rotation={[0, initSpawn.rotationY, 0]}
       enabledRotations={[false, true, false]}

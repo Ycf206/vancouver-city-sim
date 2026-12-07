@@ -319,13 +319,29 @@ export const useSimStore = create<SimStore>((set, get) => ({
 
   setMode: (mode) => {
     const state = get();
-    const nextMap =
-      mode === 'tester'
-        ? JSON_ROAD_TESTER_MAP
-        : state.vancouverMap;
+    const prevMode = state.mode;
+    const nextMap = mode === 'tester' ? JSON_ROAD_TESTER_MAP : state.vancouverMap;
 
-    // Activate real 1m contour elevation grid in Vancouver mode; analytical hills in Tester / Parking
-    setActiveElevationGrid(mode === 'vancouver' ? nextMap.elevationGrid : null);
+    // Activate real 1m contour elevation grid in Vancouver & Free Drive modes; analytical hills in Tester / Parking
+    setActiveElevationGrid(
+      mode === 'vancouver' || mode === 'freedrive' ? nextMap.elevationGrid : null
+    );
+
+    const stayingInCity =
+      (prevMode === 'vancouver' && mode === 'freedrive') ||
+      (prevMode === 'freedrive' && mode === 'vancouver');
+
+    if (stayingInCity) {
+      // Seamless mid-drive switch between ICBC Exam and Free Drive without losing location!
+      set({
+        mode,
+        activeMap: nextMap,
+        showSemanticOverlay: false,
+        icbcPositiveNotice: null,
+        icbc: mode === 'freedrive' ? { ...state.icbc, latestToast: null } : state.icbc,
+      });
+      return;
+    }
 
     const spawn = mode === 'parking' ? state.activeParkingBay.spawn : nextMap.spawn;
     const startGear: GearValue = state.telemetry.transmission === 'manual' ? '1' : 'D';
@@ -337,6 +353,7 @@ export const useSimStore = create<SimStore>((set, get) => ({
     liveWorldRefs.playerPos.z = spawn.z;
     liveWorldRefs.playerRotY = spawn.rotationY;
     liveWorldRefs.playerSpeedMs = 0;
+    liveWorldRefs.lastTeleportAt = Date.now();
     liveWorldRefs.pendingReset = {
       x: spawn.x,
       z: spawn.z,
@@ -351,7 +368,8 @@ export const useSimStore = create<SimStore>((set, get) => ({
       collisionCount: 0,
       activeRoute: null,
       showSemanticOverlay: mode === 'tester',
-      icbc: mode === 'tester' ? { ...state.icbc, latestToast: null } : state.icbc,
+      icbcPositiveNotice: null,
+      icbc: mode === 'tester' || mode === 'freedrive' ? { ...state.icbc, latestToast: null } : state.icbc,
       telemetry: {
         ...state.telemetry,
         x: spawn.x,
@@ -423,8 +441,9 @@ export const useSimStore = create<SimStore>((set, get) => ({
       rotationY: map.spawn.rotationY,
       gear,
     };
+    const nextMode = s.mode === 'freedrive' ? 'freedrive' : 'vancouver';
     set({
-      mode: 'vancouver',
+      mode: nextMode,
       vancouverMap: map,
       activeMap: map,
       activeRoute: null,
@@ -675,8 +694,9 @@ export const useSimStore = create<SimStore>((set, get) => ({
   setTrafficFlowState: (trafficFlow) => set({ trafficFlow }),
 
   recordICBCIncident: ({ itemKey, titleZh, titleEn, tipZh, severity, location }) => {
-    // Road Tester mode is strictly for testing roads/controls — NEVER deduct ICBC demerits!
-    if (get().mode === 'tester') return;
+    // Road Tester & Free Drive modes NEVER deduct ICBC demerits or pop up error alerts!
+    const curMode = get().mode;
+    if (curMode === 'tester' || curMode === 'freedrive') return;
 
     const now = Date.now();
     const cooldownKey = `${itemKey}_${titleZh}`;
@@ -765,7 +785,7 @@ export const useSimStore = create<SimStore>((set, get) => ({
     playCollisionThud(speedImpact, s.settings.soundEnabled);
 
     set({ collisionCount: s.collisionCount + 1 });
-    if (s.mode === 'tester') return; // No ICBC scoring in Road Tester mode!
+    if (s.mode === 'tester' || s.mode === 'freedrive') return; // No ICBC scoring or error popups in Tester / Free Drive!
     get().recordICBCIncident({
       itemKey: s.mode === 'parking' ? 'vh_parking' : 'rp_steering',
       titleZh: `發生碰撞 (${otherLabel})`,

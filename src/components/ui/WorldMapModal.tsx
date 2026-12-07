@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { liveWorldRefs, snapToNearestRoadLane, useSimStore } from '../../store/useSimStore';
 import { Vec2 } from '../../types/map';
+import { ensureBuildingTilesForBounds, queryLoadedBuildingAABBs } from '../world/Buildings3D';
 import { AddressSearchBar } from './AddressSearchBar';
 
 const ROUTE_COLORS: Array<{ hex: '#d946ef' | '#22d3ee' | '#facc15'; label: string }> = [
@@ -76,6 +77,7 @@ export const WorldMapModal: React.FC = () => {
   const [zoom, setZoom] = useState<number>(1);
   const [center, setCenter] = useState<Vec2>({ x: 0, z: 0 });
   const [isDragging, setIsDragging] = useState(false);
+  const [bldgTileTick, setBldgTileTick] = useState(0);
 
   const dragRef = useRef({
     active: false,
@@ -243,24 +245,46 @@ export const WorldMapModal: React.FC = () => {
     }
     ctx.stroke();
 
-    // 1. Buildings (rendered cleanly when zoomed in < 2.8km view)
-    if (viewMetersW < 2800 && activeMap.buildings.length > 0) {
-      ctx.fillStyle = '#182438';
-      ctx.strokeStyle = '#293952';
-      ctx.lineWidth = 0.7;
-      for (let i = 0; i < activeMap.buildings.length; i++) {
-        const b = activeMap.buildings[i];
-        const p0 = b.polygon[0];
-        if (!p0 || p0.x < viewMinX || p0.x > viewMaxX || p0.z < viewMinZ || p0.z > viewMaxZ) continue;
-        ctx.beginPath();
-        for (let k = 0; k < b.polygon.length; k++) {
-          const [sx, sy] = worldToScreen(b.polygon[k].x, b.polygon[k].z);
-          if (k === 0) ctx.moveTo(sx, sy);
-          else ctx.lineTo(sx, sy);
+    // 1. ALL Real BuildingFootprint Buildings (streamed from 137 1km tiles when zoomed in < 2.6km!)
+    if (viewMetersW < 2600) {
+      if (activeMap.id === 'vancouver-city-full') {
+        ensureBuildingTilesForBounds(viewMinX, viewMinZ, viewMaxX, viewMaxZ).then((loadedNew) => {
+          if (loadedNew) setBldgTileTick((t) => t + 1);
+        });
+        const tileBldgs = queryLoadedBuildingAABBs(viewMinX, viewMinZ, viewMaxX, viewMaxZ);
+        if (tileBldgs.length > 0) {
+          ctx.fillStyle = '#1b2940';
+          ctx.strokeStyle = '#2d4160';
+          ctx.lineWidth = 0.65;
+          for (let i = 0; i < tileBldgs.length; i++) {
+            const b = tileBldgs[i];
+            const [sx0, sy0] = worldToScreen(b.minX, b.minZ);
+            const [sx1, sy1] = worldToScreen(b.maxX, b.maxZ);
+            const bw = sx1 - sx0;
+            const bh = sy1 - sy0;
+            if (bw < 0.8 && bh < 0.8) continue;
+            ctx.fillRect(sx0, sy0, bw, bh);
+            if (viewMetersW < 1100) ctx.strokeRect(sx0, sy0, bw, bh);
+          }
         }
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
+      } else if (activeMap.buildings.length > 0) {
+        ctx.fillStyle = '#1b2940';
+        ctx.strokeStyle = '#2d4160';
+        ctx.lineWidth = 0.7;
+        for (let i = 0; i < activeMap.buildings.length; i++) {
+          const b = activeMap.buildings[i];
+          const p0 = b.polygon[0];
+          if (!p0 || p0.x < viewMinX || p0.x > viewMaxX || p0.z < viewMinZ || p0.z > viewMaxZ) continue;
+          ctx.beginPath();
+          for (let k = 0; k < b.polygon.length; k++) {
+            const [sx, sy] = worldToScreen(b.polygon[k].x, b.polygon[k].z);
+            if (k === 0) ctx.moveTo(sx, sy);
+            else ctx.lineTo(sx, sy);
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
       }
     }
 
@@ -519,6 +543,7 @@ export const WorldMapModal: React.FC = () => {
     telemetry.x,
     telemetry.z,
     telemetry.rotationY,
+    bldgTileTick,
   ]);
 
   if (!show) return null;

@@ -75,7 +75,8 @@ export function sampleRoadWithSetback(
   const fullLen = cumDist[cumDist.length - 1];
   if (fullLen < 1) return [];
 
-  // Trim road cleanly right to intersection apron edge (-0.15m) so neighboring roads NEVER overlap & Z-fight!
+  // Trim road cleanly right to intersection apron edge (-0.15m) so neighboring roads NEVER overlap & Z-fight,
+  // while NEVER dropping short between-intersection connectors (eliminates broken road gaps in 3D!)
   const rawStartSetback = road.startIntersectionId
     ? Math.max(0, (intersections.get(road.startIntersectionId)?.setback ?? 0) - 0.15)
     : 0;
@@ -83,13 +84,17 @@ export function sampleRoadWithSetback(
     ? Math.max(0, (intersections.get(road.endIntersectionId)?.setback ?? 0) - 0.15)
     : 0;
 
-  if (fullLen < rawStartSetback + rawEndSetback + 1.5 && rawStartSetback > 0 && rawEndSetback > 0) {
-    // Very short stub between two adjacent intersections -> skip overlapping ribbon so apron covers cleanly!
-    return [];
+  let startTrim = Math.min(rawStartSetback, fullLen * 0.36);
+  let endTrim = Math.min(rawEndSetback, fullLen * 0.36);
+  if (startTrim + endTrim > fullLen - 1.2) {
+    const avail = Math.max(0, fullLen - 1.2);
+    const ratio = avail / Math.max(0.01, startTrim + endTrim);
+    startTrim *= ratio;
+    endTrim *= ratio;
   }
 
-  const minD = Math.min(rawStartSetback, fullLen * 0.36);
-  const maxD = Math.max(minD + 2, fullLen - Math.min(rawEndSetback, fullLen * 0.36));
+  const minD = startTrim;
+  const maxD = Math.max(minD + 0.8, fullLen - endTrim);
 
   const interpolateAt = (targetD: number): Vec2 => {
     for (let i = 1; i < cumDist.length; i++) {
@@ -597,24 +602,31 @@ export function queryRoadSemantics(
   const nearJunctionMargin =
     nearestIntersection !== null && minInterDist <= nearestIntersection.setback + 4.5;
 
-  // Compute double-yellow center line position in road cross-section
-  const driveHalf = halfW - (hasBike && !bestRoad.oneway ? bikeW : 0);
+  // Compute exact double-yellow center line position (supports asymmetric 3+2 / 2+1 & 6-lane 3+3 roads!)
+  const totalLanes = Math.max(1, bestRoad.lanes);
+  const driveW = bestRoad.oneway ? totalW - bikeW : totalW - bikeW * 2;
+  const effLaneW = driveW / totalLanes;
+  const lanesBack = bestRoad.oneway ? 0 : Math.max(1, bestRoad.lanesBackward || Math.floor(totalLanes / 2));
+  const yellowX = bestRoad.oneway ? -halfW : -halfW + bikeW + lanesBack * effLaneW;
   const isDoubleYellowRoad = !bestRoad.oneway && bestRoad.highway !== 'residential';
+
+  // Distance relative to the actual painted double-yellow centerline
+  const distFromYellow = bestSignedDist - yellowX;
 
   // Car half width ≈ 0.85m; add slight buffer so staying cleanly in inner lane never falsely triggers!
   const isCrossingDoubleYellow =
     !inIntersectionBox &&
     !nearJunctionMargin &&
     isDoubleYellowRoad &&
-    Math.abs(bestSignedDist) < 0.72;
+    Math.abs(distFromYellow) < 0.72;
 
   const isWrongWay =
     !inIntersectionBox &&
     !nearJunctionMargin &&
     ((bestRoad.oneway && bestDot < -0.55) ||
       (isDoubleYellowRoad &&
-        ((isForwardDirection && bestSignedDist < -1.15) ||
-          (!isForwardDirection && bestSignedDist > 1.15))));
+        ((isForwardDirection && distFromYellow < -1.15) ||
+          (!isForwardDirection && distFromYellow > 1.15))));
 
   // Only flag bike lane encroachment when car center genuinely enters the green bike strip
   const isOnBikeLane =
@@ -625,29 +637,32 @@ export function queryRoadSemantics(
       (!bestRoad.oneway && bestSignedDist < -(halfW - bikeW + 0.12)));
 
   // Exact 0-based travel-direction lane index & lane centering deviation
-  const laneW = bestRoad.laneWidth || 3.4;
-  const travelLanes = isForwardDirection ? bestRoad.lanesForward : bestRoad.lanesBackward;
+  const travelLanes = bestRoad.oneway
+    ? totalLanes
+    : isForwardDirection
+      ? Math.max(1, bestRoad.lanesForward)
+      : lanesBack;
   let travelSideOffset = 0;
   let laneIndex = -1;
   let laneDeviationMeters = 0;
 
   if (bestRoad.oneway) {
-    travelSideOffset = bestSignedDist + driveHalf;
+    travelSideOffset = bestSignedDist + halfW;
     if (travelLanes >= 1) {
-      laneIndex = Math.max(0, Math.min(travelLanes - 1, Math.floor(travelSideOffset / laneW)));
+      laneIndex = Math.max(0, Math.min(travelLanes - 1, Math.floor(travelSideOffset / effLaneW)));
     }
   } else {
-    // Positive = driver's right half of the two-way road
-    travelSideOffset = isForwardDirection ? bestSignedDist : -bestSignedDist;
+    // Positive = driver's right-hand travel lanes measured outward from the double-yellow divider!
+    travelSideOffset = isForwardDirection ? distFromYellow : -distFromYellow;
     if (travelLanes >= 1 && travelSideOffset >= -0.3) {
-      laneIndex = Math.max(0, Math.min(travelLanes - 1, Math.floor(Math.max(0, travelSideOffset) / laneW)));
+      laneIndex = Math.max(0, Math.min(travelLanes - 1, Math.floor(Math.max(0, travelSideOffset) / effLaneW)));
     }
   }
 
   if (!inIntersectionBox && !nearJunctionMargin && bestRoad.highway !== 'residential' && travelLanes >= 1) {
     let minDev = Infinity;
     for (let l = 0; l < travelLanes; l++) {
-      const laneCenter = laneW * (l + 0.5);
+      const laneCenter = effLaneW * (l + 0.5);
       minDev = Math.min(minDev, Math.abs(travelSideOffset - laneCenter));
     }
     laneDeviationMeters = Number.isFinite(minDev) ? minDev : 0;

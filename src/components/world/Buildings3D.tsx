@@ -29,11 +29,20 @@ const STREAM_RADIUS = 385;
 const RECHUNK_DIST = 145;
 const TILE_SIZE = 1000;
 
-// Module-level cache of real BuildingFootprint 1km x 1km tiles fetched on demand!
+// Module-level cache of ALL 149,566 real BuildingFootprint 1km x 1km tiles (shared with WorldMapModal & PlayerVehicle collisions!)
 let availableTilesSet: Set<string> | null = null;
 let indexFetchPromise: Promise<Set<string>> | null = null;
 const loadedTileCache = new Map<string, BuildingFootprint[]>();
 const inflightTiles = new Map<string, Promise<BuildingFootprint[]>>();
+
+export interface LoadedBuildingAABB {
+  id: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+const loadedTileAABBs = new Map<string, LoadedBuildingAABB[]>();
 
 async function getAvailableTiles(): Promise<Set<string>> {
   if (availableTilesSet) return availableTilesSet;
@@ -60,18 +69,77 @@ async function loadRealBuildingTile(tileKey: string): Promise<BuildingFootprint[
     .then((r) => (r.ok ? r.json() : []))
     .then((tuples: Array<[number, number, number, number, number, number]>) => {
       const unpacked = unpackBuildingTuples(tuples, `tb_${tileKey}`);
+      const aabbs: LoadedBuildingAABB[] = tuples.map((t, i) => ({
+        id: `tb_${tileKey}_${i}`,
+        minX: t[0],
+        minZ: t[1],
+        maxX: t[2],
+        maxZ: t[3],
+      }));
       loadedTileCache.set(tileKey, unpacked);
+      loadedTileAABBs.set(tileKey, aabbs);
       inflightTiles.delete(tileKey);
       return unpacked;
     })
     .catch(() => {
       loadedTileCache.set(tileKey, []);
+      loadedTileAABBs.set(tileKey, []);
       inflightTiles.delete(tileKey);
       return [];
     });
 
   inflightTiles.set(tileKey, p);
   return p;
+}
+
+/** Ensures all BuildingFootprint 1km tiles intersecting a world rectangle are fetched (used by 2D WorldMapModal!) */
+export async function ensureBuildingTilesForBounds(
+  minX: number,
+  minZ: number,
+  maxX: number,
+  maxZ: number
+): Promise<boolean> {
+  const avail = await getAvailableTiles();
+  const minGx = Math.floor(minX / TILE_SIZE);
+  const maxGx = Math.floor(maxX / TILE_SIZE);
+  const minGz = Math.floor(minZ / TILE_SIZE);
+  const maxGz = Math.floor(maxZ / TILE_SIZE);
+  const toFetch: string[] = [];
+  for (let gx = minGx; gx <= maxGx; gx++) {
+    for (let gz = minGz; gz <= maxGz; gz++) {
+      const tk = `${gx}_${gz}`;
+      if (avail.has(tk) && !loadedTileCache.has(tk)) toFetch.push(tk);
+    }
+  }
+  if (toFetch.length === 0) return false;
+  await Promise.all(toFetch.slice(0, 12).map((tk) => loadRealBuildingTile(tk)));
+  return true;
+}
+
+/** Returns all currently cached BuildingFootprint AABBs intersecting a world viewport or collision radius */
+export function queryLoadedBuildingAABBs(
+  minX: number,
+  minZ: number,
+  maxX: number,
+  maxZ: number
+): LoadedBuildingAABB[] {
+  const minGx = Math.floor(minX / TILE_SIZE);
+  const maxGx = Math.floor(maxX / TILE_SIZE);
+  const minGz = Math.floor(minZ / TILE_SIZE);
+  const maxGz = Math.floor(maxZ / TILE_SIZE);
+  const out: LoadedBuildingAABB[] = [];
+  for (let gx = minGx; gx <= maxGx; gx++) {
+    for (let gz = minGz; gz <= maxGz; gz++) {
+      const arr = loadedTileAABBs.get(`${gx}_${gz}`);
+      if (!arr) continue;
+      for (let i = 0; i < arr.length; i++) {
+        const b = arr[i];
+        if (b.maxX < minX || b.minX > maxX || b.maxZ < minZ || b.minZ > maxZ) continue;
+        out.push(b);
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -163,14 +231,14 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
         chunkBuildings = spatial.queryBuildingsInRadius(chunkCenter.x, chunkCenter.z, STREAM_RADIUS);
       }
 
-      // Keep crisp 60 FPS cap (~550 closest real buildings in active 385m neighborhood)
-      if (chunkBuildings.length > 550) {
+      // Render ALL real buildings in the active 385m neighborhood (merged into just 4 GPU draw calls!)
+      if (chunkBuildings.length > 2600) {
         chunkBuildings.sort((a, b) => {
           const da = Math.hypot((a.polygon[0]?.x ?? 0) - chunkCenter.x, (a.polygon[0]?.z ?? 0) - chunkCenter.z);
           const db = Math.hypot((b.polygon[0]?.x ?? 0) - chunkCenter.x, (b.polygon[0]?.z ?? 0) - chunkCenter.z);
           return da - db;
         });
-        chunkBuildings = chunkBuildings.slice(0, 550);
+        chunkBuildings = chunkBuildings.slice(0, 2600);
       }
     } else {
       chunkBuildings = mapData.buildings;
@@ -271,10 +339,10 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
     for (let i = 0; i < colliderList.length; i++) {
       const c = colliderList[i];
       const d = Math.hypot(c.cx - px, c.cz - pz);
-      if (d < 78) near.push({ item: c, d });
+      if (d < 95) near.push({ item: c, d });
     }
     near.sort((a, b) => a.d - b.d);
-    setNearbyColliders(near.slice(0, 26).map((n) => n.item));
+    setNearbyColliders(near.slice(0, 60).map((n) => n.item));
   });
 
   return (

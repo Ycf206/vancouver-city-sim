@@ -247,6 +247,83 @@ export class MapSpatialIndex {
   }
 
   /**
+   * Checks whether a vehicle center (x, z) is strictly on a drivable road surface or intersection apron.
+   * When outside the curb edge, returns penetration depth and exact unit inward vector back onto asphalt
+   * so vehicles stay strictly on roadways and NEVER drive off-road onto grass/sidewalks!
+   */
+  public findNearestDrivableSurface(
+    x: number,
+    z: number,
+    carHalfMargin = 0.78
+  ): { insideRoad: boolean; penetrationMeters: number; inwardX: number; inwardZ: number } {
+    let bestPen = Infinity;
+    let bestInX = 0;
+    let bestInZ = 0;
+
+    // 1. Check nearby ground-level intersection aprons (generous corner turning clearance!)
+    const nearInters = this.queryIntersectionsInRadius(x, z, 38);
+    for (let i = 0; i < nearInters.length; i++) {
+      const it = nearInters[i];
+      const dx = it.x - x;
+      const dz = it.z - z;
+      const d = Math.hypot(dx, dz);
+      const allowR = it.setback + 1.15;
+      const pen = d - allowR;
+      if (pen <= 0) {
+        return { insideRoad: true, penetrationMeters: pen, inwardX: 0, inwardZ: 0 };
+      }
+      if (pen < bestPen) {
+        bestPen = pen;
+        bestInX = d > 1e-4 ? dx / d : 0;
+        bestInZ = d > 1e-4 ? dz / d : 0;
+      }
+    }
+
+    // 2. Check nearby ground-level road segments
+    const nearRoads = this.queryRoadsInRadius(x, z, 42);
+    for (let i = 0; i < nearRoads.length; i++) {
+      const road = nearRoads[i];
+      if (road.bridge) continue;
+      const hw = this.roadHalfWidthById.get(road.id) ?? 5.0;
+      const allowHW = Math.max(1.35, hw - carHalfMargin);
+      const pts = road.points;
+      for (let k = 0; k < pts.length - 1; k++) {
+        const a = pts[k];
+        const b = pts[k + 1];
+        const abx = b.x - a.x;
+        const abz = b.z - a.z;
+        const lenSq = abx * abx + abz * abz;
+        if (lenSq < 0.01) continue;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * abx + (z - a.z) * abz) / lenSq));
+        const px = a.x + abx * t;
+        const pz = a.z + abz * t;
+        const dx = px - x;
+        const dz = pz - z;
+        const d = Math.hypot(dx, dz);
+        const pen = d - allowHW;
+        if (pen <= 0) {
+          return { insideRoad: true, penetrationMeters: pen, inwardX: 0, inwardZ: 0 };
+        }
+        if (pen < bestPen) {
+          bestPen = pen;
+          bestInX = d > 1e-4 ? dx / d : 0;
+          bestInZ = d > 1e-4 ? dz / d : 0;
+        }
+      }
+    }
+
+    if (!Number.isFinite(bestPen)) {
+      return { insideRoad: true, penetrationMeters: 0, inwardX: 0, inwardZ: 0 };
+    }
+    return {
+      insideRoad: false,
+      penetrationMeters: bestPen,
+      inwardX: bestInX,
+      inwardZ: bestInZ,
+    };
+  }
+
+  /**
    * Pushes a candidate roadside pole/sign radially outward from anchor until strictly outside
    * ALL road surfaces, bike lanes, AND intersection aprons!
    */

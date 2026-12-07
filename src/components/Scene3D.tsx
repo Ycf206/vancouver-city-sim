@@ -116,7 +116,7 @@ export const Scene3D: React.FC = () => {
         <Suspense fallback={null}>
           {/* timeStep="vary" guarantees 1:1 synchronized physics & camera stepping every display frame (zero choppy stutter!) */}
           <Physics
-            key={`${mode}_${activeMap.id}_${enableHills}_${slopeIntensity}`}
+            key={`${mode === 'freedrive' ? 'vancouver' : mode}_${activeMap.id}_${enableHills}_${slopeIntensity}`}
             gravity={[0, -9.81, 0]}
             timeStep="vary"
             updatePriority={0}

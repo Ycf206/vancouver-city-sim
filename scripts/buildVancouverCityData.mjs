@@ -14,28 +14,29 @@ const ORIGIN = { lat: 49.2485, lng: -123.1680 };
 const METERS_PER_DEG_LAT = 110574;
 const METERS_PER_DEG_LNG = 111320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
 
-// Strict City of Vancouver municipal boundary polygon [lng, lat] (excludes North Van, Richmond, Burnaby!)
+// Strict City of Vancouver municipal boundary polygon [lng, lat] (excludes North Van, Richmond, Burnaby,
+// while completely covering Stanley Park, Granville Island, Waterfront/Commissioner St, Spanish Banks & Fraserlands!)
 const VANCOUVER_POLYGON = [
-  [-123.2245, 49.2775],
-  [-123.1950, 49.2795],
-  [-123.1480, 49.2790],
-  [-123.1460, 49.2995],
-  [-123.1415, 49.3138],
-  [-123.1160, 49.2965],
-  [-123.0760, 49.2885],
-  [-123.0232, 49.2932],
-  [-123.0232, 49.2008],
-  [-123.0580, 49.2050],
-  [-123.1050, 49.2065],
-  [-123.1360, 49.2015],
-  [-123.1620, 49.2075],
-  [-123.1945, 49.2185],
-  [-123.2180, 49.2345],
-  [-123.2245, 49.2610],
+  [-123.2255, 49.2795],
+  [-123.1950, 49.2810],
+  [-123.1585, 49.2995],
+  [-123.1445, 49.3148],
+  [-123.1280, 49.3105],
+  [-123.1120, 49.2975],
+  [-123.0740, 49.2925],
+  [-123.0230, 49.2948],
+  [-123.0230, 49.1998],
+  [-123.0580, 49.2025],
+  [-123.1050, 49.2035],
+  [-123.1360, 49.1998],
+  [-123.1620, 49.2055],
+  [-123.1945, 49.2165],
+  [-123.2225, 49.2355],
+  [-123.2255, 49.2610],
 ];
 
 function isInsideVancouver(lat, lng) {
-  if (lat < 49.1995 || lat > 49.3145 || lng < -123.225 || lng > -123.0232) return false;
+  if (lat < 49.1990 || lat > 49.3155 || lng < -123.2260 || lng > -123.0228) return false;
   let inside = false;
   for (let i = 0, j = VANCOUVER_POLYGON.length - 1; i < VANCOUVER_POLYGON.length; j = i++) {
     const [xi, yi] = VANCOUVER_POLYGON[i];
@@ -194,9 +195,15 @@ function isBridgeOrRampName(name) {
   );
 }
 
+const REPO_ROOT = 'C:/Users/yeung/.gemini/antigravity/scratch/vancouver-driving-sim';
+
 function loadLocalCrosswalks() {
-  const fp = 'C:/Users/yeung/Downloads/TrafficCrosswalk_8047151654817800469.geojson';
-  if (!fs.existsSync(fp)) return [];
+  const candidates = [
+    path.join(REPO_ROOT, 'data/sources/TrafficCrosswalk.geojson'),
+    'C:/Users/yeung/Downloads/TrafficCrosswalk_8047151654817800469.geojson',
+  ];
+  const fp = candidates.find((p) => fs.existsSync(p));
+  if (!fp) return [];
   const raw = JSON.parse(fs.readFileSync(fp, 'utf8'));
   const list = [];
   for (const f of raw.features || []) {
@@ -212,12 +219,120 @@ function loadLocalCrosswalks() {
       location: String(f.properties?.Location || 'Marked Crosswalk').trim(),
     });
   }
-  console.log(`[Local GeoJSON] TrafficCrosswalk inside City of Vancouver: ${list.length}`);
+  console.log(`[Repo GeoJSON] TrafficCrosswalk inside City of Vancouver: ${list.length} (from ${path.basename(fp)})`);
   return list;
 }
 
+function loadLocalSpeedLimitSegments() {
+  const candidates = [
+    path.join(REPO_ROOT, 'data/sources/TrafficSpeedLimitSegment.geojson'),
+    'C:/Users/yeung/Downloads/TrafficSpeedLimitSegment_1205524790548254628.geojson',
+  ];
+  const fp = candidates.find((p) => fs.existsSync(p));
+  const grid = new SpatialGrid(45);
+  if (!fp) return { grid, count: 0 };
+  const raw = JSON.parse(fs.readFileSync(fp, 'utf8'));
+  let count = 0;
+  for (const f of raw.features || []) {
+    const p = f.properties || {};
+    const spd = parseInt(String(p.SPEED_LIMIT || ''), 10);
+    if (!Number.isFinite(spd) || spd < 20 || spd > 80) continue;
+    const streetNorm = normName(cleanStreetName(p.HBLOCK || ''));
+    const geom = f.geometry;
+    if (!geom) continue;
+    const lines =
+      geom.type === 'LineString'
+        ? [geom.coordinates]
+        : geom.type === 'MultiLineString'
+          ? geom.coordinates
+          : [];
+    for (const line of lines) {
+      if (!line || line.length < 2) continue;
+      for (let i = 0; i < line.length - 1; i++) {
+        const a = latLngToMeters(line[i][1], line[i][0]);
+        const b = latLngToMeters(line[i + 1][1], line[i + 1][0]);
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        if (len < 1.5) continue;
+        grid.addSegment(a.x, a.z, b.x, b.z, {
+          ax: a.x,
+          az: a.z,
+          bx: b.x,
+          bz: b.z,
+          tx: (b.x - a.x) / len,
+          tz: (b.z - a.z) / len,
+          speedLimit: spd,
+          streetNorm,
+        });
+      }
+      count++;
+    }
+  }
+  console.log(`[Repo GeoJSON] TrafficSpeedLimitSegment indexed: ${count} official speed limit segments`);
+  return { grid, count };
+}
+
 function loadExistingTurnRestrictions() {
-  const fp = 'C:/Users/yeung/.gemini/antigravity/scratch/vancouver-driving-sim/public/maps/vancouver-turn-restrictions.json';
+  const geoCandidates = [
+    path.join(REPO_ROOT, 'data/sources/TrafficTurnRestriction.geojson'),
+    'C:/Users/yeung/Downloads/TrafficTurnRestriction_4958733038154000342.geojson',
+  ];
+  const geoFp = geoCandidates.find((p) => fs.existsSync(p));
+  if (geoFp) {
+    const raw = JSON.parse(fs.readFileSync(geoFp, 'utf8'));
+    const out = [];
+    const compactExport = [];
+    for (const f of raw.features || []) {
+      const p = f.properties || {};
+      const coords = f.geometry?.coordinates;
+      const lng = typeof coords?.[0] === 'number' ? coords[0] : Number(p.LONG);
+      const lat = typeof coords?.[1] === 'number' ? coords[1] : Number(p.LAT);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || !isInsideVancouver(lat, lng)) continue;
+
+      const lt = {};
+      const rt = {};
+      for (const dir of ['NB', 'SB', 'EB', 'WB']) {
+        const lv = String(p[`${dir}LT_RESTRICTION`] || '').trim();
+        if (lv && lv.toLowerCase() !== 'none') lt[dir] = lv;
+        const rv = String(p[`${dir}RT_RESTRICTION`] || '').trim();
+        if (rv && rv.toLowerCase() !== 'none') rt[dir] = rv;
+      }
+      const leftBays = String(p.LEFT_TURN_BAY || '')
+        .split(/[,/\s]+/)
+        .map((s) => s.trim().toUpperCase())
+        .filter((s) => ['NB', 'SB', 'EB', 'WB'].includes(s));
+      const rightBays = String(p.RIGHT_TURN_BAY || '')
+        .split(/[,/\s]+/)
+        .map((s) => s.trim().toUpperCase())
+        .filter((s) => ['NB', 'SB', 'EB', 'WB'].includes(s));
+
+      const hasAny =
+        Object.keys(lt).length > 0 ||
+        Object.keys(rt).length > 0 ||
+        leftBays.length > 0 ||
+        rightBays.length > 0;
+      if (!hasAny) continue;
+
+      const entry = {
+        loc: String(p.SIGNAL_LOCATION || '').trim(),
+        lat,
+        lng,
+        ...(Object.keys(lt).length ? { lt } : {}),
+        ...(Object.keys(rt).length ? { rt } : {}),
+        ...(leftBays.length ? { lb: leftBays } : {}),
+        ...(rightBays.length ? { rb: rightBays } : {}),
+      };
+      compactExport.push(entry);
+      out.push({ ...entry, ...latLngToMeters(lat, lng) });
+    }
+    fs.writeFileSync(
+      path.join(REPO_ROOT, 'public/maps/vancouver-turn-restrictions.json'),
+      JSON.stringify(compactExport)
+    );
+    console.log(`[Repo GeoJSON] TrafficTurnRestriction parsed: ${out.length} signal junctions (with turn bays & restrictions)`);
+    return out;
+  }
+
+  const fp = path.join(REPO_ROOT, 'public/maps/vancouver-turn-restrictions.json');
   if (!fs.existsSync(fp)) return [];
   const raw = JSON.parse(fs.readFileSync(fp, 'utf8'));
   return raw
@@ -233,15 +348,38 @@ function buildRealBuildingTiles(roads) {
   const fp = 'C:/Users/yeung/Downloads/BuildingFootprint_373668949344112671.geojson';
   const outDir = 'C:/Users/yeung/.gemini/antigravity/scratch/vancouver-driving-sim/public/maps/buildings';
   fs.mkdirSync(outDir, { recursive: true });
-  // Clear old tiles cleanly
-  for (const f of fs.readdirSync(outDir)) {
-    if (f.endsWith('.json')) fs.unlinkSync(path.join(outDir, f));
-  }
 
   if (!fs.existsSync(fp)) {
+    const idxPath = path.join(outDir, 'index.json');
+    if (fs.existsSync(idxPath)) {
+      const existing = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+      const tiles = Array.isArray(existing.tiles) ? existing.tiles : [];
+      let totalBuildings = 0;
+      const initialBuildings = [];
+      for (const tk of tiles) {
+        const tfp = path.join(outDir, `${tk}.json`);
+        if (!fs.existsSync(tfp)) continue;
+        const arr = JSON.parse(fs.readFileSync(tfp, 'utf8'));
+        totalBuildings += arr.length;
+        if (tk === '0_0' || tk === '-1_0' || tk === '0_-1' || tk === '-1_-1') {
+          for (const b of arr) {
+            if (initialBuildings.length < 400) initialBuildings.push(b);
+          }
+        }
+      }
+      console.log(
+        `[Buildings] Preserved ${totalBuildings} pre-compiled real BuildingFootprint structures across ${tiles.length} existing tiles!`
+      );
+      return { totalBuildings, tileCount: tiles.length, initialBuildings };
+    }
     console.warn('[Warn] BuildingFootprint GeoJSON not found at', fp);
-    fs.writeFileSync(path.join(outDir, 'index.json'), JSON.stringify({ tileSize: 1000, tiles: [] }));
+    fs.writeFileSync(idxPath, JSON.stringify({ tileSize: 1000, tiles: [] }));
     return { totalBuildings: 0, tileCount: 0, initialBuildings: [] };
+  }
+
+  // Clear old tiles cleanly ONLY when re-compiling from raw GeoJSON
+  for (const f of fs.readdirSync(outDir)) {
+    if (f.endsWith('.json')) fs.unlinkSync(path.join(outDir, f));
   }
 
   console.log('[Local GeoJSON] Parsing 116MB BuildingFootprint_373668949344112671.geojson for ALL of City of Vancouver...');
@@ -289,25 +427,24 @@ function buildRealBuildingTiles(roads) {
 
     const w = maxX - minX;
     const d = maxZ - minZ;
-    // Filter out tiny backyard garages/sheds (< 48 m2) and malformed giant blocks
-    if (w < 5.8 || d < 5.8 || w * d < 48 || w > 180 || d > 180) continue;
+    // Keep ALL real BuildingFootprint structures (houses, laneway homes, townhouses, malls, towers, hospitals!)
+    if (w < 3.0 || d < 3.0 || w * d < 14 || w > 450 || d > 450) continue;
 
     const cx = (minX + maxX) / 2;
     const cz = (minZ + maxZ) / 2;
-    const nearSegs = roadGrid.queryRadius(cx, cz, 44);
-    if (nearSegs.length === 0) continue;
+    const nearSegs = roadGrid.queryRadius(cx, cz, Math.max(w, d) * 0.6 + 24);
 
-    // Check distance to nearest road edge: must be roadside (<= 38m) AND strictly clear of EVERY road + sidewalk!
-    let minClearance = Infinity;
+    // Exact oriented-box vs road-edge clearance (NEVER rejects long Downtown towers or inner-block buildings!)
     let nearestIsArterial = false;
     let overlapsRoad = false;
-    const halfRadius = Math.hypot(w, d) * 0.44;
+    let minClearance = Infinity;
 
     for (let s = 0; s < nearSegs.length; s++) {
       const seg = nearSegs[s];
       const res = pointToSegDist(cx, cz, seg.ax, seg.az, seg.bx, seg.bz);
-      const clearance = res.dist - seg.hw - halfRadius;
-      if (clearance < 1.9) {
+      const boxHalfProj = Math.abs(-res.tz) * (w / 2) + Math.abs(res.tx) * (d / 2);
+      const clearance = res.dist - seg.hw - boxHalfProj;
+      if (clearance < 0.75) {
         overlapsRoad = true;
         break;
       }
@@ -316,7 +453,7 @@ function buildRealBuildingTiles(roads) {
         nearestIsArterial = seg.highway === 'primary' || seg.highway === 'secondary';
       }
     }
-    if (overlapsRoad || minClearance > 34) continue;
+    if (overlapsRoad) continue;
 
     // Realistic Vancouver height & architectural style from real footprint area + Downtown/Arterial zone
     const isDowntown = cz < -2600 && cx > 1800 && cx < 5400;
@@ -347,17 +484,11 @@ function buildRealBuildingTiles(roads) {
     kept++;
   }
 
-  // Cap ultra-dense single tiles cleanly at 950 buildings so every tile stays < 42 KB and 60 FPS!
+  // Preserve 100% of ALL valid BuildingFootprint buildings in every 1km tile (ZERO dropping / capping!)
   const tileNames = [];
   let totalWritten = 0;
   let totalBytes = 0;
-  for (const [tk, arr] of tiles.entries()) {
-    let list = arr;
-    if (arr.length > 950) {
-      const step = arr.length / 950;
-      list = [];
-      for (let i = 0; i < 950; i++) list.push(arr[Math.floor(i * step)]);
-    }
+  for (const [tk, list] of tiles.entries()) {
     const str = JSON.stringify(list);
     fs.writeFileSync(path.join(outDir, `${tk}.json`), str, 'utf8');
     tileNames.push(tk);
@@ -487,25 +618,165 @@ async function buildCityElevationGrid() {
   return { minX, maxX, minZ, maxZ, cols, rows, baseElevationMeters: baseElev, heights };
 }
 
+async function fetchOsmVancouverLanes() {
+  const cachePath = 'C:/Users/yeung/.gemini/antigravity/brain/cf439117-69a6-46c1-9c35-217e91489494/scratch/osm_vancouver_lanes.json';
+  if (fs.existsSync(cachePath)) {
+    try {
+      const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+      if (Array.isArray(cached) && cached.length > 1000) {
+        console.log(`[OSM Lanes] Loaded ${cached.length} cached Vancouver lane ways!`);
+        return cached;
+      }
+    } catch {
+      // ignore corrupt cache
+    }
+  }
+
+  const query = `[out:json][timeout:75];
+way["highway"~"^(trunk|primary|secondary|tertiary|unclassified|residential|trunk_link|primary_link|secondary_link)$"]["lanes"](49.1995,-123.225,49.3145,-123.0232);
+out tags geom(49.1995,-123.225,49.3145,-123.0232);`;
+
+  const endpoints = [
+    'https://overpass-api.de/api/interpreter',
+    'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+    'https://overpass.private.coffee/api/interpreter',
+    'https://overpass-api.de/api/interpreter',
+  ];
+
+  for (let attempt = 0; attempt < endpoints.length; attempt++) {
+    const ep = endpoints[attempt];
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 2500));
+    console.log(`[Fetch OSM Lanes] Querying ${ep} (attempt ${attempt + 1})...`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 85000);
+    try {
+      const res = await fetch(ep, {
+        method: 'POST',
+        body: 'data=' + encodeURIComponent(query),
+        signal: controller.signal,
+        headers: { 'User-Agent': 'VancouverDrivingSim/5.0 (CityOfVancouver)' },
+      });
+      if (!res.ok) {
+        console.warn(`[OSM Lanes] HTTP ${res.status} from ${ep}`);
+        continue;
+      }
+      const text = await res.text();
+      if (!text.trim().startsWith('{')) {
+        console.warn(`[OSM Lanes] Non-JSON response from ${ep}`);
+        continue;
+      }
+      const json = JSON.parse(text);
+      const els = json.elements || [];
+      if (els.length > 500) {
+        console.log(`[OSM Lanes] Retrieved ${els.length} City of Vancouver ways with real lane tags!`);
+        try {
+          fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+          fs.writeFileSync(cachePath, JSON.stringify(els));
+        } catch {
+          // ignore
+        }
+        return els;
+      }
+    } catch (err) {
+      console.warn(`[OSM Lanes] Error from ${ep}:`, err.message);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  console.warn('[OSM Lanes] Proceeding without live Overpass enrichment.');
+  return [];
+}
+
+function parseIntClamped(val, min, max) {
+  const n = parseInt(String(val ?? ''), 10);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(min, Math.min(max, n));
+}
+
 async function main() {
   const t0 = Date.now();
   const [
     publicStreetFeats,
+    nonCityStreetFeats,
     signalFeats,
     bikewayFeats,
     oneWayFeats,
     sidewalkFeats,
     schoolFeats,
     elevationGrid,
+    osmLaneWays,
   ] = await Promise.all([
     fetchExportGeoJson('public-streets'),
+    fetchExportGeoJson('non-city-streets'),
     fetchExportGeoJson('traffic-signals'),
     fetchExportGeoJson('bikeways'),
     fetchExportGeoJson('one-way-streets'),
     fetchExportGeoJson('sidewalk-condition-rating'),
     fetchExportGeoJson('schools'),
     buildCityElevationGrid(),
+    fetchOsmVancouverLanes(),
   ]);
+
+  const speedLimitData = loadLocalSpeedLimitSegments();
+
+  // 0. Index ALL OpenStreetMap ways with real lane counts & maxspeed spatially!
+  const osmLaneGrid = new SpatialGrid(45);
+  let osmIndexedSegs = 0;
+  for (const w of osmLaneWays) {
+    const tags = w.tags || {};
+    const geom = w.geometry;
+    if (!Array.isArray(geom) || geom.length < 2) continue;
+
+    const totalLanes = parseIntClamped(tags.lanes, 1, 6);
+    if (!totalLanes) continue;
+    const isOneWay = tags.oneway === 'yes' || tags.oneway === '1' || tags.oneway === 'true';
+    const isReverseOneWay = tags.oneway === '-1';
+    let fwd = parseIntClamped(tags['lanes:forward'], 0, 5);
+    let bwd = parseIntClamped(tags['lanes:backward'], 0, 5);
+    if (isOneWay || isReverseOneWay) {
+      fwd = totalLanes;
+      bwd = 0;
+    } else if (fwd > 0 && bwd > 0) {
+      // Exact asymmetric or symmetric directional split from OSM!
+    } else if (fwd > 0 && totalLanes > fwd) {
+      bwd = Math.max(1, totalLanes - fwd);
+    } else if (bwd > 0 && totalLanes > bwd) {
+      fwd = Math.max(1, totalLanes - bwd);
+    } else {
+      fwd = Math.ceil(totalLanes / 2);
+      bwd = Math.max(1, totalLanes - fwd);
+    }
+
+    const rawMaxSpd = parseIntClamped(String(tags.maxspeed || '').replace(/[^\d]/g, ''), 20, 80);
+    const streetNorm = normName(tags.name || '');
+
+    for (let i = 0; i < geom.length - 1; i++) {
+      const g0 = isReverseOneWay ? geom[i + 1] : geom[i];
+      const g1 = isReverseOneWay ? geom[i] : geom[i + 1];
+      if (!g0 || !g1 || typeof g0.lat !== 'number' || typeof g1.lat !== 'number') continue;
+      if (!isInsideVancouver(g0.lat, g0.lon)) continue;
+      const a = latLngToMeters(g0.lat, g0.lon);
+      const b = latLngToMeters(g1.lat, g1.lon);
+      const len = Math.hypot(b.x - a.x, b.z - a.z);
+      if (len < 2) continue;
+      osmLaneGrid.addSegment(a.x, a.z, b.x, b.z, {
+        ax: a.x,
+        az: a.z,
+        bx: b.x,
+        bz: b.z,
+        tx: (b.x - a.x) / len,
+        tz: (b.z - a.z) / len,
+        oneway: isOneWay || isReverseOneWay,
+        lanes: Math.min(6, fwd + bwd),
+        fwd,
+        bwd,
+        maxspeed: rawMaxSpd,
+        streetNorm,
+      });
+      osmIndexedSegs++;
+    }
+  }
+  console.log(`[OSM Lanes] Indexed ${osmIndexedSegs} directional road lane segments across Vancouver`);
 
   const crosswalks = loadLocalCrosswalks();
   const turnRestrictions = loadExistingTurnRestrictions();
@@ -708,27 +979,22 @@ async function main() {
     return v;
   };
 
-  for (const f of publicStreetFeats) {
-    const p = f.properties || {};
-    const streetUse = String(p.streetuse || '').trim().toLowerCase();
-    if (!DRIVABLE_USES.has(streetUse)) continue;
-
-    const geom = f.geometry;
-    if (!geom) continue;
-    const lines =
-      geom.type === 'LineString'
-        ? [geom.coordinates]
-        : geom.type === 'MultiLineString'
-          ? geom.coordinates
-          : [];
-
-    const name = cleanStreetName(p.hblock);
-    const namedBridge = isBridgeOrRampName(name) || isBridgeOrRampName(String(p.hblock || ''));
-
+  const ingestStreetLines = (lines, name, streetUse, rawLabel, enforceBoundary) => {
+    const namedBridge = isBridgeOrRampName(name) || isBridgeOrRampName(rawLabel);
     for (const line of lines) {
       if (!line || line.length < 2) continue;
-      const midC = line[Math.floor(line.length / 2)];
-      if (!isInsideVancouver(midC[1], midC[0])) continue;
+      if (enforceBoundary) {
+        const midC = line[Math.floor(line.length / 2)];
+        const startC = line[0];
+        const endC = line[line.length - 1];
+        if (
+          !isInsideVancouver(midC[1], midC[0]) &&
+          !isInsideVancouver(startC[1], startC[0]) &&
+          !isInsideVancouver(endC[1], endC[0])
+        ) {
+          continue;
+        }
+      }
 
       const pts = [];
       for (let i = 0; i < line.length; i++) {
@@ -736,7 +1002,7 @@ async function main() {
         if (
           pts.length === 0 ||
           i === line.length - 1 ||
-          Math.hypot(m.x - pts[pts.length - 1].x, m.z - pts[pts.length - 1].z) >= 13
+          Math.hypot(m.x - pts[pts.length - 1].x, m.z - pts[pts.length - 1].z) >= 11
         ) {
           pts.push(m);
         }
@@ -747,20 +1013,71 @@ async function main() {
       for (let i = 1; i < pts.length; i++) {
         totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
       }
-      if (totalLen < 12) continue;
+      // Keep short connector segments down to 2.5m so roads NEVER disconnect at split/offset intersections!
+      if (totalLen < 2.5) continue;
 
-      // Deduplicate co-located / dual-line overlaps cleanly
+      // Deduplicate ONLY genuinely identical overlapping segments (include midpoint at 2m precision so curved ramps & split carriageways are NEVER deleted!)
       const startPt = pts[0];
+      const midPt = pts[Math.floor(pts.length / 2)];
       const endPt = pts[pts.length - 1];
-      const kA = `${Math.round(startPt.x / 6)}_${Math.round(startPt.z / 6)}`;
-      const kB = `${Math.round(endPt.x / 6)}_${Math.round(endPt.z / 6)}`;
-      const dupKey = kA < kB ? `${kA}|${kB}` : `${kB}|${kA}`;
+      const kA = `${Math.round(startPt.x / 2)}_${Math.round(startPt.z / 2)}`;
+      const kM = `${Math.round(midPt.x / 2)}_${Math.round(midPt.z / 2)}`;
+      const kB = `${Math.round(endPt.x / 2)}_${Math.round(endPt.z / 2)}`;
+      const dupKey = kA < kB ? `${kA}|${kM}|${kB}` : `${kB}|${kM}|${kA}`;
       if (dedupKeys.has(dupKey)) continue;
       dedupKeys.add(dupKey);
 
       rawSegments.push({ name, streetUse, pts, totalLen, bridge: namedBridge });
     }
+  };
+
+  for (const f of publicStreetFeats) {
+    const p = f.properties || {};
+    const streetUse = String(p.streetuse || '').trim().toLowerCase();
+    if (!DRIVABLE_USES.has(streetUse)) continue;
+    const geom = f.geometry;
+    if (!geom) continue;
+    const lines =
+      geom.type === 'LineString'
+        ? [geom.coordinates]
+        : geom.type === 'MultiLineString'
+          ? geom.coordinates
+          : [];
+    const name = cleanStreetName(p.hblock);
+    ingestStreetLines(lines, name, streetUse, String(p.hblock || ''), false);
   }
+
+  // Also ingest City of Vancouver `non-city-streets` (Stanley Park Drive/Causeway, Highway 1, Granville Island, Waterfront/Commissioner St, Bridge approaches!)
+  const beforeNonCity = rawSegments.length;
+  for (const f of nonCityStreetFeats) {
+    const p = f.properties || {};
+    const geom = f.geometry;
+    if (!geom) continue;
+    const lines =
+      geom.type === 'LineString'
+        ? [geom.coordinates]
+        : geom.type === 'MultiLineString'
+          ? geom.coordinates
+          : [];
+    const rawName = String(p.streetname || p.hblock || '').trim();
+    const name = rawName ? cleanStreetName(rawName) : 'Vancouver Park / Access Rd';
+    const lower = name.toLowerCase();
+    const isHwyOrMajor =
+      lower.includes('highway') ||
+      lower.includes('bridge') ||
+      lower.includes('causeway') ||
+      lower.includes('boulevard') ||
+      lower.includes('blvd') ||
+      lower.includes('commissioner');
+    const streetUse = isHwyOrMajor
+      ? 'arterial'
+      : String(p.type || '').toLowerCase().includes('private')
+        ? 'residential'
+        : 'collector';
+    ingestStreetLines(lines, name, streetUse, rawName, true);
+  }
+  const nonCityAdded = rawSegments.length - beforeNonCity;
+  console.log(`[Road Completeness] Public streets: ${beforeNonCity} + Non-City Vancouver streets: ${nonCityAdded} = ${rawSegments.length} total segments!`);
 
   // 5b. Automatically detect grade-separated overpasses/bridges where two segments cross in 2D
   //     WITHOUT sharing a vertex (e.g., Granville Bridge / Burrard Bridge / Cambie Bridge / Georgia Viaduct over W 4th / W 2nd / Pacific!)
@@ -869,6 +1186,8 @@ async function main() {
   let bikeLaneCount = 0;
   let bikeSharedCount = 0;
   let oneWayCount = 0;
+  let osmMatchedRoads = 0;
+  const laneHistogram = new Map();
 
   for (let i = 0; i < finalRaw.length; i++) {
     const seg = finalRaw[i];
@@ -944,31 +1263,135 @@ async function main() {
 
     let highway = 'residential';
     let lanes = 2;
+    let lanesForward = 1;
+    let lanesBackward = 1;
     let laneWidth = 3.4;
     if (oneway) {
       highway = 'oneway';
       lanes = seg.streetUse.includes('arterial') ? 3 : 2;
+      lanesForward = lanes;
+      lanesBackward = 0;
       laneWidth = 3.25;
     } else if (seg.streetUse === 'arterial') {
       highway = 'primary';
       lanes = 4;
+      lanesForward = 2;
+      lanesBackward = 2;
       laneWidth = 3.25;
     } else if (seg.streetUse === 'secondary arterial') {
       highway = 'secondary';
       lanes = 4;
+      lanesForward = 2;
+      lanesBackward = 2;
       laneWidth = 3.25;
     } else if (seg.streetUse === 'collector') {
       highway = 'tertiary';
       lanes = 2;
+      lanesForward = 1;
+      lanesBackward = 1;
       laneWidth = 3.4;
     } else {
       highway = 'residential';
       lanes = 2;
+      lanesForward = 1;
+      lanesBackward = 1;
       laneWidth = 3.5;
     }
 
-    const lanesForward = oneway ? lanes : Math.ceil(lanes / 2);
-    const lanesBackward = oneway ? 0 : Math.max(1, lanes - lanesForward);
+    // Recompute canonical direction vector AFTER any one-way polyline reversal!
+    const fdx = pts[pts.length - 1].x - pts[0].x;
+    const fdz = pts[pts.length - 1].z - pts[0].z;
+    const fmag = Math.hypot(fdx, fdz) || 1;
+    const ftx = fdx / fmag;
+    const ftz = fdz / fmag;
+
+    // REAL OPENSTREETMAP LANE COUNT & DIRECTIONAL SPLIT MATCHING (handles 1..6 lanes, asymmetric 3+2/2+1, AND wide 30m divided boulevards like Cambie & King Edward!)
+    let osmSpeedLimit = 0;
+    const osmNear = osmLaneGrid.queryRadius(mid.x, mid.z, 32);
+    if (osmNear.length > 0) {
+      let bestTwoWay = null;
+      let bestTwoWayScore = Infinity;
+      let bestOwAligned = null;
+      let bestOwAlignedScore = Infinity;
+      let bestOwOpp = null;
+      let bestOwOppScore = Infinity;
+
+      for (const om of osmNear) {
+        const d = pointToSegDist(mid.x, mid.z, om.ax, om.az, om.bx, om.bz);
+        const dot = ftx * om.tx + ftz * om.tz;
+        if (Math.abs(dot) < 0.84) continue;
+        const nameMatch =
+          segNameNorm.length >= 3 &&
+          om.streetNorm.length >= 3 &&
+          (segNameNorm === om.streetNorm ||
+            segNameNorm.includes(om.streetNorm) ||
+            om.streetNorm.includes(segNameNorm));
+        const maxD = nameMatch ? 30 : seg.streetUse === 'residential' ? 6.5 : 10.5;
+        if (d.dist > maxD) continue;
+        const score = d.dist - (nameMatch ? 8 : 0);
+
+        if (!om.oneway) {
+          if (score < bestTwoWayScore) {
+            bestTwoWayScore = score;
+            bestTwoWay = { om, dot };
+          }
+        } else {
+          if (dot > 0 && score < bestOwAlignedScore) {
+            bestOwAlignedScore = score;
+            bestOwAligned = om;
+          } else if (dot < 0 && score < bestOwOppScore) {
+            bestOwOppScore = score;
+            bestOwOpp = om;
+          }
+        }
+      }
+
+      if (oneway) {
+        const pick = bestOwAligned || bestOwOpp || bestTwoWay?.om;
+        if (pick) {
+          lanes = Math.max(1, Math.min(5, pick.lanes));
+          lanesForward = lanes;
+          lanesBackward = 0;
+          if (pick.maxspeed >= 30) osmSpeedLimit = pick.maxspeed;
+          osmMatchedRoads++;
+        }
+      } else if (bestOwAligned && bestOwOpp) {
+        // Divided dual carriageway (e.g., Cambie St, Oak St, Knight St, Kingsway, Pacific Blvd)!
+        lanesForward = Math.max(1, Math.min(3, bestOwAligned.lanes));
+        lanesBackward = Math.max(1, Math.min(3, bestOwOpp.lanes));
+        lanes = lanesForward + lanesBackward;
+        if (bestOwAligned.maxspeed >= 30) osmSpeedLimit = bestOwAligned.maxspeed;
+        osmMatchedRoads++;
+      } else if (bestTwoWay) {
+        const { om, dot } = bestTwoWay;
+        if (dot >= 0) {
+          lanesForward = Math.max(1, Math.min(3, om.fwd));
+          lanesBackward = Math.max(1, Math.min(3, om.bwd));
+        } else {
+          // OSM way runs opposite direction to public-streets polyline -> swap fwd/bwd so extra lane sits on real-world side!
+          lanesForward = Math.max(1, Math.min(3, om.bwd));
+          lanesBackward = Math.max(1, Math.min(3, om.fwd));
+        }
+        lanes = lanesForward + lanesBackward;
+        if (om.maxspeed >= 30) osmSpeedLimit = om.maxspeed;
+        osmMatchedRoads++;
+      } else if (bestOwAligned && bestOwAligned.lanes >= 2 && seg.streetUse.includes('arterial')) {
+        // Single matched carriageway of a wide arterial boulevard (e.g., 2+2 or 3+3)
+        const perDir = Math.max(1, Math.min(3, bestOwAligned.lanes));
+        lanesForward = perDir;
+        lanesBackward = perDir;
+        lanes = perDir * 2;
+        if (bestOwAligned.maxspeed >= 30) osmSpeedLimit = bestOwAligned.maxspeed;
+        osmMatchedRoads++;
+      }
+    }
+
+    // Refine lane width for 5-6 lane wide arterials (standard Vancouver arterial lanes ≈ 3.15m)
+    if (lanes >= 5) laneWidth = 3.15;
+
+    const lKey = oneway ? `${lanes} OW` : `${lanes} (${lanesForward}+${lanesBackward})`;
+    laneHistogram.set(lKey, (laneHistogram.get(lKey) || 0) + 1);
+
     const hasGreenBike = cycleway === 'lane' || cycleway === 'protected';
     const bikeExtra = hasGreenBike ? (oneway ? 1.5 : 2.6) : 0;
     const roadHalfW = (lanes * laneWidth + bikeExtra) / 2;
@@ -990,11 +1413,32 @@ async function main() {
       }
     }
 
+    // Official City of Vancouver TrafficSpeedLimitSegment spatial match (3,157 official segments!)
+    let covSpeedLimit = 0;
+    let bestSpdScore = Infinity;
+    const spdNear = speedLimitData.grid.queryRadius(mid.x, mid.z, 18);
+    for (const sp of spdNear) {
+      const d = pointToSegDist(mid.x, mid.z, sp.ax, sp.az, sp.bx, sp.bz);
+      const dot = Math.abs(ftx * sp.tx + ftz * sp.tz);
+      if (dot < 0.82 || d.dist > 14) continue;
+      const nm =
+        segNameNorm.length >= 3 &&
+        sp.streetNorm.length >= 3 &&
+        (segNameNorm === sp.streetNorm || segNameNorm.includes(sp.streetNorm));
+      const sc = d.dist - (nm ? 6 : 0);
+      if (sc < bestSpdScore) {
+        bestSpdScore = sc;
+        covSpeedLimit = sp.speedLimit;
+      }
+    }
+
     const nearSchool = schoolGrid
       .queryRadius(mid.x, mid.z, 100)
       .some((sc) => Math.hypot(sc.x - mid.x, sc.z - mid.z) < 95);
     let speedLimitKmh = 50;
     if (nearSchool) speedLimitKmh = 30;
+    else if (covSpeedLimit >= 20 && covSpeedLimit <= 70) speedLimitKmh = covSpeedLimit;
+    else if (osmSpeedLimit >= 30 && osmSpeedLimit <= 70) speedLimitKmh = osmSpeedLimit;
     else if (bikeSpeedLimit > 0 && highway === 'residential') speedLimitKmh = bikeSpeedLimit;
     else if (highway === 'residential' || cycleway === 'shared') speedLimitKmh = 30;
 
@@ -1045,6 +1489,27 @@ async function main() {
   console.log(
     `[Bikeways Strict 3-Pt] Protected: ${bikeProtectedCount}, Painted: ${bikeLaneCount}, Local/Shared: ${bikeSharedCount} | One-Way: ${oneWayCount}`
   );
+  console.log(
+    `[OSM Real Lanes] Enriched ${osmMatchedRoads}/${roads.length} Vancouver street segments! Distribution:`,
+    Object.fromEntries([...laneHistogram.entries()].sort((a, b) => b[1] - a[1]))
+  );
+  // Real-world corridor lane audit log (verify major Vancouver streets match reality!)
+  const auditCorridors = [
+    'W GEORGIA ST', 'W BROADWAY', 'W 4TH AV', 'MACDONALD ST', 'PACIFIC BLVD', 'PACIFIC ST',
+    'GRANVILLE ST', 'BURRARD ST', 'CAMBIE ST', 'OAK ST', 'KNIGHT ST', 'KINGSWAY',
+    'HOWE ST', 'SEYMOUR ST', 'HORNBY ST', 'DUNSMUIR ST', 'ROBSON ST', 'COMMERCIAL DR', 'MAIN ST', 'W 10TH AV',
+  ];
+  console.log('[Real-World Corridor Lane Audit]:');
+  for (const cn of auditCorridors) {
+    const matches = roads.filter((r) => r.name.toUpperCase() === cn);
+    const counts = new Map();
+    for (const m of matches) {
+      const k = m.oneway ? `${m.lanes}OW` : `${m.lanes}(${m.lanesForward}+${m.lanesBackward})`;
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k}:${v}`).join(', ');
+    console.log(`  ${cn.padEnd(16)} (${matches.length} segs): ${top}`);
+  }
 
   // 7. Build Intersections (strictly Ground layer; Bridge vertices stay smooth continuous decks!)
   const sigGrid = new SpatialGrid(35);
@@ -1222,11 +1687,12 @@ async function main() {
   const interIdToIdx = new Map(intersections.map((it, idx) => [it.id, idx]));
 
   // flags bitfield on road[2]: bit 0 = oneway, bit 1 = bridge/overpass
+  // lanesPacked on road[3] (v: 5): (lanesForward << 4) | lanesBackward (preserves exact asymmetric 3+2 / 2+1 & 6-lane 3+3 splits!)
   const packedRoads = roads.map((r) => [
     internName(r.name),
     hwCode[r.highway],
     (r.oneway ? 1 : 0) | (r.bridge ? 2 : 0),
-    r.lanes,
+    ((r.lanesForward & 0x0f) << 4) | (r.lanesBackward & 0x0f),
     r.speedLimitKmh,
     cwCode[r.cycleway],
     r.startIntersectionId ? interIdToIdx.get(r.startIntersectionId) : -1,
@@ -1257,11 +1723,11 @@ async function main() {
   });
 
   const payload = {
-    v: 4,
+    v: 5,
     id: 'vancouver-city-full',
     title: '溫哥華市全區 1:1 實景駕駛地圖 (City of Vancouver)',
     description:
-      '完整涵蓋溫哥華市全境（不含 North Van、Richmond、Burnaby），整合官方街道、高架橋樑、官方單車徑網路、966 組交通燈、421 組斑馬線、317 組轉彎限制、真實 BuildingFootprint 建築分塊與等高線地形。',
+      '完整涵蓋溫哥華市全境（不含 North Van、Richmond、Burnaby），整合官方街道、OpenStreetMap 真實行車線數、高架橋樑、官方單車徑網路、966 組交通燈、421 組斑馬線、317 組轉彎限制、真實 BuildingFootprint 建築分塊與等高線地形。',
     origin: ORIGIN,
     spawn,
     names: nameTable,

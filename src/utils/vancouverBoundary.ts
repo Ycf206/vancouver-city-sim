@@ -8,29 +8,29 @@ import { LatLng } from '../types/map';
  *  - Richmond (South of Fraser River North Arm)
  */
 export const CITY_OF_VANCOUVER_POLYGON: ReadonlyArray<readonly [number, number]> = [
-  [-123.2245, 49.2775], // Point Grey / Spanish Banks NW shoreline
-  [-123.1950, 49.2795], // Jericho / Locarno Beach
-  [-123.1480, 49.2790], // Kitsilano / Vanier Park
-  [-123.1460, 49.2995], // English Bay / Stanley Park West
-  [-123.1415, 49.3138], // Stanley Park Prospect Point (Burrard Inlet south shore)
-  [-123.1160, 49.2965], // Coal Harbour / Canada Place
-  [-123.0760, 49.2885], // Port of Vancouver / Burrard Inlet
-  [-123.0232, 49.2932], // NE corner at Boundary Rd & Burrard Inlet (west of Burnaby)
-  [-123.0232, 49.2008], // SE corner at Boundary Rd & Fraser River (west of Burnaby, north of Richmond)
-  [-123.0580, 49.2050], // Fraser River North Arm (South East Van)
-  [-123.1050, 49.2065], // Marine Dr / Fraserview / Sunset
-  [-123.1360, 49.2015], // Marpole / Oak St Bridge north end (north of Richmond)
-  [-123.1620, 49.2075], // SW Marine Dr / Kerrisdale south
-  [-123.1945, 49.2185], // Southlands / Musqueam north bank
-  [-123.2180, 49.2345], // SW Marine / Point Grey south
-  [-123.2245, 49.2610], // Blanca / W 16th west edge
+  [-123.2255, 49.2795], // Point Grey / Spanish Banks NW shoreline
+  [-123.1950, 49.2810], // Jericho / Locarno Beach
+  [-123.1585, 49.2995], // English Bay / Stanley Park West
+  [-123.1445, 49.3148], // Stanley Park Prospect Point (Burrard Inlet south shore)
+  [-123.1280, 49.3105], // Stanley Park East / Brockton Point
+  [-123.1120, 49.2975], // Coal Harbour / Canada Place
+  [-123.0740, 49.2925], // Port of Vancouver / Commissioner St
+  [-123.0230, 49.2948], // NE corner at Boundary Rd & Burrard Inlet (west of Burnaby)
+  [-123.0230, 49.1998], // SE corner at Boundary Rd & Fraser River (west of Burnaby, north of Richmond)
+  [-123.0580, 49.2025], // Fraser River North Arm / River District
+  [-123.1050, 49.2035], // Marine Dr / Fraserview / Sunset
+  [-123.1360, 49.1998], // Marpole / Oak St Bridge north end (north of Richmond)
+  [-123.1620, 49.2055], // SW Marine Dr / Kerrisdale south
+  [-123.1945, 49.2165], // Southlands / Musqueam north bank
+  [-123.2225, 49.2355], // SW Marine / Point Grey south
+  [-123.2255, 49.2610], // Blanca / W 16th west edge
 ];
 
 export const CITY_OF_VANCOUVER_BBOX = {
-  minLat: 49.1995,
-  maxLat: 49.3145,
-  minLng: -123.225,
-  maxLng: -123.0232, // Boundary Rd — strictly excludes Burnaby!
+  minLat: 49.1990,
+  maxLat: 49.3155,
+  minLng: -123.2260,
+  maxLng: -123.0228, // Boundary Rd — strictly excludes Burnaby!
 } as const;
 
 export const CITY_OF_VANCOUVER_CENTER: LatLng = {

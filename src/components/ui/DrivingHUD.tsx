@@ -6,6 +6,7 @@ import {
   Camera,
   CheckCircle2,
   ClipboardCheck,
+  Compass,
   Eye,
   Globe,
   Map as MapIcon,
@@ -190,9 +191,22 @@ export const DrivingHUD: React.FC = () => {
                   ? 'bg-emerald-500 text-slate-950 shadow'
                   : 'text-slate-300 hover:text-white hover:bg-slate-800'
               }`}
+              title="ICBC 路試評分模式"
             >
               <MapIcon className="w-3.5 h-3.5" />
-              <span>溫哥華實景</span>
+              <span>ICBC 路試</span>
+            </button>
+            <button
+              onClick={() => setMode('freedrive')}
+              className={`px-2 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 transition ${
+                mode === 'freedrive'
+                  ? 'bg-teal-400 text-slate-950 shadow'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800'
+              }`}
+              title="全溫哥華自由駕駛（免 ICBC 計分、無錯誤彈窗）"
+            >
+              <Compass className="w-3.5 h-3.5" />
+              <span>自由駕駛</span>
             </button>
             <button
               onClick={() => setMode('tester')}
@@ -225,7 +239,15 @@ export const DrivingHUD: React.FC = () => {
             <AddressSearchBar compact />
           </div>
 
-          {mode === 'tester' ? (
+          {mode === 'freedrive' ? (
+            <div
+              className="px-2.5 py-1.5 rounded-xl border bg-teal-950/90 border-teal-500/60 text-teal-200 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+              title="自由駕駛模式：已關閉 ICBC 評分系統與所有錯誤提示，暢遊全溫哥華"
+            >
+              <Compass className="w-4 h-4 text-teal-300" />
+              <span>自由駕駛（免計分）</span>
+            </div>
+          ) : mode === 'tester' ? (
             <div
               className="px-2.5 py-1.5 rounded-xl border bg-cyan-950/90 border-cyan-500/60 text-cyan-200 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
               title="道路測試模式已關閉 ICBC 扣分系統，供自由測試操控與路網"
@@ -364,8 +386,8 @@ export const DrivingHUD: React.FC = () => {
         </div>
       )}
 
-      {/* POSITIVE ICBC DRIVING FEEDBACK BADGE */}
-      {mode !== 'tester' && icbcPositiveNotice && !icbc.latestToast && (
+      {/* POSITIVE ICBC DRIVING FEEDBACK BADGE (Suppressed in Road Tester & Free Drive!) */}
+      {mode !== 'tester' && mode !== 'freedrive' && icbcPositiveNotice && !icbc.latestToast && (
         <div
           className="fixed left-1/2 -translate-x-1/2 z-40"
           style={{ top: showMirrorFrames ? 68 + centerH + 14 : 74 }}
@@ -377,8 +399,8 @@ export const DrivingHUD: React.FC = () => {
         </div>
       )}
 
-      {/* LIVE ICBC VIOLATION TOAST (Suppressed in Road Tester mode!) */}
-      {mode !== 'tester' && icbc.latestToast && (
+      {/* LIVE ICBC VIOLATION TOAST (Suppressed in Road Tester & Free Drive!) */}
+      {mode !== 'tester' && mode !== 'freedrive' && icbc.latestToast && (
         <div
           className="fixed left-1/2 -translate-x-1/2 z-40 max-w-md w-[90vw]"
           style={{ top: showMirrorFrames ? 68 + centerH + 14 : 74 }}
@@ -421,8 +443,9 @@ export const DrivingHUD: React.FC = () => {
         </div>
       )}
 
-      {/* LIVE CONTINUOUS WARNING PILLS */}
+      {/* LIVE CONTINUOUS WARNING PILLS (Suppressed in Parking & Free Drive!) */}
       {mode !== 'parking' &&
+        mode !== 'freedrive' &&
         (telemetry.isCrossingDoubleYellow || telemetry.isWrongWay || telemetry.isOnBikeLane) && (
           <div className="fixed left-1/2 -translate-x-1/2 bottom-[136px] z-30 flex items-center gap-2">
             {telemetry.isWrongWay && (

@@ -15,7 +15,7 @@ import {
 } from '../types/map';
 
 interface PackedCityMap {
-  v: 3 | 4;
+  v: 3 | 4 | 5;
   id: string;
   title: string;
   description: string;
@@ -101,7 +101,7 @@ export function unpackBuildingTuples(
 
 export function unpackCityMap(raw: unknown): RoadMapData {
   const packed = raw as PackedCityMap;
-  if (!packed || (packed.v !== 3 && packed.v !== 4) || !Array.isArray(packed.names)) {
+  if (!packed || (packed.v !== 3 && packed.v !== 4 && packed.v !== 5) || !Array.isArray(packed.names)) {
     return raw as RoadMapData;
   }
 
@@ -144,11 +144,20 @@ export function unpackCityMap(raw: unknown): RoadMapData {
     const flags = r[2];
     const oneway = (flags & 1) !== 0;
     const bridge = (flags & 2) !== 0;
-    const lanes = r[3];
-    const lanesForward = oneway ? lanes : Math.ceil(lanes / 2);
-    const lanesBackward = oneway ? 0 : Math.max(1, lanes - lanesForward);
+    let lanes: number;
+    let lanesForward: number;
+    let lanesBackward: number;
+    if (packed.v >= 5) {
+      lanesForward = Math.max(1, (r[3] >> 4) & 0x0f);
+      lanesBackward = oneway ? 0 : Math.max(1, r[3] & 0x0f);
+      lanes = oneway ? lanesForward : lanesForward + lanesBackward;
+    } else {
+      lanes = r[3];
+      lanesForward = oneway ? lanes : Math.ceil(lanes / 2);
+      lanesBackward = oneway ? 0 : Math.max(1, lanes - lanesForward);
+    }
     const laneWidth =
-      highway === 'residential' ? 3.5 : highway === 'tertiary' ? 3.4 : 3.25;
+      lanes >= 5 ? 3.15 : highway === 'residential' ? 3.5 : highway === 'tertiary' ? 3.4 : 3.25;
     const flatPts = r[9];
     const points: Vec2[] = [];
     for (let k = 0; k < flatPts.length; k += 2) {

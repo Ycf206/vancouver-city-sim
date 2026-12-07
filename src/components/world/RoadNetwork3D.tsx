@@ -187,7 +187,8 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
       width: number,
       halfW: number,
       totalDist: number,
-      travelLanes: number
+      travelLanes: number,
+      isForwardApproach: boolean
     ) => {
       if (road.bridge || totalDist < 7.0) return;
       if (inter.controlType === 'uncontrolled') return; // Clean ramp/Y-merge: no perpendicular crosswalk clutter!
@@ -218,8 +219,14 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
 
       const hasBike = road.cycleway === 'lane' || road.cycleway === 'protected';
       const bikeSideW = hasBike ? (road.oneway ? 1.5 : 1.3) : 0;
-      const laneW = road.laneWidth || 3.4;
-      const driveHalf = Math.max(2.6, halfW - (road.oneway ? 0 : bikeSideW));
+      const totalLanes = Math.max(1, road.lanes);
+      const totalDriveW = road.oneway ? Math.max(3.0, width - bikeSideW) : Math.max(5.0, width - bikeSideW * 2);
+      const effLaneW = totalDriveW / totalLanes;
+      const lanesBack = road.oneway ? 0 : Math.max(1, road.lanesBackward || Math.floor(totalLanes / 2));
+      const yellowX = road.oneway ? -halfW : -halfW + bikeSideW + lanesBack * effLaneW;
+      // Lateral start & span of approaching travel lanes along approaching right-normal (anx, anz)
+      const travelStart = road.oneway ? -halfW : isForwardApproach ? yellowX : -yellowX;
+      const travelSpan = Math.max(2.6, Math.max(1, travelLanes) * effLaneW);
       const baseYOff = getRoadSurfaceYOffset(road);
 
       // 1. Zebra Crosswalk placed cleanly behind intersection edge (avoid overlapping adjacent arms!)
@@ -233,30 +240,28 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
         }
       }
 
-      // 2. Thick White Stop Line strictly constrained to motor-vehicle travel lanes
+      // 2. Thick White Stop Line strictly constrained to motor-vehicle travel lanes (aligned with asymmetric splits!)
       if (isSignal || isStopApproach) {
-        const shiftRight = road.oneway ? -bikeSideW * 0.5 : driveHalf * 0.5;
+        const shiftRight = travelStart + travelSpan * 0.5;
         const slX = edgeX - atx * 4.1 + anx * shiftRight;
         const slZ = edgeZ - atz * 4.1 + anz * shiftRight;
-        const stopW = road.oneway ? Math.max(3.0, width - bikeSideW - 0.3) : driveHalf * 0.90;
+        const stopW = travelSpan * 0.90;
         stopLineGeoms.push(
           buildDrapedDecalQuad(slX, slZ, stopW, 0.75, atx, atz, baseYOff + 0.025, hFn)
         );
 
         // 3. White "STOP" Pavement Stencil ONLY on true STOP approaches (never on free-flowing arterials!)
         if (isStopApproach && totalDist >= 11.5) {
-          const stLaneCenter = road.oneway
-            ? 0
-            : Math.min(driveHalf - 1.2, laneW * 0.5 + (travelLanes >= 2 ? laneW * 0.5 : 0));
+          const stLaneCenter = travelStart + travelSpan * 0.5;
           const stX = edgeX - atx * 7.3 + anx * stLaneCenter;
           const stZ = edgeZ - atz * 7.3 + anz * stLaneCenter;
           stopTextGeoms.push(
-            buildDrapedDecalQuad(stX, stZ, Math.min(2.7, laneW * 0.78), 1.9, atx, atz, baseYOff + 0.023, hFn)
+            buildDrapedDecalQuad(stX, stZ, Math.min(2.7, effLaneW * 0.78), 1.9, atx, atz, baseYOff + 0.023, hFn)
           );
         }
       }
 
-      // 4. Exact Lane-Centered Pavement Turn Arrows
+      // 4. Exact Lane-Centered Pavement Turn Arrows (supports 2, 3, 4, 5, and 6-lane Vancouver arterials!)
       if (totalDist >= 15.5 && (isSignal || road.lanes >= 4)) {
         const hasLeftRestr = Boolean(inter.leftRestrictions?.[approachDir]);
         const hasRightRestr = Boolean(
@@ -266,10 +271,8 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
         const hasLeftBay = inter.leftTurnBays?.includes(approachDir) ?? false;
         const hasRightBay = inter.rightTurnBays?.includes(approachDir) ?? false;
 
-        const innerLaneCenter = road.oneway ? -halfW + laneW * 0.5 : laneW * 0.5;
-        const outerLaneCenter = road.oneway
-          ? -halfW + laneW * (Math.max(1, travelLanes) - 0.5)
-          : laneW * (Math.max(1, travelLanes) - 0.5);
+        const innerLaneCenter = travelStart + effLaneW * 0.5;
+        const outerLaneCenter = travelStart + effLaneW * (Math.max(1, travelLanes) - 0.5);
 
         if (travelLanes >= 2) {
           const innerKind = !hasLeftRestr && (hasLeftBay || road.turnArrows?.includes('left')) ? 'left' : 'straight';
@@ -278,6 +281,14 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
           const iq = buildDrapedDecalQuad(ix, iz, 1.75, 3.0, atx, atz, baseYOff + 0.022, hFn);
           if (innerKind === 'left') arrowLeftGeoms.push(iq);
           else arrowStraightGeoms.push(iq);
+
+          // Center through-lanes on 3-lane-per-direction arterials (e.g., W Georgia, Granville, Oak, Knight)
+          for (let midL = 1; midL < travelLanes - 1; midL++) {
+            const midCenter = travelStart + effLaneW * (midL + 0.5);
+            const mx = edgeX - atx * 10.6 + anx * midCenter;
+            const mz = edgeZ - atz * 10.6 + anz * midCenter;
+            arrowStraightGeoms.push(buildDrapedDecalQuad(mx, mz, 1.75, 3.0, atx, atz, baseYOff + 0.022, hFn));
+          }
 
           const outerKind = !hasRightRestr && (hasRightBay || road.turnArrows?.includes('right')) ? 'right' : 'straight';
           const ox = edgeX - atx * 10.6 + anx * outerLaneCenter;
@@ -302,7 +313,7 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
 
       const yOff = getRoadSurfaceYOffset(road);
       const geom = buildRoadMeshGeometry(samples, width, yOff, hFn, Boolean(road.bridge));
-      const texKey = `${road.highway}_${road.oneway}_${road.lanes}_${road.lanesForward}_${road.lanesBackward}_${road.cycleway}`;
+      const texKey = `${road.highway}_${road.oneway}_${road.lanes}_${road.lanesForward}_${road.lanesBackward}_${(road.laneWidth || 3.4).toFixed(2)}_${road.cycleway}`;
       if (!roadGroups.has(texKey)) {
         roadGroups.set(texKey, {
           texture: getRoadTexture({
@@ -311,6 +322,7 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
             lanes: road.lanes,
             lanesForward: road.lanesForward,
             lanesBackward: road.lanesBackward,
+            laneWidth: road.laneWidth,
             cycleway: road.cycleway,
           }),
           geoms: [],
@@ -356,7 +368,8 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
             width,
             halfW,
             totalDist,
-            road.lanesBackward
+            road.lanesBackward,
+            false
           );
         }
       }
@@ -379,7 +392,8 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
             width,
             halfW,
             totalDist,
-            road.lanesForward
+            road.lanesForward,
+            true
           );
         }
       }

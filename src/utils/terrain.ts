@@ -95,7 +95,10 @@ export function getTerrainSlope(
 ): { height: number; seaLevelMeters: number; dhdx: number; dhdz: number } {
   const eps = 1.2;
   const h = getTerrainHeight(x, z, mode, slopeMultiplier);
-  const seaBase = mode === 'vancouver' && activeElevationGrid ? activeElevationGrid.baseElevationMeters : 0;
+  const seaBase =
+    (mode === 'vancouver' || mode === 'freedrive') && activeElevationGrid
+      ? activeElevationGrid.baseElevationMeters
+      : 0;
   if (slopeMultiplier <= 0.01) {
     return { height: 0, seaLevelMeters: seaBase, dhdx: 0, dhdz: 0 };
   }

@@ -88,7 +88,8 @@ export const AddressSearchBar: React.FC<AddressSearchBarProps> = ({
     const localPt = latLngToMeters(item.latLng, vancouverMap.origin);
     const inCurrentBounds = isFullCityLoaded || Math.hypot(localPt.x, localPt.z) <= mapBoundsRadius;
 
-    if (useSimStore.getState().mode !== 'vancouver') {
+    const curMode = useSimStore.getState().mode;
+    if (curMode !== 'vancouver' && curMode !== 'freedrive') {
       setMode('vancouver');
     }
 

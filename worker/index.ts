@@ -3,6 +3,7 @@ interface Env {
     fetch(request: Request): Promise<Response>;
   };
   TOMTOM_API_KEY?: string;
+  VITE_TOMTOM_API_KEY?: string;
 }
 
 /**
@@ -50,41 +51,59 @@ function isInsideCityOfVancouver(lat: number, lng: number): boolean {
   return inside;
 }
 
+async function queryTomTomSegment(lat: string, lng: string, zoom: number, apiKey: string) {
+  const upstreamUrl = `https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/${zoom}/json?point=${lat},${lng}&unit=KMPH&key=${encodeURIComponent(apiKey)}`;
+  const upstream = await fetch(upstreamUrl, {
+    cf: { cacheTtl: 300, cacheEverything: true },
+  } as RequestInit);
+  const text = await upstream.text();
+  return { status: upstream.status, ok: upstream.ok, text };
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname === '/api/tomtom-flow') {
-      const apiKey = env.TOMTOM_API_KEY?.trim();
+      const apiKey = (env.TOMTOM_API_KEY || env.VITE_TOMTOM_API_KEY || '').trim();
       if (!apiKey) {
         console.log(JSON.stringify({ event: 'tomtom_missing_key', path: url.pathname }));
         return new Response(
-          JSON.stringify({ error: 'TOMTOM_API_KEY is not configured' }),
+          JSON.stringify({
+            error: 'TOMTOM_API_KEY is not configured on Cloudflare Worker',
+            reason: 'missing_worker_secret',
+          }),
           {
-            status: 404,
-            headers: { 'Content-Type': 'application/json' },
+            status: 503,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-TomTom-Proxy': 'cloudflare-worker',
+            },
           }
         );
       }
 
-      const rawLat = Number(url.searchParams.get('lat') || '49.2485');
+      const rawLat = Number(url.searchParams.get('lat') || '49.2640');
       const rawLng = Number(url.searchParams.get('lng') || '-123.1680');
 
       // Strictly enforce City of Vancouver municipal boundary (NO North Van, Richmond, or Burnaby!)
       const inCity = isInsideCityOfVancouver(rawLat, rawLng);
-      const safeLat = inCity ? rawLat : 49.2485;
+      const safeLat = inCity ? rawLat : 49.2640;
       const safeLng = inCity ? rawLng : -123.1680;
 
       // Quantize to ~300m grid so multiple drivers share Cloudflare Edge Cache hits cleanly
       const rLat = (Math.round(safeLat * 300) / 300).toFixed(4);
       const rLng = (Math.round(safeLng * 300) / 300).toFixed(4);
-      const upstreamUrl = `https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/10/json?point=${rLat},${rLng}&unit=KMPH&key=${encodeURIComponent(apiKey)}`;
 
-      const upstream = await fetch(upstreamUrl, {
-        cf: { cacheTtl: 300, cacheEverything: true },
-      } as RequestInit);
+      // Query zoom=12 (arterial + collector precision); fallback to zoom=10 or W Broadway & Macdonald if no road hit!
+      let res = await queryTomTomSegment(rLat, rLng, 12, apiKey);
+      if (!res.ok && (res.status === 400 || res.status === 404)) {
+        res = await queryTomTomSegment(rLat, rLng, 10, apiKey);
+      }
+      if (!res.ok && (res.status === 400 || res.status === 404)) {
+        res = await queryTomTomSegment('49.2640', '-123.1680', 12, apiKey);
+      }
 
-      const body = await upstream.text();
       console.log(
         JSON.stringify({
           event: 'tomtom_flow_fetch',
@@ -92,16 +111,17 @@ export default {
           clamped: !inCity,
           lat: rLat,
           lng: rLng,
-          status: upstream.status,
+          status: res.status,
         })
       );
 
-      return new Response(body, {
-        status: upstream.status,
+      return new Response(res.text, {
+        status: res.status,
         headers: {
           'Content-Type': 'application/json',
-          'Cache-Control': 'public, max-age=300, s-maxage=300',
+          'Cache-Control': res.ok ? 'public, max-age=300, s-maxage=300' : 'no-store',
           'X-Vancouver-Boundary-Enforced': 'true',
+          'X-TomTom-Proxy': 'cloudflare-worker',
         },
       });
     }

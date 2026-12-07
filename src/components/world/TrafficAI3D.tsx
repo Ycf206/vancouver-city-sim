@@ -54,38 +54,84 @@ function lerpAngle(current: number, target: number, alpha: number): number {
   return current + diff * alpha;
 }
 
+/**
+ * Caches exact CatmullRomCurve3 dense points for curved roads (3+ vertices) matching `RoadNetwork3D`
+ * so AI vehicles follow curved avenues (Pacific Blvd, Cornwall, Kingsway) dead-center in their lane!
+ */
+const denseRoadPtsCache = new WeakMap<RoadSegment, Vec2[]>();
+
+function getDenseRoadPoints(road: RoadSegment): Vec2[] {
+  if (road.points.length < 3) return road.points;
+  let cached = denseRoadPtsCache.get(road);
+  if (!cached) {
+    const curve = new THREE.CatmullRomCurve3(
+      road.points.map((p) => new THREE.Vector3(p.x, 0, p.z)),
+      false,
+      'centripetal',
+      0.5
+    );
+    const totalLen = curve.getLength();
+    const steps = Math.max(10, Math.min(40, Math.ceil(totalLen / 3.5)));
+    cached = [];
+    for (let i = 0; i <= steps; i++) {
+      const v = curve.getPoint(i / steps);
+      cached.push({ x: v.x, z: v.z });
+    }
+    denseRoadPtsCache.set(road, cached);
+  }
+  return cached;
+}
+
 function getPointAlongTravel(road: RoadSegment, forward: boolean, index: number): Vec2 {
-  const pts = road.points;
+  const pts = getDenseRoadPoints(road);
   return forward ? pts[index] : pts[pts.length - 1 - index];
 }
 
-function getDirectionalLaneCount(road: RoadSegment): number {
-  return road.oneway ? Math.max(1, road.lanes) : Math.max(1, Math.floor(road.lanes / 2));
+function getRoadSegCount(road: RoadSegment): number {
+  return Math.max(1, getDenseRoadPoints(road).length - 1);
+}
+
+function getDirectionalLaneCount(road: RoadSegment, forward: boolean): number {
+  if (road.oneway) return Math.max(1, road.lanes);
+  return forward
+    ? Math.max(1, road.lanesForward || Math.ceil(road.lanes / 2))
+    : Math.max(1, road.lanesBackward || Math.max(1, Math.floor(road.lanes / 2)));
 }
 
 /**
  * Computes exact lateral offset along RIGHT-HAND normal (-tz, tx) of the car's travel direction
- * so AI vehicles always sit cleanly centered inside their legal BC right-hand travel lane!
+ * so AI vehicles always sit cleanly centered inside their legal BC right-hand travel lane,
+ * including real Vancouver 6-lane (3+3), asymmetric (3+2, 2+1), and multi-lane one-way roads!
  */
-function computeLaneOffset(road: RoadSegment, laneIdx: number): number {
+function computeLaneOffset(road: RoadSegment, forward: boolean, laneIdx: number): number {
   const totalW = getRoadWidth(road);
   const halfW = totalW / 2;
   const hasBike = road.cycleway === 'lane' || road.cycleway === 'protected';
+  const totalLanes = Math.max(1, road.lanes);
 
   if (road.oneway) {
     const bikeSideW = hasBike ? 1.5 : 0;
     const driveW = Math.max(3.2, totalW - bikeSideW);
-    const dirLanes = Math.max(1, road.lanes);
-    const clampedIdx = Math.max(0, Math.min(dirLanes - 1, laneIdx));
-    const laneW = driveW / dirLanes;
+    const clampedIdx = Math.max(0, Math.min(totalLanes - 1, laneIdx));
+    const laneW = driveW / totalLanes;
     return -halfW + (clampedIdx + 0.5) * laneW;
+  }
+
+  const bikeSideW = hasBike ? 1.3 : 0;
+  const driveW = Math.max(5.2, totalW - bikeSideW * 2);
+  const laneW = driveW / totalLanes;
+  const lanesBack = Math.max(1, road.lanesBackward || Math.floor(totalLanes / 2));
+  const lanesFwd = Math.max(1, road.lanesForward || Math.max(1, totalLanes - lanesBack));
+  // Double-yellow divider X coordinate along the road's canonical right normal
+  const yellowX = -halfW + bikeSideW + lanesBack * laneW;
+
+  if (forward) {
+    const clampedIdx = Math.max(0, Math.min(lanesFwd - 1, laneIdx));
+    return yellowX + (clampedIdx + 0.5) * laneW;
   } else {
-    const bikeSideW = hasBike ? 1.3 : 0;
-    const driveHalfW = Math.max(2.8, halfW - bikeSideW);
-    const dirLanes = Math.max(1, Math.floor(road.lanes / 2));
-    const clampedIdx = Math.max(0, Math.min(dirLanes - 1, laneIdx));
-    const laneW = driveHalfW / dirLanes;
-    return (clampedIdx + 0.5) * laneW;
+    const clampedIdx = Math.max(0, Math.min(lanesBack - 1, laneIdx));
+    // Travel right normal is opposite to canonical road right normal
+    return (clampedIdx + 0.5) * laneW - yellowX;
   }
 }
 
@@ -106,11 +152,11 @@ function getRoadSegInfo(
   const nx = -tz; // Right-hand normal in Three.js XZ plane
   const nz = tx;
   const t = Math.max(0, Math.min(1, segDist / segLen));
-  const laneOff = computeLaneOffset(road, laneIdx);
+  const laneOff = computeLaneOffset(road, forward, laneIdx);
 
   // Remaining distance from current position to the end of this road polyline
   let remDist = Math.max(0, segLen - segDist);
-  const segCount = road.points.length - 1;
+  const segCount = getRoadSegCount(road);
   for (let s = segIdx + 1; s < segCount; s++) {
     const p0 = getPointAlongTravel(road, forward, s);
     const p1 = getPointAlongTravel(road, forward, s + 1);
@@ -161,12 +207,12 @@ function spawnAgentNearPlayer(
 ): boolean {
   const minDist = initialScatter
     ? isStreamingCity
-      ? 35
-      : 22
+      ? 24
+      : 18
     : isStreamingCity
-      ? 135
-      : 45;
-  const maxDist = isStreamingCity ? 265 : 220;
+      ? 105
+      : 40;
+  const maxDist = isStreamingCity ? 230 : 210;
 
   let pool = isStreamingCity
     ? spatial.queryRoadsInRadius(px, pz, maxDist + 30)
@@ -215,9 +261,9 @@ function spawnAgentNearPlayer(
 
     // STRICT ONE-WAY COMPLIANCE: one-way roads MUST ALWAYS travel forward!
     const forward = chosen.oneway ? true : Math.random() < 0.5;
-    const dirLanes = getDirectionalLaneCount(chosen);
+    const dirLanes = getDirectionalLaneCount(chosen, forward);
     const laneIdx = Math.floor(Math.random() * dirLanes);
-    const segCount = chosen.points.length - 1;
+    const segCount = getRoadSegCount(chosen);
     const segIdx = Math.floor(Math.random() * segCount);
     const a = getPointAlongTravel(chosen, forward, segIdx);
     const b = getPointAlongTravel(chosen, forward, segIdx + 1);
@@ -233,7 +279,7 @@ function spawnAgentNearPlayer(
     for (let j = 0; j < others.length; j++) {
       const o = others[j];
       if (!o.active || o.id === agent.id) continue;
-      if (Math.hypot(o.x - info.x, o.z - info.z) < 16) {
+      if (Math.hypot(o.x - info.x, o.z - info.z) < 12.5) {
         tooClose = true;
         break;
       }
@@ -325,7 +371,7 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
 
   const poolSize = useMemo(() => {
     if (mapData.roads.length === 0) return 0;
-    return Math.min(18, Math.max(5, targetCount));
+    return Math.min(48, Math.max(10, targetCount));
   }, [mapData.roads.length, targetCount]);
 
   // Persistent vehicle slot metadata — NEVER re-created when the player drives across chunks!
@@ -384,7 +430,7 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
     }
 
     const flowCapMs = Math.max(4.5, aiMaxSpeedKmh / 3.6);
-    const recycleDist = isStreamingCity ? 335 : 320;
+    const recycleDist = isStreamingCity ? 275 : 300;
     const published: Array<{ id: string; x: number; z: number; rotY: number; speedMs: number }> = [];
 
     for (let i = 0; i < agents.length; i++) {
@@ -515,10 +561,10 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
       car.speedMs = THREE.MathUtils.lerp(car.speedMs, desiredSpeed, Math.min(1, dt * accelRate));
       if (car.speedMs < 0.04 && desiredSpeed === 0) car.speedMs = 0;
 
-      // Advance smoothly along polyline segments
+      // Advance smoothly along dense curved polyline segments
       let moveDist = car.speedMs * dt;
       while (moveDist > 0 && car.road) {
-        const curSegCount = car.road.points.length - 1;
+        const curSegCount = getRoadSegCount(car.road);
         const pA = getPointAlongTravel(car.road, car.forward, car.segIdx);
         const pB = getPointAlongTravel(car.road, car.forward, car.segIdx + 1);
         const curSegLen = Math.hypot(pB.x - pA.x, pB.z - pA.z) || 0.001;
@@ -542,7 +588,7 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
               car.segDist = 0;
               car.lastStopId = null;
               car.stopWaitTimer = 0;
-              const maxLanes = getDirectionalLaneCount(next.road);
+              const maxLanes = getDirectionalLaneCount(next.road, next.forward);
               car.laneIdx = Math.min(car.laneIdx, maxLanes - 1);
             } else if (!car.road.oneway && distPlayer < 130) {
               // Cul-de-sac near player on a two-way street: smoothly reverse back down the opposite lane instead of vanishing!
@@ -564,9 +610,9 @@ export const TrafficAI3D: React.FC<TrafficAI3DProps> = ({ mapData }) => {
 
       const nextInfo = getRoadSegInfo(car.road, car.forward, car.segIdx, car.segDist, car.laneIdx);
 
-      // Smoothly chase exact lane position & heading so intersection turns curve naturally without snapping!
-      const posAlpha = 1 - Math.exp(-10.5 * dt);
-      const rotAlpha = 1 - Math.exp(-8.5 * dt);
+      // Tightly track exact lane center along curves & smoothly arc across intersections!
+      const posAlpha = 1 - Math.exp(-15.5 * dt);
+      const rotAlpha = 1 - Math.exp(-12.5 * dt);
       const jumpDist = Math.hypot(nextInfo.x - car.x, nextInfo.z - car.z);
       if (jumpDist > 22) {
         car.x = nextInfo.x;

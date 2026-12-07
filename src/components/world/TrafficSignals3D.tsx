@@ -173,9 +173,11 @@ const SignalizedIntersection: React.FC<{
   });
 
   /**
-   * TRUE GEOMETRIC CORNER BISECTOR PLACEMENT (Fixes Screenshots 1 & 6 — Downtown 45° streets & angled junctions!):
-   * Computes exact sidewalk corners strictly BETWEEN actual outgoing road arms, pushes clear of ALL roads
-   * & intersection aprons via spatial.pushOffRoads, and SKIPS any corner that cannot clear asphalt!
+   * AUTHENTIC BC / VANCOUVER FAR-RIGHT TRAFFIC SIGNAL PLACEMENT (Fixes Screenshot 3!):
+   * For EVERY approaching road arm (skipping exit-only one-way arms), places its traffic signal
+   * pole strictly on the FAR-RIGHT sidewalk corner ahead of the approaching driver, with the
+   * cantilever mast arm extending LEFTWARD over the driver's travel lanes and the 3-color signal
+   * head facing directly back toward the approaching lanes!
    */
   const heads = useMemo(() => {
     const arms = spatial.getConnectedArms(inter.id);
@@ -185,55 +187,117 @@ const SignalizedIntersection: React.FC<{
       axis: 'ew' | 'ns';
       polePos: [number, number, number];
       rotY: number;
+      armLen: number;
+      shareShaft: boolean;
     }> = [];
 
     if (arms.length >= 2) {
+      // Step 1: Collect all clear geometric sidewalk corners strictly between adjacent road arms
       const sorted = [...arms].sort((a, b) => a.angle - b.angle);
-      for (let i = 0; i < sorted.length && out.length < 4; i++) {
+      const corners: Array<{ x: number; z: number; ux: number; uz: number }> = [];
+      for (let i = 0; i < sorted.length; i++) {
         const a0 = sorted[i];
         const a1 = sorted[(i + 1) % sorted.length];
         let gap = a1.angle - a0.angle;
         if (gap <= 0) gap += Math.PI * 2;
-        if (gap < 0.65) continue; // Tight acute gore — never squeeze a pole inside a narrow merge!
+        if (gap < 0.58) continue;
 
         const midA = a0.angle + gap * 0.5;
         const maxHW = Math.max(a0.halfW, a1.halfW, 4.5);
         const cornerR = Math.max(
-          inter.setback + 1.55,
-          maxHW / Math.sin(Math.min(Math.PI / 2, gap * 0.5)) + 1.5
+          inter.setback + 1.45,
+          maxHW / Math.sin(Math.min(Math.PI / 2, gap * 0.5)) + 1.45
         );
         const candX = inter.x + Math.cos(midA) * cornerR;
         const candZ = inter.z + Math.sin(midA) * cornerR;
         const placed = spatial.pushOffRoads(candX, candZ, inter.x, inter.z, 1.0, 16);
         if (!placed.clear) continue;
+        const dx = placed.x - inter.x;
+        const dz = placed.z - inter.z;
+        const mag = Math.hypot(dx, dz) || 1;
+        corners.push({ x: placed.x, z: placed.z, ux: dx / mag, uz: dz / mag });
+      }
 
-        // Orient mast arm facing oncoming traffic along arm a0 (approaching from -a0.outT -> faces +a0.outT!)
-        const inTx = -a0.outTx;
-        const inTz = -a0.outTz;
+      // Step 2: For each approaching arm, place its signal on the FAR-RIGHT corner!
+      for (let i = 0; i < arms.length && out.length < 4; i++) {
+        const arm = arms[i];
+        // Skip one-way outgoing arms (no traffic approaches the intersection from an exit-only street)
+        if (arm.road.oneway && arm.startsHere) continue;
+
+        // Approaching driver travels INWARD along (-outTx, -outTz); driver's RIGHT side is (outTz, -outTx)
+        const inTx = -arm.outTx;
+        const inTz = -arm.outTz;
+        const rightX = arm.outTz;
+        const rightZ = -arm.outTx;
+
+        // Ideal FAR-RIGHT corner direction (across intersection + on driver's right-hand side!)
+        const idealRawX = inTx * 0.72 + rightX * 0.69;
+        const idealRawZ = inTz * 0.72 + rightZ * 0.69;
+        const idealMag = Math.hypot(idealRawX, idealRawZ) || 1;
+        const idealX = idealRawX / idealMag;
+        const idealZ = idealRawZ / idealMag;
+
+        let chosenX: number | null = null;
+        let chosenZ: number | null = null;
+        let bestDot = -Infinity;
+
+        for (let c = 0; c < corners.length; c++) {
+          const cn = corners[c];
+          const rightDot = cn.ux * rightX + cn.uz * rightZ;
+          const farDot = cn.ux * inTx + cn.uz * inTz;
+          if (rightDot < 0.15 || farDot < 0.05) continue;
+          const score = cn.ux * idealX + cn.uz * idealZ;
+          if (score > bestDot) {
+            bestDot = score;
+            chosenX = cn.x;
+            chosenZ = cn.z;
+          }
+        }
+
+        // T-junction fallback: synthesize exact far-right curb corner and clear asphalt
+        if (chosenX === null || chosenZ === null) {
+          const candX = inter.x + inTx * (inter.setback + 1.6) + rightX * (arm.halfW + 1.45);
+          const candZ = inter.z + inTz * (inter.setback + 1.6) + rightZ * (arm.halfW + 1.45);
+          const placed = spatial.pushOffRoads(candX, candZ, inter.x, inter.z, 1.0, 16);
+          if (!placed.clear) continue;
+          chosenX = placed.x;
+          chosenZ = placed.z;
+        }
+
+        const relX = chosenX - inter.x;
+        const relZ = chosenZ - inter.z;
+        const shareShaft = out.some(
+          (prev) => Math.hypot(prev.polePos[0] - relX, prev.polePos[2] - relZ) < 1.2
+        );
+
         const axis: 'ew' | 'ns' = Math.abs(inTz) >= Math.abs(inTx) ? 'ns' : 'ew';
         const dir = compassFromIncoming(inTx, inTz);
-        // Mesh mast arm extends along local -X, bulbs face local +Z -> orient local +Z toward approaching drivers (along a0.outT)!
-        const rotY = Math.atan2(a0.outTx, a0.outTz);
+        // Local +Z faces directly back toward approaching driver (along arm.outT),
+        // and local -X mast arm extends LEFTWARD from the far-right pole right over the driver's lanes!
+        const rotY = Math.atan2(arm.outTx, arm.outTz);
+        const armLen = Math.min(6.8, Math.max(4.2, arm.halfW * 0.72 + 1.9));
 
         out.push({
-          key: `arm_${i}`,
+          key: `far_right_${i}`,
           dir,
           axis,
-          polePos: [placed.x - inter.x, 0, placed.z - inter.z],
+          polePos: [relX, 0, relZ],
           rotY,
+          armLen,
+          shareShaft,
         });
       }
       return out;
     }
 
-    // Fallback for tiny synthetic preset maps without arm links
+    // Fallback for tiny synthetic preset maps without arm links (each on exact FAR-RIGHT corner!)
     const offX = Math.max(inter.nsHalfW ?? inter.setback - 1, 5.0) + 1.4;
     const offZ = Math.max(inter.ewHalfW ?? inter.setback - 1, 5.0) + 1.4;
     const fallbacks: Array<{ key: string; dir: 'EB' | 'WB' | 'NB' | 'SB'; axis: 'ew' | 'ns'; sx: number; sz: number; rotY: number }> = [
-      { key: 'eb', dir: 'EB', axis: 'ew', sx: 1, sz: 1, rotY: -Math.PI / 2 },
-      { key: 'wb', dir: 'WB', axis: 'ew', sx: -1, sz: -1, rotY: Math.PI / 2 },
-      { key: 'nb', dir: 'NB', axis: 'ns', sx: 1, sz: -1, rotY: 0 },
-      { key: 'sb', dir: 'SB', axis: 'ns', sx: -1, sz: 1, rotY: Math.PI },
+      { key: 'eb', dir: 'EB', axis: 'ew', sx: 1, sz: 1, rotY: -Math.PI / 2 },  // Far-Right = SE, faces West (-X)
+      { key: 'wb', dir: 'WB', axis: 'ew', sx: -1, sz: -1, rotY: Math.PI / 2 }, // Far-Right = NW, faces East (+X)
+      { key: 'nb', dir: 'NB', axis: 'ns', sx: 1, sz: -1, rotY: 0 },            // Far-Right = NE, faces South (+Z)
+      { key: 'sb', dir: 'SB', axis: 'ns', sx: -1, sz: 1, rotY: Math.PI },      // Far-Right = SW, faces North (-Z)
     ];
     for (const f of fallbacks) {
       const placed = spatial.pushOffRoads(inter.x + f.sx * offX, inter.z + f.sz * offZ, inter.x, inter.z, 1.0, 14);
@@ -244,6 +308,8 @@ const SignalizedIntersection: React.FC<{
           axis: f.axis,
           polePos: [placed.x - inter.x, 0, placed.z - inter.z],
           rotY: f.rotY,
+          armLen: 5.2,
+          shareShaft: false,
         });
       }
     }
@@ -262,6 +328,8 @@ const SignalizedIntersection: React.FC<{
     <group position={[inter.x, baseY, inter.z]}>
       {heads.map((h) => {
         const signKind = getRestrictionSignKind(h.dir);
+        const primaryHeadX = -(h.armLen * 0.68);
+        const signX = -(h.armLen * 0.34);
         return (
           <RigidBody
             key={h.key}
@@ -270,20 +338,25 @@ const SignalizedIntersection: React.FC<{
             rotation={[0, h.rotY, 0]}
             onCollisionEnter={() => registerCollision('交通燈柱')}
           >
-            <CuboidCollider args={[0.18, 3.0, 0.18]} position={[0, 3.0, 0]} />
-            <mesh position={[0, 2.9, 0]}>
-              <cylinderGeometry args={[0.1, 0.14, 6.8, 8]} />
-              <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.35} />
-            </mesh>
-            <mesh position={[-2.6, 5.95, 0]} rotation={[0, 0, Math.PI / 2]}>
-              <cylinderGeometry args={[0.07, 0.09, 5.2, 6]} />
+            {!h.shareShaft && (
+              <>
+                <CuboidCollider args={[0.18, 3.0, 0.18]} position={[0, 3.0, 0]} />
+                <mesh position={[0, 2.9, 0]}>
+                  <cylinderGeometry args={[0.1, 0.14, 6.8, 8]} />
+                  <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.35} />
+                </mesh>
+              </>
+            )}
+            {/* Horizontal cantilever mast arm extending leftward over the approaching travel lanes */}
+            <mesh position={[-h.armLen / 2, 5.95, 0]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.07, 0.09, h.armLen, 6]} />
               <meshStandardMaterial color="#64748b" metalness={0.65} roughness={0.35} />
             </mesh>
             {signKind && (
-              <group position={[-1.55, 5.55, 0.12]}>
+              <group position={[signX, 5.55, 0.12]}>
                 <mesh>
                   <planeGeometry args={[0.92, 0.92]} />
-                  <meshStandardMaterial map={getBCRoadSignTexture(signKind)} transparent roughness={0.35} />
+                  <meshStandardMaterial map={getBCRoadSignTexture(signKind)} transparent side={THREE.FrontSide} roughness={0.35} />
                 </mesh>
                 <mesh position={[0, 0, -0.02]}>
                   <boxGeometry args={[0.88, 0.88, 0.02]} />
@@ -291,7 +364,8 @@ const SignalizedIntersection: React.FC<{
                 </mesh>
               </group>
             )}
-            <group position={[-3.5, 5.65, 0.08]}>
+            {/* Primary Overhead 3-Light Signal Head (centered over driver's right-hand travel lanes) */}
+            <group position={[primaryHeadX, 5.65, 0.08]}>
               <mesh>
                 <boxGeometry args={[0.72, 1.48, 0.08]} />
                 <meshStandardMaterial color="#facc15" roughness={0.4} />
@@ -324,6 +398,46 @@ const SignalizedIntersection: React.FC<{
               </mesh>
               <mesh position={[0, -0.4, 0.19]}>
                 <sphereGeometry args={[0.15, 10, 10]} />
+                <meshStandardMaterial
+                  ref={(mat) => {
+                    if (mat) (h.axis === 'ew' ? bulbsRef.current.ewGreen : bulbsRef.current.nsGreen).push(mat);
+                  }}
+                  color="#14532d"
+                  emissive="#22c55e"
+                  emissiveIntensity={0.08}
+                />
+              </mesh>
+            </group>
+            {/* BC Secondary Far-Right Pole-Mounted Auxiliary Signal Head (clearly visible on right curb!) */}
+            <group position={[-0.45, 4.15, 0.14]} scale={[0.72, 0.72, 0.72]}>
+              <mesh>
+                <boxGeometry args={[0.56, 1.32, 0.22]} />
+                <meshStandardMaterial color="#18181b" roughness={0.6} />
+              </mesh>
+              <mesh position={[0, 0.4, 0.14]}>
+                <sphereGeometry args={[0.14, 8, 8]} />
+                <meshStandardMaterial
+                  ref={(mat) => {
+                    if (mat) (h.axis === 'ew' ? bulbsRef.current.ewRed : bulbsRef.current.nsRed).push(mat);
+                  }}
+                  color="#7f1d1d"
+                  emissive="#ef4444"
+                  emissiveIntensity={0.08}
+                />
+              </mesh>
+              <mesh position={[0, 0, 0.14]}>
+                <sphereGeometry args={[0.14, 8, 8]} />
+                <meshStandardMaterial
+                  ref={(mat) => {
+                    if (mat) (h.axis === 'ew' ? bulbsRef.current.ewAmber : bulbsRef.current.nsAmber).push(mat);
+                  }}
+                  color="#78350f"
+                  emissive="#f59e0b"
+                  emissiveIntensity={0.08}
+                />
+              </mesh>
+              <mesh position={[0, -0.4, 0.14]}>
+                <sphereGeometry args={[0.14, 8, 8]} />
                 <meshStandardMaterial
                   ref={(mat) => {
                     if (mat) (h.axis === 'ew' ? bulbsRef.current.ewGreen : bulbsRef.current.nsGreen).push(mat);
