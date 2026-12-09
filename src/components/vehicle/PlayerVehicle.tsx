@@ -5,7 +5,7 @@ import { CuboidCollider, RapierRigidBody, RigidBody } from '@react-three/rapier'
 import { liveWorldRefs, useSimStore } from '../../store/useSimStore';
 import { ICBCRuleEvaluator } from '../../engine/icbcEvaluator';
 import { evaluateParkingBay } from '../../engine/parkingEvaluator';
-import { queryRoadSemantics } from '../../utils/roadGeometry';
+import { queryBridgeDeckSurface, queryRoadSemantics } from '../../utils/roadGeometry';
 import { AutoGear, ManualGear } from '../../types/vehicle';
 import { degToRad } from '../../utils/geoProjection';
 import { getTerrainSlope } from '../../utils/terrain';
@@ -38,6 +38,8 @@ export const PlayerVehicle: React.FC = () => {
   const wheelFRRef = useRef<THREE.Group>(null);
   const leftTurnIndRef = useRef<THREE.MeshStandardMaterial>(null);
   const rightTurnIndRef = useRef<THREE.MeshStandardMaterial>(null);
+  const brakeLightLRef = useRef<THREE.MeshStandardMaterial>(null);
+  const brakeLightRRef = useRef<THREE.MeshStandardMaterial>(null);
 
   const cameraMode = useSimStore((s) => s.cameraMode);
   const mode = useSimStore((s) => s.mode);
@@ -79,6 +81,7 @@ export const PlayerVehicle: React.FC = () => {
     lastSolidHitAt: 0,
     lastSlopePercent: 0,
     lastElevation: 0,
+    bridgeLift: 0,
     lastLeftCheck: 0,
     lastRightCheck: 0,
     lastRearCheck: 0,
@@ -314,7 +317,18 @@ export const PlayerVehicle: React.FC = () => {
       const rst = liveWorldRefs.pendingReset;
       liveWorldRefs.pendingReset = null;
       const elev = getTerrainSlope(rst.x, rst.z, store.mode, slopeMult).height;
-      rb.setTranslation({ x: rst.x, y: elev + 0.66, z: rst.z }, true);
+      // Check if teleported directly onto an elevated bridge deck (e.g., over False Creek) vs ground road!
+      let initLift = 0;
+      if (store.mode !== 'parking' && store.activeMap.roads.length > 0) {
+        const nearGround = getMapSpatialIndex(store.activeMap).isPointOnAnyRoad(rst.x, rst.z, 1.5);
+        if (!nearGround) {
+          const brHit = queryBridgeDeckSurface(rst.x, rst.z, 6.2, store.activeMap);
+          if (brHit.onBridge) initLift = brHit.lift;
+        }
+      }
+      phys.bridgeLift = initLift;
+      liveWorldRefs.playerBridgeLift = initLift;
+      rb.setTranslation({ x: rst.x, y: elev + initLift + 0.66, z: rst.z }, true);
       tmpQuat.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rst.rotationY);
       rb.setRotation({ x: tmpQuat.x, y: tmpQuat.y, z: tmpQuat.z, w: tmpQuat.w }, true);
       rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
@@ -366,10 +380,26 @@ export const PlayerVehicle: React.FC = () => {
       }
     }
 
-    // 2) TRUE 3D HILL SLOPE & ELEVATION GRAVITY PHYSICS!
+    // 2) TRUE 3D HILL SLOPE + ELEVATION-AWARE BRIDGE/VIADUCT DECK PHYSICS!
     const terrain = getTerrainSlope(pos.x, pos.z, store.mode, slopeMult);
-    const forwardGrade = fx * terrain.dhdx + fz * terrain.dhdz;
-    const lateralGrade = rx * terrain.dhdx + rz * terrain.dhdz;
+    const bridgeSurf =
+      store.mode !== 'parking' && store.activeMap.roads.length > 0
+        ? queryBridgeDeckSurface(pos.x, pos.z, phys.bridgeLift, store.activeMap)
+        : { onBridge: false, road: null, lift: 0, slopeX: 0, slopeZ: 0, distToCenter: Infinity, halfW: 0 };
+
+    if (bridgeSurf.onBridge) {
+      phys.bridgeLift = THREE.MathUtils.lerp(phys.bridgeLift, bridgeSurf.lift, 1 - Math.exp(-22 * dt));
+    } else if (phys.bridgeLift > 0.02) {
+      phys.bridgeLift = THREE.MathUtils.lerp(phys.bridgeLift, 0, 1 - Math.exp(-14 * dt));
+    } else {
+      phys.bridgeLift = 0;
+    }
+    liveWorldRefs.playerBridgeLift = phys.bridgeLift;
+
+    const totalDhdx = terrain.dhdx + (bridgeSurf.onBridge ? bridgeSurf.slopeX : 0);
+    const totalDhdz = terrain.dhdz + (bridgeSurf.onBridge ? bridgeSurf.slopeZ : 0);
+    const forwardGrade = fx * totalDhdx + fz * totalDhdz;
+    const lateralGrade = rx * totalDhdx + rz * totalDhdz;
     const targetPitch = Math.atan(forwardGrade);
     const targetRoll = -Math.atan(lateralGrade) * 0.65;
 
@@ -377,11 +407,11 @@ export const PlayerVehicle: React.FC = () => {
     phys.pitch = THREE.MathUtils.lerp(phys.pitch, targetPitch, tiltAlpha);
     phys.roll = THREE.MathUtils.lerp(phys.roll, targetRoll, tiltAlpha);
     phys.lastSlopePercent = Math.round(forwardGrade * 1000) / 10;
-    phys.lastElevation = Math.round(terrain.seaLevelMeters * 10) / 10;
+    phys.lastElevation = Math.round((terrain.seaLevelMeters + phys.bridgeLift) * 10) / 10;
 
-    // Smooth vertical velocity tracks exact terrain contour WITHOUT setTranslation frame stutter!
-    const desiredY = terrain.height + 0.66;
-    const vy = THREE.MathUtils.clamp((desiredY - pos.y) * 18, -10, 10);
+    // Smooth vertical velocity tracks exact terrain contour + bridge deck elevation WITHOUT setTranslation stutter!
+    const desiredY = terrain.height + phys.bridgeLift + 0.66;
+    const vy = THREE.MathUtils.clamp((desiredY - pos.y) * 20, -14, 14);
 
     // 3) REAL-PEDAL CONTROLS: Shift = Gas Pedal, Spacebar = Foot Brake, A/D (←/→) = Steering ONLY, Ctrl = Manual Clutch!
     // (W/S and ↑/↓ are intentionally decoupled from throttle/brake!)
@@ -580,13 +610,14 @@ export const PlayerVehicle: React.FC = () => {
       const nextX = pos.x + vx * dt;
       const nextZ = pos.z + vz * dt;
 
-      // A) Strict Road-Only Curb Barrier: NEVER allow driving off asphalt onto grass or sidewalks!
+      // A) Elevation-Aware Road & Bridge Containment Barrier:
+      // Allows driving seamlessly ONTO/OFF bridge ramps (`lift <= 2.6m`) while acting as concrete guardrails up on the deck!
       const spatial = getMapSpatialIndex(store.activeMap);
-      const surf = spatial.findNearestDrivableSurface(nextX, nextZ, 0.78);
+      const surf = spatial.findNearestDrivableSurface(nextX, nextZ, 0.78, phys.bridgeLift);
       if (!surf.insideRoad) {
         const outVel = -(vx * surf.inwardX + vz * surf.inwardZ);
         if (outVel > 0) {
-          // Cancel outward velocity so car glides cleanly along the curb without leaving the road!
+          // Cancel outward velocity so car glides cleanly along the curb / bridge barrier without leaving the road!
           vx += surf.inwardX * outVel;
           vz += surf.inwardZ * outVel;
           phys.speedMs *= 0.86;
@@ -602,9 +633,19 @@ export const PlayerVehicle: React.FC = () => {
         }
       }
 
-      // B) Direct Geometric Solid Guard against ALL 153,301 Real Oriented BuildingFootprint OBBs (zero pass-through!)
-      const bldgBoxes =
-        store.activeMap.id === 'vancouver-city-full'
+      const carRadius = 0.96;
+      const carCenters: Array<[number, number]> = [
+        [nextX + fx * 1.22, nextZ + fz * 1.22],
+        [nextX - fx * 1.22, nextZ - fz * 1.22],
+      ];
+
+      let hitSolidLabel: string | null = null;
+      const onHighBridgeDeck = phys.bridgeLift > 2.8;
+
+      // B) Direct Geometric Solid Guard against ALL 153,218 Real Oriented BuildingFootprint OBBs (skipped when elevated high on bridge deck!)
+      const bldgBoxes = onHighBridgeDeck
+        ? []
+        : store.activeMap.id === 'vancouver-city-full'
           ? queryLoadedBuildingAABBs(nextX - 24, nextZ - 24, nextX + 24, nextZ + 24)
           : store.activeMap.buildings.map((b) => {
               let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -628,13 +669,6 @@ export const PlayerVehicle: React.FC = () => {
               };
             });
 
-      const carRadius = 0.96;
-      const carCenters: Array<[number, number]> = [
-        [nextX + fx * 1.22, nextZ + fz * 1.22],
-        [nextX - fx * 1.22, nextZ - fz * 1.22],
-      ];
-
-      let hitSolidLabel: string | null = null;
       for (let bi = 0; bi < bldgBoxes.length; bi++) {
         const box = bldgBoxes[bi];
         const cosT = Math.cos(box.rotY);
@@ -688,8 +722,8 @@ export const PlayerVehicle: React.FC = () => {
         if (hitSolidLabel) break;
       }
 
-      // C) Direct Geometric Solid Guard against ALL AI Vehicles (never pass through traffic!)
-      if (!hitSolidLabel) {
+      // C) Direct Geometric Solid Guard against ALL ground-level AI Vehicles (skipped when high on bridge over traffic below!)
+      if (!hitSolidLabel && !onHighBridgeDeck) {
         const aiList = liveWorldRefs.aiCars;
         const minSep = 1.88;
         const minSepSq = minSep * minSep;
@@ -729,6 +763,47 @@ export const PlayerVehicle: React.FC = () => {
         }
       }
 
+      // D) Direct Geometric Solid Guard against ALL Cyclists / Bikes (zero pass-through!)
+      if (!hitSolidLabel && !onHighBridgeDeck) {
+        const cycList = liveWorldRefs.cyclists;
+        const minBikeSep = 1.48; // car half-width (0.96m) + bicycle capsule radius (0.52m)
+        const minBikeSepSq = minBikeSep * minBikeSep;
+        for (let bi = 0; bi < cycList.length && !hitSolidLabel; bi++) {
+          const cyc = cycList[bi];
+          if (Math.abs(cyc.x - nextX) > 4.5 || Math.abs(cyc.z - nextZ) > 4.5) continue;
+          const bfx = -Math.sin(cyc.rotY);
+          const bfz = -Math.cos(cyc.rotY);
+          const bikeCenters: Array<[number, number]> = [
+            [cyc.x + bfx * 0.55, cyc.z + bfz * 0.55],
+            [cyc.x - bfx * 0.55, cyc.z - bfz * 0.55],
+          ];
+          for (let ci = 0; ci < 2 && !hitSolidLabel; ci++) {
+            const [cx, cz] = carCenters[ci];
+            for (let bj = 0; bj < 2; bj++) {
+              const dx = cx - bikeCenters[bj][0];
+              const dz = cz - bikeCenters[bj][1];
+              const dSq = dx * dx + dz * dz;
+              if (dSq < minBikeSepSq) {
+                const dist = Math.sqrt(dSq) || 0.01;
+                const nx = dx / dist;
+                const nz = dz / dist;
+                const pen = minBikeSep - dist;
+                const intoBike = -(vx * nx + vz * nz);
+                if (intoBike > 0) {
+                  vx += nx * intoBike * 1.25;
+                  vz += nz * intoBike * 1.25;
+                }
+                vx += nx * Math.max(1.8, pen * 11);
+                vz += nz * Math.max(1.8, pen * 11);
+                phys.speedMs = -Math.sign(phys.speedMs || 1) * Math.min(1.4, Math.abs(phys.speedMs) * 0.2);
+                hitSolidLabel = '單車騎士 (Cyclist)';
+                break;
+              }
+            }
+          }
+        }
+      }
+
       if (hitSolidLabel && nowMs - phys.lastSolidHitAt > 900) {
         phys.lastSolidHitAt = nowMs;
         store.registerCollision(hitSolidLabel);
@@ -760,6 +835,10 @@ export const PlayerVehicle: React.FC = () => {
       const active = (t.turnSignal === 'right' || t.turnSignal === 'hazard') && blinkOn;
       rightTurnIndRef.current.emissiveIntensity = active ? 2.2 : 0.05;
     }
+    // Dynamic brake light glow when pressing Spacebar or handbrake!
+    const brakeGlow = phys.brakeSmooth > 0.1 || t.handbrake ? 3.4 : 0.75;
+    if (brakeLightLRef.current) brakeLightLRef.current.emissiveIntensity = brakeGlow;
+    if (brakeLightRRef.current) brakeLightRRef.current.emissiveIntensity = brakeGlow;
   }, -1);
 
   // PHASE 2 (priority 1): Post-physics camera sync, smooth mirrors & unified render AFTER Rapier steps!
@@ -1001,7 +1080,7 @@ export const PlayerVehicle: React.FC = () => {
           );
           store.setParkingEval(ev);
         } else if (store.mode === 'tester' || store.mode === 'freedrive') {
-          const sem = queryRoadSemantics(pos.x, pos.z, phys.rotY, store.activeMap);
+          const sem = queryRoadSemantics(pos.x, pos.z, phys.rotY, store.activeMap, phys.bridgeLift);
           telemetryPatch.currentRoadName =
             sem.road?.name || (store.mode === 'tester' ? 'Test Road' : 'Vancouver Street');
           telemetryPatch.currentSpeedLimitKmh = sem.road?.speedLimitKmh ?? 50;
@@ -1128,11 +1207,11 @@ export const PlayerVehicle: React.FC = () => {
           </mesh>
           <mesh position={[-0.62, 0.06, 2.18]}>
             <boxGeometry args={[0.44, 0.16, 0.05]} />
-            <meshStandardMaterial color="#dc2626" emissive="#ef4444" emissiveIntensity={1.0} />
+            <meshStandardMaterial ref={brakeLightLRef} color="#dc2626" emissive="#ef4444" emissiveIntensity={0.85} />
           </mesh>
           <mesh position={[0.62, 0.06, 2.18]}>
             <boxGeometry args={[0.44, 0.16, 0.05]} />
-            <meshStandardMaterial color="#dc2626" emissive="#ef4444" emissiveIntensity={1.0} />
+            <meshStandardMaterial ref={brakeLightRRef} color="#dc2626" emissive="#ef4444" emissiveIntensity={0.85} />
           </mesh>
 
           {/* 4 Wheels */}

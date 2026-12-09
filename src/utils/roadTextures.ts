@@ -689,7 +689,155 @@ export function getBuildingFacadeTexture(
   style: 'glass' | 'brick' | 'concrete' | 'wood_vancouver',
   baseColor: string
 ): THREE.CanvasTexture {
-  const key = `bldg_${style}_${baseColor}`;
+  const key = `bldg_v2_${style}_${baseColor}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = seededRandom(style === 'glass' ? 1021 : style === 'brick' ? 881 : style === 'wood_vancouver' ? 517 : 311);
+
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(0, 0, size, size);
+
+  if (style === 'glass') {
+    // Authentic Vancouverism sea-green/teal glass condo curtain wall + bright balcony slabs & scattered warm rooms
+    const cols = 8;
+    const rows = 8;
+    const cw = size / cols;
+    const rh = size / rows;
+    ctx.fillStyle = '#2c4a5c';
+    ctx.fillRect(0, 0, size, size);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const v = rand();
+        const shade =
+          v > 0.84 ? '#8fb8c9' : v > 0.5 ? '#5c93ac' : v > 0.2 ? '#447892' : '#356078';
+        ctx.fillStyle = shade;
+        ctx.fillRect(c * cw + 3, r * rh + 4, cw - 6, rh - 12);
+        // Subtle sky gradient sheen across top of glass pane
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.28)';
+        ctx.fillRect(c * cw + 4, r * rh + 5, cw - 8, (rh - 14) * 0.42);
+        // Occasional warm sunlit interior accent
+        if (v < 0.14) {
+          ctx.fillStyle = 'rgba(254, 243, 199, 0.35)';
+          ctx.fillRect(c * cw + 6, r * rh + rh * 0.46, cw - 12, (rh - 16) * 0.4);
+        }
+      }
+      // Crisp white architectural concrete balcony slab band
+      ctx.fillStyle = '#dde5ee';
+      ctx.fillRect(0, (r + 1) * rh - 8, size, 7);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+      ctx.fillRect(0, (r + 1) * rh - 1, size, 2);
+    }
+  } else if (style === 'brick') {
+    // Kitsilano / Gastown warm brick facade with crisp stone window lintels & glass reflections
+    for (let y = 0; y < size; y += 14) {
+      for (let x = 0; x < size; x += 28) {
+        const shade = rand();
+        ctx.fillStyle =
+          shade > 0.65
+            ? 'rgba(255,235,215,0.08)'
+            : shade > 0.3
+              ? 'rgba(0,0,0,0.09)'
+              : 'rgba(120,40,20,0.12)';
+        ctx.fillRect(x + ((Math.floor(y / 14) % 2) * 14), y, 26, 12);
+      }
+    }
+    const cols = 6;
+    const rows = 4;
+    const cw = size / cols;
+    const rh = size / rows;
+    for (let r = 0; r < rows; r++) {
+      // Subtle limestone floor cornice
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.32)';
+      ctx.fillRect(0, r * rh, size, 5);
+      for (let c = 0; c < cols; c++) {
+        const wx = c * cw + 14;
+        const wy = r * rh + 24;
+        const ww = cw - 28;
+        const wh = rh - 44;
+        ctx.fillStyle = rand() < 0.18 ? '#475569' : '#1e293b';
+        ctx.fillRect(wx, wy, ww, wh);
+        // Subtle sky reflection in upper pane
+        ctx.fillStyle = 'rgba(186, 230, 253, 0.22)';
+        ctx.fillRect(wx + 3, wy + 3, ww - 6, wh * 0.38);
+        // White mullions & stone sill
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(wx, wy, ww, wh);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(wx - 4, wy + wh + 1, ww + 8, 6);
+      }
+    }
+  } else if (style === 'wood_vancouver') {
+    // Classic Westside Vancouver cedar / horizontal lap siding with white heritage trim
+    for (let y = 0; y < size; y += 16) {
+      ctx.fillStyle = 'rgba(0,0,0,0.13)';
+      ctx.fillRect(0, y, size, 3);
+      ctx.fillStyle = 'rgba(255,255,255,0.05)';
+      ctx.fillRect(0, y + 3, size, 2);
+    }
+    const cols = 4;
+    const rows = 3;
+    const cw = size / cols;
+    const rh = size / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const wx = c * cw + 24;
+        const wy = r * rh + 30;
+        const ww = cw - 48;
+        const wh = rh - 62;
+        ctx.fillStyle = rand() < 0.2 ? '#4b5563' : '#2b3a4d';
+        ctx.fillRect(wx, wy, ww, wh);
+        ctx.fillStyle = 'rgba(219, 234, 254, 0.25)';
+        ctx.fillRect(wx + 4, wy + 4, ww - 8, wh * 0.42);
+        // Crisp white craftsman window frame + cross sash
+        ctx.strokeStyle = '#f8fafc';
+        ctx.lineWidth = 5;
+        ctx.strokeRect(wx, wy, ww, wh);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(wx + ww / 2 - 2, wy, 4, wh);
+        ctx.fillRect(wx, wy + wh * 0.52, ww, 4);
+      }
+    }
+  } else {
+    // Modern Vancouver light architectural concrete mid-rise with recessed balconies
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(0, 0, size, size);
+    const cols = 6;
+    const rows = 6;
+    const cw = size / cols;
+    const rh = size / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const wx = c * cw + 8;
+        const wy = r * rh + 12;
+        const ww = cw - 16;
+        const wh = rh - 22;
+        ctx.fillStyle = rand() > 0.7 ? '#4c748a' : '#334e64';
+        ctx.fillRect(wx, wy, ww, wh);
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.22)';
+        ctx.fillRect(wx + 2, wy + 2, ww - 4, wh * 0.36);
+      }
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(0, r * rh, size, 6);
+    }
+  }
+
+  const tex = finalizeTexture(canvas, true, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/** Organic Pacific Northwest Vancouver grass/urban-ground texture (replaces flat untextured green!) */
+export function getTerrainGroundTexture(): THREE.CanvasTexture {
+  const key = 'env_vancouver_terrain_ground';
   const cached = textureCache.get(key);
   if (cached) return cached;
 
@@ -699,88 +847,113 @@ export function getBuildingFacadeTexture(
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = baseColor;
+  ctx.fillStyle = '#476646';
   ctx.fillRect(0, 0, size, size);
 
-  if (style === 'glass') {
-    // Vancouver blue-green glass condo curtain wall
-    const cols = 8;
-    const rows = 8;
-    const cw = size / cols;
-    const rh = size / rows;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const shade = (r + c) % 3 === 0 ? '#5b8fa8' : '#3d6d85';
-        ctx.fillStyle = shade;
-        ctx.fillRect(c * cw + 4, r * rh + 4, cw - 8, rh - 10);
-        // Subtle sky reflection diagonal
-        ctx.fillStyle = 'rgba(219, 234, 254, 0.22)';
-        ctx.fillRect(c * cw + 6, r * rh + 6, cw - 12, (rh - 12) * 0.4);
-      }
-      // Concrete balcony slab band
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillRect(0, (r + 1) * rh - 6, size, 6);
-    }
-  } else if (style === 'brick') {
-    // Kitsilano commercial brick storefront & upper windows
-    const rand = seededRandom(881);
-    for (let y = 0; y < size; y += 16) {
-      for (let x = 0; x < size; x += 32) {
-        ctx.fillStyle = rand() > 0.5 ? 'rgba(0,0,0,0.08)' : 'rgba(255,255,255,0.05)';
-        ctx.fillRect(x + ((y / 16) % 2) * 16, y, 30, 14);
-      }
-    }
-    const cols = 6;
-    const rows = 4;
-    const cw = size / cols;
-    const rh = size / rows;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        ctx.fillStyle = '#1e293b';
-        ctx.fillRect(c * cw + 14, r * rh + 24, cw - 28, rh - 44);
-        ctx.strokeStyle = '#e2e8f0';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(c * cw + 14, r * rh + 24, cw - 28, rh - 44);
-      }
-    }
-  } else if (style === 'wood_vancouver') {
-    // Classic Vancouver cedar / horizontal lap siding
-    for (let y = 0; y < size; y += 18) {
-      ctx.fillStyle = 'rgba(0,0,0,0.12)';
-      ctx.fillRect(0, y, size, 3);
-    }
-    const cols = 4;
-    const rows = 3;
-    const cw = size / cols;
-    const rh = size / rows;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(c * cw + 24, r * rh + 30, cw - 48, rh - 62);
-        ctx.strokeStyle = '#f8fafc';
-        ctx.lineWidth = 5;
-        ctx.strokeRect(c * cw + 24, r * rh + 30, cw - 48, rh - 62);
-      }
-    }
-  } else {
-    // Modern concrete mid-rise
-    const cols = 6;
-    const rows = 6;
-    const cw = size / cols;
-    const rh = size / rows;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        ctx.fillStyle = '#3b4e63';
-        ctx.fillRect(c * cw + 10, r * rh + 14, cw - 20, rh - 26);
-      }
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
-      ctx.fillRect(0, r * rh, size, 4);
-    }
+  const rand = seededRandom(9137);
+  // Soft organic grass & mossy Pacific Northwest tonal patches
+  for (let i = 0; i < 650; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 8 + rand() * 26;
+    const g = Math.floor(82 + rand() * 34);
+    ctx.fillStyle = `rgba(${Math.floor(g * 0.68)}, ${g}, ${Math.floor(g * 0.64)}, 0.14)`;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Fine turf grain speckles
+  for (let i = 0; i < 9000; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const bright = rand() > 0.5;
+    ctx.fillStyle = bright ? 'rgba(134, 178, 120, 0.16)' : 'rgba(38, 60, 40, 0.18)';
+    ctx.fillRect(x, y, 2, 2);
   }
 
   const tex = finalizeTexture(canvas, true, 8);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(34, 34);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/** Realistic brushed Vancouver concrete sidewalk slabs with subtle expansion joint seams */
+export function getSidewalkTexture(): THREE.CanvasTexture {
+  const key = 'env_vancouver_sidewalk_concrete';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#d4dce4';
+  ctx.fillRect(0, 0, size, size);
+
+  const rand = seededRandom(4409);
+  for (let i = 0; i < 3200; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const v = Math.floor(185 + rand() * 48);
+    ctx.fillStyle = `rgba(${v}, ${v + 2}, ${v + 5}, 0.25)`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+  // Crisp expansion joint lines every 1.5m slab
+  ctx.fillStyle = 'rgba(71, 85, 105, 0.34)';
+  ctx.fillRect(0, 0, size, 3);
+  ctx.fillRect(0, size / 2, size, 3);
+  // Curb edge bevel line
+  ctx.fillStyle = 'rgba(100, 116, 139, 0.24)';
+  ctx.fillRect(size * 0.14, 0, 3, size);
+
+  const tex = finalizeTexture(canvas, true, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/** Shimmering Pacific Ocean / False Creek / Burrard Inlet reflective water ripple texture */
+export function getWaterTexture(): THREE.CanvasTexture {
+  const key = 'env_vancouver_pacific_water';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#1b6482';
+  ctx.fillRect(0, 0, size, size);
+
+  const rand = seededRandom(7741);
+  // Layered Pacific wave crests & sunlit glints
+  for (let i = 0; i < 420; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const w = 18 + rand() * 54;
+    const h = 3 + rand() * 5;
+    ctx.fillStyle =
+      rand() > 0.45 ? 'rgba(125, 211, 252, 0.16)' : 'rgba(12, 74, 110, 0.24)';
+    ctx.fillRect(x, y, w, h);
+  }
+  for (let i = 0; i < 160; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    ctx.fillStyle = 'rgba(224, 242, 254, 0.28)';
+    ctx.fillRect(x, y, 8 + rand() * 18, 2);
+  }
+
+  const tex = finalizeTexture(canvas, true, 8);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(0.025, 0.025);
   textureCache.set(key, tex);
   return tex;
 }

@@ -10,6 +10,7 @@ import {
   buildRoadMeshGeometry,
   buildSidewalkGeometry,
   getRoadWidth,
+  queryBridgeDeckSurface,
   sampleRoadWithSetback,
 } from '../../utils/roadGeometry';
 import {
@@ -17,12 +18,16 @@ import {
   getCrosswalkTexture,
   getIntersectionAsphaltTexture,
   getRoadTexture,
+  getSidewalkTexture,
   getSpeedLimitSignTexture,
   getStopLineTexture,
   getStopPavementTextTexture,
+  getTerrainGroundTexture,
   getTurnArrowTexture,
   getVancouverStreetSignTexture,
+  getWaterTexture,
 } from '../../utils/roadTextures';
+import { projectGeoPolygons, VANCOUVER_WATER_BODIES } from '../../data/vancouverWaterParks';
 import { getTerrainHeight } from '../../utils/terrain';
 import { mergeBufferGeometries } from '../../utils/geometryMerge';
 import { getMapSpatialIndex } from '../../utils/spatialIndex';
@@ -130,6 +135,120 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     geom.computeVertexNormals();
     return geom;
   }, [terrainBounds, mode, slopeMult, isStreamingCity]);
+
+  // Real City of Vancouver Water Bodies (False Creek, English Bay, Burrard Inlet, Fraser River, Lost Lagoon)
+  // Draped smoothly at h - 0.22m (above -0.48m terrain bed, cleanly below seawall roads & 6.5m below bridges!)
+  const waterPolys = useMemo(() => {
+    if (!isStreamingCity && mapData.id !== 'vancouver-city-full') return [];
+    return projectGeoPolygons(VANCOUVER_WATER_BODIES, mapData.origin).map((poly) => {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const p of poly.points) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.z < minZ) minZ = p.z;
+        if (p.z > maxZ) maxZ = p.z;
+      }
+      return { ...poly, minX, maxX, minZ, maxZ };
+    });
+  }, [isStreamingCity, mapData.id, mapData.origin]);
+
+  const waterGeom = useMemo(() => {
+    const geom = new THREE.BufferGeometry();
+    if (waterPolys.length === 0) return geom;
+
+    const minX = terrainBounds.cx - terrainBounds.w * 0.5;
+    const maxX = terrainBounds.cx + terrainBounds.w * 0.5;
+    const minZ = terrainBounds.cz - terrainBounds.h * 0.5;
+    const maxZ = terrainBounds.cz + terrainBounds.h * 0.5;
+
+    const activePolys = waterPolys.filter(
+      (wp) => wp.maxX >= minX && wp.minX <= maxX && wp.maxZ >= minZ && wp.minZ <= maxZ
+    );
+    if (activePolys.length === 0) return geom;
+
+    const pointInPoly = (x: number, z: number, pts: Vec2[]) => {
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const xi = pts[i].x, zi = pts[i].z;
+        const xj = pts[j].x, zj = pts[j].z;
+        if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-9) + xi) {
+          inside = !inside;
+        }
+      }
+      return inside;
+    };
+
+    const isWater = (x: number, z: number) => {
+      for (let p = 0; p < activePolys.length; p++) {
+        const wp = activePolys[p];
+        if (x < wp.minX || x > wp.maxX || z < wp.minZ || z > wp.maxZ) continue;
+        if (pointInPoly(x, z, wp.points)) return true;
+      }
+      return false;
+    };
+
+    const segs = 68;
+    const stepX = terrainBounds.w / segs;
+    const stepZ = terrainBounds.h / segs;
+    const cols = segs + 1;
+    const inWater = new Uint8Array(cols * cols);
+    const heights = new Float32Array(cols * cols);
+
+    for (let r = 0; r <= segs; r++) {
+      const wz = minZ + r * stepZ;
+      for (let c = 0; c <= segs; c++) {
+        const wx = minX + c * stepX;
+        const idx = r * cols + c;
+        if (isWater(wx, wz)) {
+          inWater[idx] = 1;
+        }
+        heights[idx] = getTerrainHeight(wx, wz, mode, slopeMult) - 0.22;
+      }
+    }
+
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    const vertMap = new Int32Array(cols * cols).fill(-1);
+
+    const getVert = (r: number, c: number) => {
+      const idx = r * cols + c;
+      let vi = vertMap[idx];
+      if (vi >= 0) return vi;
+      const wx = minX + c * stepX;
+      const wz = minZ + r * stepZ;
+      vi = positions.length / 3;
+      positions.push(wx, heights[idx], wz);
+      uvs.push(wx, wz);
+      vertMap[idx] = vi;
+      return vi;
+    };
+
+    for (let r = 0; r < segs; r++) {
+      for (let c = 0; c < segs; c++) {
+        const i00 = r * cols + c;
+        const i10 = r * cols + c + 1;
+        const i01 = (r + 1) * cols + c;
+        const i11 = (r + 1) * cols + c + 1;
+        // Require at least 2 corners in water so shorelines hug False Creek crisply without spilling onto land!
+        const cnt = inWater[i00] + inWater[i10] + inWater[i01] + inWater[i11];
+        if (cnt < 2) continue;
+        const v00 = getVert(r, c);
+        const v10 = getVert(r, c + 1);
+        const v01 = getVert(r + 1, c);
+        const v11 = getVert(r + 1, c + 1);
+        // Upward (+Y) winding
+        indices.push(v00, v01, v10, v10, v01, v11);
+      }
+    }
+
+    if (indices.length === 0) return geom;
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geom.setIndex(indices);
+    geom.computeVertexNormals();
+    return geom;
+  }, [waterPolys, terrainBounds, mode, slopeMult]);
 
   const built = useMemo(() => {
     const hFn = (x: number, z: number) => getTerrainHeight(x, z, mode, slopeMult);
@@ -723,7 +842,16 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     lastPropPos.current = { x: 999999, z: 999999 };
   }, [built]);
 
-  useFrame(() => {
+  const terrainTex = useMemo(() => getTerrainGroundTexture(), []);
+  const sidewalkTex = useMemo(() => getSidewalkTexture(), []);
+  const waterTex = useMemo(() => getWaterTexture(), []);
+
+  useFrame((_state, rawDelta) => {
+    // Gentle Pacific Northwest water ripple shimmer drift on False Creek / English Bay / Burrard Inlet
+    const dt = Math.min(rawDelta, 0.05);
+    waterTex.offset.x = (waterTex.offset.x + dt * 0.014) % 1;
+    waterTex.offset.y = (waterTex.offset.y + dt * 0.008) % 1;
+
     const px = liveWorldRefs.playerPos.x;
     const pz = liveWorldRefs.playerPos.z;
 
@@ -749,11 +877,12 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     setNearbyProps(near.slice(0, 24).map((x) => x.p));
   });
 
-  // Build 3D Glowing GPS Navigation Route Ribbon
+  // Build 3D Glowing GPS Navigation Route Ribbon (automatically rides OVER Vancouver bridges!)
   const routeRibbon = useMemo(() => {
     if (!activeRoute || activeRoute.points.length < 2) return null;
     const hFn = (x: number, z: number) => getTerrainHeight(x, z, mode, slopeMult);
     const pts3D: THREE.Vector3[] = [];
+    let curLift = 0;
     for (let i = 0; i < activeRoute.points.length - 1; i++) {
       const a = activeRoute.points[i];
       const b = activeRoute.points[i + 1];
@@ -769,18 +898,21 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
         const t = s / steps;
         const px = a.x + (b.x - a.x) * t;
         const pz = a.z + (b.z - a.z) * t;
-        pts3D.push(new THREE.Vector3(px, hFn(px, pz) + 0.19, pz));
+        const br = queryBridgeDeckSurface(px, pz, curLift, mapData);
+        curLift = br.onBridge ? br.lift : 0;
+        pts3D.push(new THREE.Vector3(px, hFn(px, pz) + curLift + 0.22, pz));
       }
     }
     const last = activeRoute.points[activeRoute.points.length - 1];
-    const lastY = hFn(last.x, last.z);
+    const lastBr = queryBridgeDeckSurface(last.x, last.z, curLift, mapData);
+    const lastY = hFn(last.x, last.z) + (lastBr.onBridge ? lastBr.lift : 0);
     if (pts3D.length < 2) return { tube: null, destX: last.x, destY: lastY, destZ: last.z };
-    pts3D.push(new THREE.Vector3(last.x, lastY + 0.19, last.z));
+    pts3D.push(new THREE.Vector3(last.x, lastY + 0.22, last.z));
 
     const curve = new THREE.CatmullRomCurve3(pts3D);
     const tube = new THREE.TubeGeometry(curve, Math.min(280, Math.max(24, pts3D.length * 2)), 0.36, 6, false);
     return { tube, destX: last.x, destY: lastY, destZ: last.z };
-  }, [activeRoute, mode, slopeMult, isStreamingCity, chunkCenter]);
+  }, [activeRoute, mode, slopeMult, isStreamingCity, chunkCenter, mapData]);
 
   const interAsphaltTex = useMemo(() => getIntersectionAsphaltTexture(), []);
   const crosswalkTex = useMemo(() => getCrosswalkTexture(), []);
@@ -798,8 +930,19 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
   return (
     <group name="vancouver-road-network">
       <mesh geometry={terrainGeom} position={[terrainBounds.cx, 0, terrainBounds.cz]} receiveShadow>
-        <meshStandardMaterial color="#3c523c" roughness={0.95} />
+        <meshStandardMaterial map={terrainTex} roughness={0.94} />
       </mesh>
+
+      {waterGeom.attributes.position && (
+        <mesh geometry={waterGeom} receiveShadow>
+          <meshStandardMaterial
+            map={waterTex}
+            color="#38bdf8"
+            roughness={0.22}
+            metalness={0.35}
+          />
+        </mesh>
+      )}
 
       {built.mergedRoadBatches.map((batch) => (
         <mesh key={batch.key} geometry={batch.geom} receiveShadow>
@@ -809,17 +952,17 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
 
       {built.mergedSwGood.attributes.position && (
         <mesh geometry={built.mergedSwGood} receiveShadow castShadow>
-          <meshStandardMaterial color="#cfd7e0" roughness={0.88} />
+          <meshStandardMaterial map={sidewalkTex} color="#edf2f7" roughness={0.86} />
         </mesh>
       )}
       {built.mergedSwFair.attributes.position && (
         <mesh geometry={built.mergedSwFair} receiveShadow castShadow>
-          <meshStandardMaterial color="#aeb6c0" roughness={0.93} />
+          <meshStandardMaterial map={sidewalkTex} color="#cbd4de" roughness={0.92} />
         </mesh>
       )}
       {built.mergedSwPoor.attributes.position && (
         <mesh geometry={built.mergedSwPoor} receiveShadow castShadow>
-          <meshStandardMaterial color="#8d8a84" roughness={0.97} />
+          <meshStandardMaterial map={sidewalkTex} color="#a8a49c" roughness={0.96} />
         </mesh>
       )}
 
@@ -1076,40 +1219,81 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
   );
 };
 
+/** Mixed Vancouver Pacific Northwest Trees: Coastal Douglas Fir / Cedar Evergreens + Broadleaf Street Maples */
 const InstancedTrees: React.FC<{ trees: Array<{ x: number; y: number; z: number; scale: number }> }> = ({
   trees,
 }) => {
+  const { evergreens, broadleaf } = useMemo(() => {
+    const ev: Array<{ x: number; y: number; z: number; scale: number }> = [];
+    const bl: Array<{ x: number; y: number; z: number; scale: number }> = [];
+    trees.forEach((t, i) => {
+      if (i % 2 === 0) ev.push(t);
+      else bl.push(t);
+    });
+    return { evergreens: ev, broadleaf: bl };
+  }, [trees]);
+
   const trunkRef = useRef<THREE.InstancedMesh>(null);
   const crownRef = useRef<THREE.InstancedMesh>(null);
+  const pineLowRef = useRef<THREE.InstancedMesh>(null);
+  const pineHighRef = useRef<THREE.InstancedMesh>(null);
 
   React.useLayoutEffect(() => {
     const dummy = new THREE.Object3D();
     trees.forEach((t, i) => {
-      dummy.position.set(t.x, t.y + 1.1 * t.scale, t.z);
+      dummy.position.set(t.x, t.y + 1.15 * t.scale, t.z);
       dummy.scale.setScalar(t.scale);
       dummy.updateMatrix();
       trunkRef.current?.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(t.x, t.y + 3.55 * t.scale, t.z);
-      dummy.scale.setScalar(t.scale);
+    });
+    broadleaf.forEach((t, i) => {
+      dummy.position.set(t.x, t.y + 3.65 * t.scale, t.z);
+      dummy.scale.set(t.scale * 1.05, t.scale * 0.92, t.scale * 1.05);
       dummy.updateMatrix();
       crownRef.current?.setMatrixAt(i, dummy.matrix);
     });
+    evergreens.forEach((t, i) => {
+      dummy.position.set(t.x, t.y + 3.15 * t.scale, t.z);
+      dummy.scale.setScalar(t.scale);
+      dummy.updateMatrix();
+      pineLowRef.current?.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(t.x, t.y + 4.95 * t.scale, t.z);
+      dummy.scale.setScalar(t.scale * 0.72);
+      dummy.updateMatrix();
+      pineHighRef.current?.setMatrixAt(i, dummy.matrix);
+    });
     if (trunkRef.current) trunkRef.current.instanceMatrix.needsUpdate = true;
     if (crownRef.current) crownRef.current.instanceMatrix.needsUpdate = true;
-  }, [trees]);
+    if (pineLowRef.current) pineLowRef.current.instanceMatrix.needsUpdate = true;
+    if (pineHighRef.current) pineHighRef.current.instanceMatrix.needsUpdate = true;
+  }, [trees, evergreens, broadleaf]);
 
   if (trees.length === 0) return null;
   return (
     <>
       <instancedMesh ref={trunkRef} args={[undefined, undefined, trees.length]} castShadow>
-        <cylinderGeometry args={[0.14, 0.22, 3.4, 6]} />
-        <meshStandardMaterial color="#5c4033" roughness={0.95} />
+        <cylinderGeometry args={[0.13, 0.22, 3.3, 6]} />
+        <meshStandardMaterial color="#5b4032" roughness={0.95} />
       </instancedMesh>
-      <instancedMesh ref={crownRef} args={[undefined, undefined, trees.length]} castShadow>
-        <dodecahedronGeometry args={[1.6, 1]} />
-        <meshStandardMaterial color="#2e6b3e" roughness={0.85} />
-      </instancedMesh>
+      {broadleaf.length > 0 && (
+        <instancedMesh ref={crownRef} args={[undefined, undefined, broadleaf.length]} castShadow>
+          <dodecahedronGeometry args={[1.68, 1]} />
+          <meshStandardMaterial color="#367a44" roughness={0.85} />
+        </instancedMesh>
+      )}
+      {evergreens.length > 0 && (
+        <>
+          <instancedMesh ref={pineLowRef} args={[undefined, undefined, evergreens.length]} castShadow>
+            <coneGeometry args={[1.65, 3.6, 7]} />
+            <meshStandardMaterial color="#1f5138" roughness={0.88} flatShading />
+          </instancedMesh>
+          <instancedMesh ref={pineHighRef} args={[undefined, undefined, evergreens.length]} castShadow>
+            <coneGeometry args={[1.45, 3.3, 7]} />
+            <meshStandardMaterial color="#276345" roughness={0.86} flatShading />
+          </instancedMesh>
+        </>
+      )}
     </>
   );
 };

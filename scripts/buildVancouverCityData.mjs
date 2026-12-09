@@ -182,16 +182,21 @@ function cleanStreetName(rawHblock) {
 }
 
 function isBridgeOrRampName(name) {
-  const l = name.toLowerCase();
+  const u = String(name || '').toUpperCase();
+  // Explicitly reject ordinary flat Vancouver street names that happen to contain "BRIDGE" or "DIVERSION"!
+  if (
+    u.includes('CAMBRIDGE') ||
+    u.includes('BRIDGEWAY') ||
+    u.includes('OLD BRIDGE') ||
+    u.includes('DIVERSION') ||
+    u.includes('MEWS')
+  ) {
+    return false;
+  }
   return (
-    l.includes('bridge') ||
-    l.includes('viaduct') ||
-    l.includes('off-ramp') ||
-    l.includes('on-ramp') ||
-    l.includes('ramp') ||
-    l.includes('overpass') ||
-    l.includes('brdg') ||
-    l.includes('diversion')
+    /\b(GRANVILLE|BURRARD|CAMBIE|KNIGHT ST|OAK ST|ARTHUR LAING|LIONS GATE|IRONWORKERS|SECOND NARROWS)\b.*\b(BRIDGE|BRDG|OFF-RAMP|ON-RAMP|RAMP)\b/.test(u) ||
+    /\b(GEORGIA|DUNSMUIR|GRANDVIEW)\s+VIADUCT\b/.test(u) ||
+    /\b(VIADUCT|OVERPASS|OFF-RAMP|ON-RAMP)\b/.test(u)
   );
 }
 
@@ -768,22 +773,30 @@ async function main() {
 
   const speedLimitData = loadLocalSpeedLimitSegments();
 
-  // 0. Index ALL OpenStreetMap ways with real lane counts & maxspeed spatially!
+  // 0. Index ALL OpenStreetMap ways with real lane counts, maxspeed AND real bridge/layer tags spatially!
   const osmLaneGrid = new SpatialGrid(45);
+  const osmBridgeGrid = new SpatialGrid(50);
   let osmIndexedSegs = 0;
+  let osmBridgeSegs = 0;
   for (const w of osmLaneWays) {
     const tags = w.tags || {};
     const geom = w.geometry;
     if (!Array.isArray(geom) || geom.length < 2) continue;
 
+    const isOsmBridge =
+      tags.bridge === 'yes' ||
+      tags.bridge === 'viaduct' ||
+      tags.bridge === 'cantilever' ||
+      Number(tags.layer) > 0;
+
     const totalLanes = parseIntClamped(tags.lanes, 1, 6);
-    if (!totalLanes) continue;
+    if (!totalLanes && !isOsmBridge) continue;
     const isOneWay = tags.oneway === 'yes' || tags.oneway === '1' || tags.oneway === 'true';
     const isReverseOneWay = tags.oneway === '-1';
     let fwd = parseIntClamped(tags['lanes:forward'], 0, 5);
     let bwd = parseIntClamped(tags['lanes:backward'], 0, 5);
     if (isOneWay || isReverseOneWay) {
-      fwd = totalLanes;
+      fwd = totalLanes || 1;
       bwd = 0;
     } else if (fwd > 0 && bwd > 0) {
       // Exact asymmetric or symmetric directional split from OSM!
@@ -792,8 +805,9 @@ async function main() {
     } else if (bwd > 0 && totalLanes > bwd) {
       fwd = Math.max(1, totalLanes - bwd);
     } else {
-      fwd = Math.ceil(totalLanes / 2);
-      bwd = Math.max(1, totalLanes - fwd);
+      const tl = totalLanes || 2;
+      fwd = Math.ceil(tl / 2);
+      bwd = Math.max(1, tl - fwd);
     }
 
     const rawMaxSpd = parseIntClamped(String(tags.maxspeed || '').replace(/[^\d]/g, ''), 20, 80);
@@ -808,7 +822,7 @@ async function main() {
       const b = latLngToMeters(g1.lat, g1.lon);
       const len = Math.hypot(b.x - a.x, b.z - a.z);
       if (len < 2) continue;
-      osmLaneGrid.addSegment(a.x, a.z, b.x, b.z, {
+      const entry = {
         ax: a.x,
         az: a.z,
         bx: b.x,
@@ -821,11 +835,19 @@ async function main() {
         bwd,
         maxspeed: rawMaxSpd,
         streetNorm,
-      });
-      osmIndexedSegs++;
+        bridge: isOsmBridge,
+      };
+      if (totalLanes > 0) {
+        osmLaneGrid.addSegment(a.x, a.z, b.x, b.z, entry);
+        osmIndexedSegs++;
+      }
+      if (isOsmBridge) {
+        osmBridgeGrid.addSegment(a.x, a.z, b.x, b.z, entry);
+        osmBridgeSegs++;
+      }
     }
   }
-  console.log(`[OSM Lanes] Indexed ${osmIndexedSegs} directional road lane segments across Vancouver`);
+  console.log(`[OSM Lanes] Indexed ${osmIndexedSegs} directional lane segments & ${osmBridgeSegs} real OSM bridge/overpass segments`);
 
   const crosswalks = loadLocalCrosswalks();
   const turnRestrictions = loadExistingTurnRestrictions();
@@ -1128,8 +1150,32 @@ async function main() {
   const nonCityAdded = rawSegments.length - beforeNonCity;
   console.log(`[Road Completeness] Public streets: ${beforeNonCity} + Non-City Vancouver streets: ${nonCityAdded} = ${rawSegments.length} total segments!`);
 
-  // 5b. Automatically detect grade-separated overpasses/bridges where two segments cross in 2D
-  //     WITHOUT sharing a vertex (e.g., Granville Bridge / Burrard Bridge / Cambie Bridge / Georgia Viaduct over W 4th / W 2nd / Pacific!)
+  // 5b. Real-world Vancouver Bridges & Overpasses ONLY (strictly verified against OSM bridge=yes / layer>0 + official bridge names!)
+  //     Eliminates all fake bridges on CAMBRIDGE ST, * DIVERSION, OLD BRIDGE ST, BRIDGEWAY, & Park Access Roads!
+  const matchesOsmBridgeWay = (seg) => {
+    if (seg.name === 'Vancouver Park / Access Rd') return false;
+    const u = seg.name.toUpperCase();
+    if (u.includes('CAMBRIDGE') || u.includes('OLD BRIDGE') || u.includes('BRIDGEWAY') || u.includes('DIVERSION') || u.includes('MEWS')) {
+      return false;
+    }
+    const p0 = seg.pts[0];
+    const p1 = seg.pts[seg.pts.length - 1];
+    const mid = seg.pts[Math.floor(seg.pts.length / 2)];
+    const dx = p1.x - p0.x;
+    const dz = p1.z - p0.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const tx = dx / len;
+    const tz = dz / len;
+    const near = osmBridgeGrid.queryRadius(mid.x, mid.z, 20);
+    for (const ob of near) {
+      const dot = Math.abs(tx * ob.tx + tz * ob.tz);
+      if (dot < 0.78) continue;
+      const d = pointToSegDist(mid.x, mid.z, ob.ax, ob.az, ob.bx, ob.bz);
+      if (d.dist < 14) return true;
+    }
+    return false;
+  };
+
   const segGrid = new SpatialGrid(80);
   rawSegments.forEach((seg, idx) => {
     const a = seg.pts[0];
@@ -1147,7 +1193,7 @@ async function main() {
     for (const j of cands) {
       if (j <= i) continue;
       const sB = rawSegments[j];
-      // Check if they already share an endpoint (normal intersection -> not a bridge!)
+      if (sB.bridge) continue;
       const b0 = sB.pts[0];
       const b1 = sB.pts[sB.pts.length - 1];
       const shareEnd =
@@ -1178,41 +1224,28 @@ async function main() {
       }
       if (!crosses) continue;
 
-      // Elevate the major bridge/longer span (Granville/Burrard/Cambie/Oak/Knight/Georgia/Dunsmuir) over the surface cross-street!
-      const isMajorBridgeCorridor = (nm) => {
-        const l = nm.toLowerCase();
-        return (
-          l.includes('granville') ||
-          l.includes('burrard') ||
-          l.includes('cambie') ||
-          l.includes('georgia') ||
-          l.includes('dunsmuir') ||
-          l.includes('knight') ||
-          l.includes('oak') ||
-          l.includes('howe') ||
-          l.includes('seymour') ||
-          l.includes('off') ||
-          l.includes('on')
-        );
-      };
-      if (sB.bridge) continue;
-      if (isMajorBridgeCorridor(sA.name) && !isMajorBridgeCorridor(sB.name)) {
+      // ONLY elevate a crossing segment if OpenStreetMap confirms it is a REAL grade-separated bridge/overpass!
+      const osmA = matchesOsmBridgeWay(sA);
+      const osmB = matchesOsmBridgeWay(sB);
+      if (osmA && !osmB) {
         sA.bridge = true;
         autoBridges++;
-      } else if (isMajorBridgeCorridor(sB.name) && !isMajorBridgeCorridor(sA.name)) {
+      } else if (osmB && !osmA) {
         sB.bridge = true;
         autoBridges++;
-      } else if (sA.totalLen > sB.totalLen) {
-        sA.bridge = true;
-        autoBridges++;
-      } else {
-        sB.bridge = true;
-        autoBridges++;
+      } else if (osmA && osmB) {
+        if (sA.totalLen >= sB.totalLen) {
+          sA.bridge = true;
+          autoBridges++;
+        } else {
+          sB.bridge = true;
+          autoBridges++;
+        }
       }
     }
   }
   console.log(
-    `[Bridges] Marked ${rawSegments.filter((s) => s.bridge).length} bridge/overpass segments (${autoBridges} via grade-separated crossing detection)`
+    `[Bridges] Marked ${rawSegments.filter((s) => s.bridge).length} real Vancouver bridge/overpass segments (${autoBridges} verified via OSM bridge=yes)`
   );
 
   // Assign shared vertices separately for Ground (G) vs Bridge (B) layers so overpasses NEVER merge with surface roads!
@@ -1435,14 +1468,108 @@ async function main() {
       }
     }
 
+    // Real-World Vancouver Major Bridge & Viaduct Ground-Truth Corrections (lanes, two-way vs one-way, directions!)
+    const segUpper = seg.name.toUpperCase();
+    if (seg.bridge) {
+      if (segUpper === 'GRANVILLE BRIDGE') {
+        const isMainSpan =
+          seg.totalLen > 520 ||
+          (Math.abs(pts[0].x - 2203) < 25 && Math.abs(pts[pts.length - 1].x - 2150) < 25) ||
+          (Math.abs(pts[0].x - 2150) < 25 && Math.abs(pts[pts.length - 1].x - 2203) < 25) ||
+          (Math.abs(pts[0].x - 2841) < 25 && Math.abs(pts[pts.length - 1].x - 2673) < 25) ||
+          (Math.abs(pts[0].x - 2673) < 25 && Math.abs(pts[pts.length - 1].x - 2841) < 25) ||
+          (pts[0].x > 2835 && pts[pts.length - 1].x > 2835 && pts[0].z < -2960 && pts[pts.length - 1].z < -2960);
+        if (isMainSpan) {
+          oneway = false;
+          highway = 'primary';
+          lanes = 6;
+          lanesForward = 3;
+          lanesBackward = 3;
+          laneWidth = 3.15;
+        } else if (
+          // Howe St on-ramp MUST flow Southbound from Downtown onto Granville Bridge (dz > 0)
+          (Math.abs(pts[0].x - 2800) < 40 || Math.abs(pts[pts.length - 1].x - 2800) < 40) &&
+          pts[pts.length - 1].z < pts[0].z
+        ) {
+          pts.reverse();
+          const tmp = seg.vStart;
+          seg.vStart = seg.vEnd;
+          seg.vEnd = tmp;
+        } else if (
+          // Seymour St off-ramp MUST flow Northbound into Downtown (dz < 0)
+          (pts[0].x > 2940 || pts[pts.length - 1].x > 2940) &&
+          pts[pts.length - 1].z > pts[0].z
+        ) {
+          pts.reverse();
+          const tmp = seg.vStart;
+          seg.vStart = seg.vEnd;
+          seg.vEnd = tmp;
+        } else if (
+          // Hemlock St on-ramp flows Northbound onto Granville Bridge (dz < 0)
+          (pts[0].x > 2300 || pts[pts.length - 1].x > 2300) &&
+          pts[pts.length - 1].z > pts[0].z
+        ) {
+          pts.reverse();
+          const tmp = seg.vStart;
+          seg.vStart = seg.vEnd;
+          seg.vEnd = tmp;
+        }
+      } else if (segUpper === 'CAMBIE BRIDGE') {
+        const isMainCambieSpan =
+          Math.abs(pts[0].x - 3864) < 28 && Math.abs(pts[pts.length - 1].x - 3864) < 28 && seg.totalLen > 85;
+        if (isMainCambieSpan) {
+          oneway = false;
+          highway = 'primary';
+          lanes = 6;
+          lanesForward = 3;
+          lanesBackward = 3;
+          laneWidth = 3.15;
+        }
+      } else if (segUpper === 'BURRARD BRIDGE') {
+        oneway = false;
+        highway = 'primary';
+        lanes = 4;
+        lanesForward = 2;
+        lanesBackward = 2;
+        laneWidth = 3.25;
+        cycleway = 'protected'; // Burrard Bridge has dedicated protected bike lanes on both sides!
+      } else if (segUpper === 'GEORGIA VIADUCT') {
+        // Real-world Georgia Viaduct is ONE-WAY EASTBOUND (dx > 0, leaving Downtown toward Prior St)!
+        oneway = true;
+        highway = 'oneway';
+        lanes = Math.max(2, Math.min(3, lanes));
+        lanesForward = lanes;
+        lanesBackward = 0;
+        if (pts[pts.length - 1].x < pts[0].x) {
+          pts.reverse();
+          const tmp = seg.vStart;
+          seg.vStart = seg.vEnd;
+          seg.vEnd = tmp;
+        }
+      } else if (segUpper === 'DUNSMUIR VIADUCT') {
+        // Real-world Dunsmuir Viaduct is ONE-WAY WESTBOUND (dx < 0, entering Downtown from Prior St)!
+        oneway = true;
+        highway = 'oneway';
+        lanes = Math.max(2, Math.min(3, lanes));
+        lanesForward = lanes;
+        lanesBackward = 0;
+        if (pts[pts.length - 1].x > pts[0].x) {
+          pts.reverse();
+          const tmp = seg.vStart;
+          seg.vStart = seg.vEnd;
+          seg.vEnd = tmp;
+        }
+      }
+    }
+
     // Refine lane width for 5-6 lane wide arterials (standard Vancouver arterial lanes ≈ 3.15m)
     if (lanes >= 5) laneWidth = 3.15;
 
     const lKey = oneway ? `${lanes} OW` : `${lanes} (${lanesForward}+${lanesBackward})`;
     laneHistogram.set(lKey, (laneHistogram.get(lKey) || 0) + 1);
 
-    // Never paint green bike lane strips onto elevated freeway/bridge ramp decks (eliminates green curtain walls!)
-    if (seg.bridge && isBridgeOrRampName(seg.name)) {
+    // Keep Burrard Bridge's real protected bike lanes, clear stray bike-lane paint off highway/viaduct ramps
+    if (seg.bridge && segUpper !== 'BURRARD BRIDGE') {
       cycleway = 'none';
     }
 
@@ -1620,28 +1747,119 @@ async function main() {
   }
   console.log(`[Corridor Lane Smoothing] Smoothed ${smoothedLanesCount} jagged turn-bay / mid-block width jumps!`);
 
-  // Pass 3: Continuous Bridge Deck Elevation Propagation (eliminates roller-coaster ramps in Screenshot 2!)
+  // Pass 3: Ground-Abutment-Aware Bridge Deck Elevation Propagation!
+  // Rule: Any bridge endpoint that connects to a surface ground street stays at EXACT 0.0m ground level
+  // so vehicles seamlessly drive UP ramps onto elevated +6.2m spans and back DOWN onto surface streets!
   const bridgeEndGrid = new SpatialGrid(25);
+  const groundEndGrid = new SpatialGrid(25);
+  const groundSegGrid = new SpatialGrid(60);
+
   for (const r of roads) {
-    if (!r.bridge) continue;
     const p0 = r.points[0];
     const p1 = r.points[r.points.length - 1];
-    bridgeEndGrid.addPoint(p0.x, p0.z, { r, x: p0.x, z: p0.z });
-    bridgeEndGrid.addPoint(p1.x, p1.z, { r, x: p1.x, z: p1.z });
+    if (r.bridge) {
+      bridgeEndGrid.addPoint(p0.x, p0.z, { r, x: p0.x, z: p0.z });
+      bridgeEndGrid.addPoint(p1.x, p1.z, { r, x: p1.x, z: p1.z });
+    } else {
+      groundEndGrid.addPoint(p0.x, p0.z, { r, x: p0.x, z: p0.z });
+      groundEndGrid.addPoint(p1.x, p1.z, { r, x: p1.x, z: p1.z });
+      for (let k = 0; k < r.points.length - 1; k++) {
+        const a = r.points[k];
+        const b = r.points[k + 1];
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        if (len < 1) continue;
+        groundSegGrid.addSegment(a.x, a.z, b.x, b.z, {
+          ax: a.x,
+          az: a.z,
+          bx: b.x,
+          bz: b.z,
+          tx: (b.x - a.x) / len,
+          tz: (b.z - a.z) / len,
+        });
+      }
+    }
   }
+
+  const endpointTouchesGroundAbutment = (pt, dirX, dirZ) => {
+    const nearEnds = groundEndGrid.queryRadius(pt.x, pt.z, 8);
+    for (const g of nearEnds) {
+      if (Math.hypot(g.x - pt.x, g.z - pt.z) < 5.5) return true;
+    }
+    const nearSegs = groundSegGrid.queryRadius(pt.x, pt.z, 12);
+    for (const g of nearSegs) {
+      const res = pointToSegDist(pt.x, pt.z, g.ax, g.az, g.bx, g.bz);
+      const dot = Math.abs(dirX * g.tx + dirZ * g.tz);
+      if (res.dist < 3.2 && dot > 0.62) return true;
+    }
+    return false;
+  };
+
+  let demotedFlatApproaches = 0;
+  // First pass: demote short at-grade approach blocks right at the foot of bridges (e.g., Granville Drake-Neon-42m, Howe-Neon)
   for (const r of roads) {
     if (!r.bridge) continue;
     const p0 = r.points[0];
     const p1 = r.points[r.points.length - 1];
-    const startHasOtherBridge = bridgeEndGrid
+    const sDx = r.points[1].x - p0.x;
+    const sDz = r.points[1].z - p0.z;
+    const sLen = Math.hypot(sDx, sDz) || 1;
+    const eDx = p1.x - r.points[r.points.length - 2].x;
+    const eDz = p1.z - r.points[r.points.length - 2].z;
+    const eLen = Math.hypot(eDx, eDz) || 1;
+
+    const startTouchesGround = endpointTouchesGroundAbutment(p0, sDx / sLen, sDz / sLen);
+    const endTouchesGround = endpointTouchesGroundAbutment(p1, eDx / eLen, eDz / eLen);
+    const isShortApproach =
+      (startTouchesGround && endTouchesGround && r.totalLen < 95) ||
+      (r.name.toUpperCase() === 'GRANVILLE BRIDGE' && r.totalLen < 55 && (startTouchesGround || endTouchesGround));
+
+    if (isShortApproach) {
+      r.bridge = false;
+      r.bridgeStartElev = false;
+      r.bridgeEndElev = false;
+      demotedFlatApproaches++;
+      // Add newly demoted ground approach to ground grids so its adjacent bridge span starts cleanly at 0.0m!
+      groundEndGrid.addPoint(p0.x, p0.z, { r, x: p0.x, z: p0.z });
+      groundEndGrid.addPoint(p1.x, p1.z, { r, x: p1.x, z: p1.z });
+    }
+  }
+
+  // Rebuild bridgeEndGrid with ONLY true elevated bridge spans so degree count is exact!
+  const cleanBridgeEndGrid = new SpatialGrid(25);
+  for (const r of roads) {
+    if (!r.bridge) continue;
+    const p0 = r.points[0];
+    const p1 = r.points[r.points.length - 1];
+    cleanBridgeEndGrid.addPoint(p0.x, p0.z, { r, x: p0.x, z: p0.z });
+    cleanBridgeEndGrid.addPoint(p1.x, p1.z, { r, x: p1.x, z: p1.z });
+  }
+
+  for (const r of roads) {
+    if (!r.bridge) continue;
+    const p0 = r.points[0];
+    const p1 = r.points[r.points.length - 1];
+    const sDx = r.points[1].x - p0.x;
+    const sDz = r.points[1].z - p0.z;
+    const sLen = Math.hypot(sDx, sDz) || 1;
+    const eDx = p1.x - r.points[r.points.length - 2].x;
+    const eDz = p1.z - r.points[r.points.length - 2].z;
+    const eLen = Math.hypot(eDx, eDz) || 1;
+
+    const startTouchesGround = endpointTouchesGroundAbutment(p0, sDx / sLen, sDz / sLen);
+    const endTouchesGround = endpointTouchesGroundAbutment(p1, eDx / eLen, eDz / eLen);
+    const startBridgeDeg = cleanBridgeEndGrid
       .queryRadius(p0.x, p0.z, 10)
-      .some((e) => e.r !== r && Math.hypot(e.x - p0.x, e.z - p0.z) < 9.5);
-    const endHasOtherBridge = bridgeEndGrid
+      .filter((e) => Math.hypot(e.x - p0.x, e.z - p0.z) < 8.5).length;
+    const endBridgeDeg = cleanBridgeEndGrid
       .queryRadius(p1.x, p1.z, 10)
-      .some((e) => e.r !== r && Math.hypot(e.x - p1.x, e.z - p1.z) < 9.5);
-    r.bridgeStartElev = startHasOtherBridge;
-    r.bridgeEndElev = endHasOtherBridge;
+      .filter((e) => Math.hypot(e.x - p1.x, e.z - p1.z) < 8.5).length;
+
+    // Multi-ramp mid-air splits (deg >= 3, e.g., Granville over False Creek/Anderson St, Cambie over 2nd/Pacific) stay elevated +6.2m!
+    // Endpoints connecting to ground streets (deg <= 2 + ground abutment) meet the surface cleanly at 0.0m!
+    r.bridgeStartElev = startBridgeDeg >= 3 || (startBridgeDeg >= 2 && !startTouchesGround);
+    r.bridgeEndElev = endBridgeDeg >= 3 || (endBridgeDeg >= 2 && !endTouchesGround);
   }
+  console.log(`[Bridges] Ground-abutment elevation propagated (demoted ${demotedFlatApproaches} flat at-grade approach blocks)`);
 
   // Recompute vertex half-widths after lane smoothing so intersection aprons & setbacks match 100%!
   for (const v of vertices) {

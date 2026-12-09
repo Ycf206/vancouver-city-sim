@@ -550,21 +550,13 @@ export const DrivingHUD: React.FC = () => {
                     />
                   ))}
 
-                  {/* Official Vancouver Bikeway Overlay */}
+                  {/* Official Vancouver Bikeway Overlay (unified clean green) */}
                   {miniMapLocal.bikeways.map((bw, bi) => (
                     <polyline
                       key={`mm_bw_${bi}`}
                       fill="none"
-                      stroke={
-                        bw.type === 'protected'
-                          ? '#22c55e'
-                          : bw.type === 'painted'
-                            ? '#38bdf8'
-                            : bw.type === 'shared'
-                              ? '#fb7185'
-                              : '#cbd5e1'
-                      }
-                      strokeWidth={3.2 * Math.max(0.75, mmScale)}
+                      stroke="#22c55e"
+                      strokeWidth={3.1 * Math.max(0.75, mmScale)}
                       strokeLinecap="round"
                       strokeLinejoin="round"
                       points={bw.points.map((p) => `${p.x},${p.z}`).join(' ')}

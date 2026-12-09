@@ -48,34 +48,38 @@ export function snapToNearestRoadLane(
   let bestRoadName = 'Vancouver Rd';
   let minD = Infinity;
 
-  for (let rIdx = 0; rIdx < candidates.length; rIdx++) {
-    const road = candidates[rIdx];
-    if (road.bridge) continue;
-    for (let i = 0; i < road.points.length - 1; i++) {
-      const a = road.points[i];
-      const b = road.points[i + 1];
-      const abx = b.x - a.x;
-      const abz = b.z - a.z;
-      const lenSq = abx * abx + abz * abz;
-      if (lenSq < 1) continue;
-      const t = Math.max(0.14, Math.min(0.86, ((x - a.x) * abx + (z - a.z) * abz) / lenSq));
-      const px = a.x + abx * t;
-      const pz = a.z + abz * t;
-      const d = Math.hypot(x - px, z - pz);
-      if (d < minD) {
-        minD = d;
-        const len = Math.sqrt(lenSq);
-        const tx = abx / len;
-        const tz = abz / len;
-        const nx = -tz;
-        const nz = tx;
-        const laneOff = road.oneway ? 0 : (road.laneWidth || 3.4) * 0.5;
-        bestX = px + nx * laneOff;
-        bestZ = pz + nz * laneOff;
-        bestRot = Math.atan2(-tx, -tz);
-        bestRoadName = road.name;
+  for (let pass = 0; pass < 2; pass++) {
+    // Pass 0 prefers surface streets within 40m; Pass 1 allows teleporting directly onto Vancouver bridges!
+    for (let rIdx = 0; rIdx < candidates.length; rIdx++) {
+      const road = candidates[rIdx];
+      if (pass === 0 && road.bridge) continue;
+      for (let i = 0; i < road.points.length - 1; i++) {
+        const a = road.points[i];
+        const b = road.points[i + 1];
+        const abx = b.x - a.x;
+        const abz = b.z - a.z;
+        const lenSq = abx * abx + abz * abz;
+        if (lenSq < 1) continue;
+        const t = Math.max(0.14, Math.min(0.86, ((x - a.x) * abx + (z - a.z) * abz) / lenSq));
+        const px = a.x + abx * t;
+        const pz = a.z + abz * t;
+        const d = Math.hypot(x - px, z - pz);
+        if (d < minD) {
+          minD = d;
+          const len = Math.sqrt(lenSq);
+          const tx = abx / len;
+          const tz = abz / len;
+          const nx = -tz;
+          const nz = tx;
+          const laneOff = road.oneway ? 0 : (road.laneWidth || 3.4) * 0.5;
+          bestX = px + nx * laneOff;
+          bestZ = pz + nz * laneOff;
+          bestRot = Math.atan2(-tx, -tz);
+          bestRoadName = road.name;
+        }
       }
     }
+    if (minD < 32) break;
   }
   return { x: bestX, z: bestZ, rotationY: bestRot, roadName: bestRoadName };
 }
@@ -173,6 +177,7 @@ export const liveWorldRefs = {
   playerRotY: VANCOUVER_PRESET_MAP.spawn.rotationY,
   playerSpeedMs: 0,
   playerSteering: 0,
+  playerBridgeLift: 0,
   headYaw: 0,
   headPitch: 0,
   /** Camera impact shake magnitude (decays automatically) */

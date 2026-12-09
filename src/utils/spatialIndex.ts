@@ -6,6 +6,7 @@ import {
   RoadSegment,
   SchoolZoneDef,
 } from '../types/map';
+import { sampleBridgeSegmentAt } from './roadGeometry';
 
 function calcRoadHalfWidth(road: RoadSegment): number {
   const base = road.lanes * (road.laneWidth || 3.4);
@@ -247,43 +248,69 @@ export class MapSpatialIndex {
   }
 
   /**
-   * Checks whether a vehicle center (x, z) is strictly on a drivable road surface or intersection apron.
-   * When outside the curb edge, returns penetration depth and exact unit inward vector back onto asphalt
-   * so vehicles stay strictly on roadways and NEVER drive off-road onto grass/sidewalks!
+   * Checks whether a vehicle center (x, z) is strictly on a drivable road surface, bridge ramp/deck, or intersection apron.
+   * Elevation-aware:
+   * - On ground (`currentBridgeLift <= 2.2m`): allows driving seamlessly from ground streets ONTO low bridge approach ramps (`lift <= 2.65m`)!
+   * - Up on an elevated bridge (`currentBridgeLift > 2.2m`): enforces solid concrete Jersey guardrails along the bridge deck edges!
    */
   public findNearestDrivableSurface(
     x: number,
     z: number,
-    carHalfMargin = 0.78
+    carHalfMargin = 0.78,
+    currentBridgeLift = 0
   ): { insideRoad: boolean; penetrationMeters: number; inwardX: number; inwardZ: number } {
     let bestPen = Infinity;
     let bestInX = 0;
     let bestInZ = 0;
+    const onElevatedBridge = currentBridgeLift > 2.2;
 
-    // 1. Check nearby ground-level intersection aprons (generous corner turning clearance!)
-    const nearInters = this.queryIntersectionsInRadius(x, z, 38);
-    for (let i = 0; i < nearInters.length; i++) {
-      const it = nearInters[i];
-      const dx = it.x - x;
-      const dz = it.z - z;
-      const d = Math.hypot(dx, dz);
-      const allowR = it.setback + 1.15;
-      const pen = d - allowR;
-      if (pen <= 0) {
-        return { insideRoad: true, penetrationMeters: pen, inwardX: 0, inwardZ: 0 };
-      }
-      if (pen < bestPen) {
-        bestPen = pen;
-        bestInX = d > 1e-4 ? dx / d : 0;
-        bestInZ = d > 1e-4 ? dz / d : 0;
+    // 1. Check nearby ground-level intersection aprons (ONLY when at ground level!)
+    if (!onElevatedBridge) {
+      const nearInters = this.queryIntersectionsInRadius(x, z, 38);
+      for (let i = 0; i < nearInters.length; i++) {
+        const it = nearInters[i];
+        const dx = it.x - x;
+        const dz = it.z - z;
+        const d = Math.hypot(dx, dz);
+        const allowR = it.setback + 1.25;
+        const pen = d - allowR;
+        if (pen <= 0) {
+          return { insideRoad: true, penetrationMeters: pen, inwardX: 0, inwardZ: 0 };
+        }
+        if (pen < bestPen) {
+          bestPen = pen;
+          bestInX = d > 1e-4 ? dx / d : 0;
+          bestInZ = d > 1e-4 ? dz / d : 0;
+        }
       }
     }
 
-    // 2. Check nearby ground-level road segments
-    const nearRoads = this.queryRoadsInRadius(x, z, 42);
+    // 2. Check nearby road segments (elevation-matched bridges + ground streets!)
+    const nearRoads = this.queryRoadsInRadius(x, z, 48);
     for (let i = 0; i < nearRoads.length; i++) {
       const road = nearRoads[i];
-      if (road.bridge) continue;
+      if (road.bridge) {
+        const proj = sampleBridgeSegmentAt(road, x, z);
+        if (!proj) continue;
+        // Layer continuity: only allow entering/riding a bridge within ±2.8m of car's current height!
+        if (Math.abs(proj.lift - currentBridgeLift) > 2.8) continue;
+        const allowHW = Math.max(1.4, proj.halfW - carHalfMargin);
+        const pen = proj.dist - allowHW;
+        if (pen <= 0) {
+          return { insideRoad: true, penetrationMeters: pen, inwardX: 0, inwardZ: 0 };
+        }
+        if (pen < bestPen) {
+          bestPen = pen;
+          const dx = proj.px - x;
+          const dz = proj.pz - z;
+          const d = proj.dist;
+          bestInX = d > 1e-4 ? dx / d : 0;
+          bestInZ = d > 1e-4 ? dz / d : 0;
+        }
+        continue;
+      }
+
+      if (onElevatedBridge) continue;
       const hw = this.roadHalfWidthById.get(road.id) ?? 5.0;
       const allowHW = Math.max(1.35, hw - carHalfMargin);
       const pts = road.points;

@@ -148,24 +148,213 @@ export const BRIDGE_DECK_ELEV = 6.2;
  * - Connected on one end -> smooth cubic S-curve approach ramp (0 <-> 6.2m)
  * - Standalone span -> gently arched span capped at ~8.5% max grade
  */
+export function computeBridgeLiftAndSlope(
+  t: number,
+  totalLen: number,
+  bridgeStartElev = false,
+  bridgeEndElev = false
+): { lift: number; dLiftDs: number } {
+  const safeLen = Math.max(1, totalLen);
+  if (bridgeStartElev && bridgeEndElev) {
+    return { lift: BRIDGE_DECK_ELEV, dLiftDs: 0 };
+  }
+  if (!bridgeStartElev && bridgeEndElev) {
+    const s = Math.max(0, Math.min(1, t));
+    return {
+      lift: BRIDGE_DECK_ELEV * (s * s * (3 - 2 * s)),
+      dLiftDs: (BRIDGE_DECK_ELEV * 6 * s * (1 - s)) / safeLen,
+    };
+  }
+  if (bridgeStartElev && !bridgeEndElev) {
+    const s = Math.max(0, Math.min(1, 1 - t));
+    return {
+      lift: BRIDGE_DECK_ELEV * (s * s * (3 - 2 * s)),
+      dLiftDs: (-BRIDGE_DECK_ELEV * 6 * s * (1 - s)) / safeLen,
+    };
+  }
+  const maxH = Math.min(5.2, Math.max(1.0, safeLen * 0.085));
+  const rampFrac = 0.28;
+  if (t < rampFrac) {
+    const s = Math.max(0, Math.min(1, t / rampFrac));
+    return {
+      lift: maxH * (s * s * (3 - 2 * s)),
+      dLiftDs: (maxH * 6 * s * (1 - s)) / (rampFrac * safeLen),
+    };
+  }
+  if (t > 1 - rampFrac) {
+    const s = Math.max(0, Math.min(1, (1 - t) / rampFrac));
+    return {
+      lift: maxH * (s * s * (3 - 2 * s)),
+      dLiftDs: (-maxH * 6 * s * (1 - s)) / (rampFrac * safeLen),
+    };
+  }
+  return { lift: maxH, dLiftDs: 0 };
+}
+
 export function computeBridgeLift(
   t: number,
   totalLen: number,
   bridgeStartElev = false,
   bridgeEndElev = false
 ): number {
-  if (bridgeStartElev && bridgeEndElev) return BRIDGE_DECK_ELEV;
-  if (!bridgeStartElev && bridgeEndElev) {
-    const s = Math.max(0, Math.min(1, t));
-    return BRIDGE_DECK_ELEV * (s * s * (3 - 2 * s));
+  return computeBridgeLiftAndSlope(t, totalLen, bridgeStartElev, bridgeEndElev).lift;
+}
+
+const bridgeDenseSamplesCache = new WeakMap<RoadSegment, SampledPoint[]>();
+const emptyInterMap = new Map<string, IntersectionNode>();
+
+/** Cached dense CatmullRom centerline samples for a bridge segment (exact 1:1 match with rendered 3D deck!) */
+export function getBridgeDenseSamples(road: RoadSegment): SampledPoint[] {
+  let cached = bridgeDenseSamplesCache.get(road);
+  if (!cached) {
+    cached = sampleRoadWithSetback(road, emptyInterMap);
+    bridgeDenseSamplesCache.set(road, cached);
   }
-  if (bridgeStartElev && !bridgeEndElev) {
-    const s = Math.max(0, Math.min(1, 1 - t));
-    return BRIDGE_DECK_ELEV * (s * s * (3 - 2 * s));
+  return cached;
+}
+
+export interface BridgePointProjection {
+  dist: number;
+  signed: number;
+  t: number;
+  totalLen: number;
+  lift: number;
+  dLiftDs: number;
+  tx: number;
+  tz: number;
+  px: number;
+  pz: number;
+  halfW: number;
+}
+
+/** Projects world (x, z) onto a bridge segment's exact curved centerline and returns deck height & ramp grade */
+export function sampleBridgeSegmentAt(road: RoadSegment, x: number, z: number): BridgePointProjection | null {
+  const samples = getBridgeDenseSamples(road);
+  if (samples.length < 2) return null;
+  const totalLen = samples[samples.length - 1].dist || 1;
+  const halfW = getRoadWidth(road) / 2;
+
+  let bestDistSq = Infinity;
+  let bestPx = samples[0].x;
+  let bestPz = samples[0].z;
+  let bestTx = samples[0].tx;
+  let bestTz = samples[0].tz;
+  let bestAlong = 0;
+
+  for (let i = 0; i < samples.length - 1; i++) {
+    const a = samples[i];
+    const b = samples[i + 1];
+    const abx = b.x - a.x;
+    const abz = b.z - a.z;
+    const lenSq = abx * abx + abz * abz;
+    if (lenSq < 1e-4) continue;
+    const localT = Math.max(0, Math.min(1, ((x - a.x) * abx + (z - a.z) * abz) / lenSq));
+    const px = a.x + abx * localT;
+    const pz = a.z + abz * localT;
+    const dx = x - px;
+    const dz = z - pz;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestPx = px;
+      bestPz = pz;
+      const len = Math.sqrt(lenSq);
+      bestTx = abx / len;
+      bestTz = abz / len;
+      bestAlong = a.dist + (b.dist - a.dist) * localT;
+    }
   }
-  const maxH = Math.min(5.2, Math.max(1.0, totalLen * 0.085));
-  const ramp = Math.min(1, Math.min(t, 1 - t) / 0.28);
-  return maxH * (ramp * ramp * (3 - 2 * ramp));
+
+  const dist = Math.sqrt(bestDistSq);
+  const nx = -bestTz;
+  const nz = bestTx;
+  const signed = (x - bestPx) * nx + (z - bestPz) * nz;
+  const t = Math.max(0, Math.min(1, bestAlong / totalLen));
+  const { lift, dLiftDs } = computeBridgeLiftAndSlope(
+    t,
+    totalLen,
+    Boolean(road.bridgeStartElev),
+    Boolean(road.bridgeEndElev)
+  );
+  return {
+    dist,
+    signed,
+    t,
+    totalLen,
+    lift,
+    dLiftDs,
+    tx: bestTx,
+    tz: bestTz,
+    px: bestPx,
+    pz: bestPz,
+    halfW,
+  };
+}
+
+export interface BridgeDeckQueryResult {
+  onBridge: boolean;
+  road: RoadSegment | null;
+  lift: number;
+  slopeX: number;
+  slopeZ: number;
+  distToCenter: number;
+  halfW: number;
+}
+
+/**
+ * Multi-layer elevation-aware bridge surface tracker:
+ * - Driving from a ground street onto a bridge ramp (`lift ≈ 0`) smoothly engages the bridge!
+ * - Driving along a ground street UNDER an overhead bridge (`|6.2 - 0| > 2.6m`) ignores the overhead deck!
+ * - Driving ACROSS an elevated bridge (`currentLift ≈ 6.2m`) seamlessly transitions across connected bridge spans!
+ */
+export function queryBridgeDeckSurface(
+  x: number,
+  z: number,
+  currentLift: number,
+  mapData: RoadMapData
+): BridgeDeckQueryResult {
+  const spatial = getMapSpatialIndex(mapData);
+  const nearRoads = spatial.queryRoadsInRadius(x, z, 46);
+  let best: BridgeDeckQueryResult | null = null;
+  let bestScore = Infinity;
+
+  for (let i = 0; i < nearRoads.length; i++) {
+    const r = nearRoads[i];
+    if (!r.bridge) continue;
+    const proj = sampleBridgeSegmentAt(r, x, z);
+    if (!proj) continue;
+    const lateralMargin = currentLift > 1.8 ? 1.85 : 0.85;
+    if (proj.dist > proj.halfW + lateralMargin) continue;
+
+    const elevGap = Math.abs(proj.lift - currentLift);
+    if (elevGap > 2.65) continue;
+
+    const score = elevGap * 2.4 + Math.max(0, proj.dist - proj.halfW * 0.85) * 1.5;
+    if (score < bestScore) {
+      bestScore = score;
+      best = {
+        onBridge: true,
+        road: r,
+        lift: proj.lift,
+        slopeX: proj.tx * proj.dLiftDs,
+        slopeZ: proj.tz * proj.dLiftDs,
+        distToCenter: proj.dist,
+        halfW: proj.halfW,
+      };
+    }
+  }
+
+  return (
+    best ?? {
+      onBridge: false,
+      road: null,
+      lift: 0,
+      slopeX: 0,
+      slopeZ: 0,
+      distToCenter: Infinity,
+      halfW: 0,
+    }
+  );
 }
 
 /**
@@ -689,30 +878,36 @@ export interface RoadSemanticMatch {
 
 /**
  * Queries real-time semantic road context for ICBC rule enforcement using O(1) spatial hashing
- * (works effortlessly at 60 FPS across all 16,671 City of Vancouver streets!).
+ * (elevation-aware: matches elevated bridges when driving on bridges, surface streets when on ground!).
  */
 export function queryRoadSemantics(
   x: number,
   z: number,
   headingY: number,
-  mapData: RoadMapData
+  mapData: RoadMapData,
+  currentBridgeLift = 0
 ): RoadSemanticMatch {
   const spatial = getMapSpatialIndex(mapData);
+  const onElevatedBridge = currentBridgeLift > 1.8;
 
-  // Check nearest intersection via O(1) spatial hash
+  // Check nearest ground-level intersection via O(1) spatial hash (ignored when high up on a bridge!)
   let nearestIntersection: IntersectionNode | null = null;
   let minInterDist = Infinity;
-  const nearInters = spatial.queryIntersectionsInRadius(x, z, 90);
-  for (let i = 0; i < nearInters.length; i++) {
-    const inter = nearInters[i];
-    const d = Math.hypot(x - inter.x, z - inter.z);
-    if (d < minInterDist) {
-      minInterDist = d;
-      nearestIntersection = inter;
+  if (!onElevatedBridge) {
+    const nearInters = spatial.queryIntersectionsInRadius(x, z, 90);
+    for (let i = 0; i < nearInters.length; i++) {
+      const inter = nearInters[i];
+      const d = Math.hypot(x - inter.x, z - inter.z);
+      if (d < minInterDist) {
+        minInterDist = d;
+        nearestIntersection = inter;
+      }
     }
   }
   const inIntersectionBox =
-    nearestIntersection !== null && minInterDist <= nearestIntersection.setback + 1.2;
+    !onElevatedBridge &&
+    nearestIntersection !== null &&
+    minInterDist <= nearestIntersection.setback + 1.2;
 
   // Vehicle forward vector in XZ when rotationY=0 faces -Z:
   const vfx = -Math.sin(headingY);
@@ -726,7 +921,18 @@ export function queryRoadSemantics(
   const nearRoads = spatial.queryRoadsInRadius(x, z, 65);
   for (let rIdx = 0; rIdx < nearRoads.length; rIdx++) {
     const road = nearRoads[rIdx];
-    if (road.bridge) continue; // Surface vehicle ignores overhead bridge decks!
+    if (road.bridge) {
+      const proj = sampleBridgeSegmentAt(road, x, z);
+      if (!proj || Math.abs(proj.lift - currentBridgeLift) > 2.65) continue;
+      if (proj.dist < bestAbsDist) {
+        bestAbsDist = proj.dist;
+        bestRoad = road;
+        bestSignedDist = proj.signed;
+        bestDot = vfx * proj.tx + vfz * proj.tz;
+      }
+      continue;
+    }
+    if (onElevatedBridge) continue;
     const pts = road.points;
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i];

@@ -89,7 +89,7 @@ export class ICBCRuleEvaluator {
     const rotY = liveWorldRefs.playerRotY;
     const speedKmh = Math.abs(liveWorldRefs.playerSpeedMs) * 3.6;
 
-    const sem = queryRoadSemantics(x, z, rotY, mapData);
+    const sem = queryRoadSemantics(x, z, rotY, mapData, liveWorldRefs.playerBridgeLift);
 
     // Road Tester mode is strictly non-scoring; also apply 3-second grace period after teleport/spawn!
     if (store.mode === 'tester') {

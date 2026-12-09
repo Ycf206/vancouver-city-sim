@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
+import { CuboidCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import { RoadMapData, RoadSegment, Vec2 } from '../../types/map';
 import { liveWorldRefs, useSimStore } from '../../store/useSimStore';
 import { getTerrainHeight } from '../../utils/terrain';
@@ -296,6 +297,7 @@ export const PedestriansCyclists3D: React.FC<PedestriansCyclists3DProps> = ({ ma
   const mode = useSimStore((s) => s.mode);
   const enableHills = useSimStore((s) => s.settings.enableHills);
   const slopeIntensity = useSimStore((s) => s.settings.slopeIntensity);
+  const registerCollision = useSimStore((s) => s.registerCollision);
   const slopeMult = enableHills ? slopeIntensity : 0;
   const isStreamingCity = mapData.roads.length > 260;
   const spatial = useMemo(() => getMapSpatialIndex(mapData), [mapData]);
@@ -325,7 +327,9 @@ export const PedestriansCyclists3D: React.FC<PedestriansCyclists3DProps> = ({ ma
   const pedGroupRefs = useRef<Array<THREE.Group | null>>([]);
   const pedLegLRefs = useRef<Array<THREE.Mesh | null>>([]);
   const pedLegRRefs = useRef<Array<THREE.Mesh | null>>([]);
-  const cycGroupRefs = useRef<Array<THREE.Group | null>>([]);
+  const cycRbRefs = useRef<Array<RapierRigidBody | null>>([]);
+  const tmpQuat = useMemo(() => new THREE.Quaternion(), []);
+  const tmpEuler = useMemo(() => new THREE.Euler(0, 0, 0, 'YXZ'), []);
 
   const pedStateRef = useRef<PedAgent[]>([]);
   const cycStateRef = useRef<CyclistAgent[]>([]);
@@ -607,8 +611,8 @@ export const PedestriansCyclists3D: React.FC<PedestriansCyclists3DProps> = ({ ma
           false
         );
         if (!ok) {
-          const grp = cycGroupRefs.current[idx];
-          if (grp) grp.position.set(px + 800, -40, pz + 800);
+          const rb = cycRbRefs.current[idx];
+          if (rb) rb.setNextKinematicTranslation({ x: px + 800, y: -40, z: pz + 800 });
           continue;
         }
       }
@@ -656,7 +660,7 @@ export const PedestriansCyclists3D: React.FC<PedestriansCyclists3DProps> = ({ ma
         }
       }
 
-      // Yield to player car right ahead in the bike lane
+      // Yield / stop immediately if player car is right ahead or colliding with cyclist
       {
         const cfx = -Math.sin(c.rotY);
         const cfz = -Math.cos(c.rotY);
@@ -666,7 +670,7 @@ export const PedestriansCyclists3D: React.FC<PedestriansCyclists3DProps> = ({ ma
         const dz = pz - c.z;
         const fwd = dx * cfx + dz * cfz;
         const lat = Math.abs(dx * crx + dz * crz);
-        if (fwd > 0 && fwd < 9 && lat < 1.8) {
+        if ((fwd > 0 && fwd < 9 && lat < 1.8) || Math.hypot(dx, dz) < 3.0) {
           desiredSpd = 0;
         }
       }
@@ -753,11 +757,18 @@ export const PedestriansCyclists3D: React.FC<PedestriansCyclists3DProps> = ({ ma
         c.rotY = lerpAngle(c.rotY, nextSample.rotY, alpha);
       }
 
-      const grp = cycGroupRefs.current[idx];
-      if (grp) {
+      const rb = cycRbRefs.current[idx];
+      if (rb) {
         const h = getTerrainHeight(c.x, c.z, mode, slopeMult);
-        grp.position.set(c.x, h + 0.09, c.z);
-        grp.rotation.set(0, c.rotY, 0);
+        rb.setNextKinematicTranslation({ x: c.x, y: h + 0.09, z: c.z });
+        tmpEuler.set(0, c.rotY, 0, 'YXZ');
+        tmpQuat.setFromEuler(tmpEuler);
+        rb.setNextKinematicRotation({
+          x: tmpQuat.x,
+          y: tmpQuat.y,
+          z: tmpQuat.z,
+          w: tmpQuat.w,
+        });
       }
       activeCycs.push({ id: c.id, x: c.x, z: c.z, rotY: c.rotY });
     }
@@ -806,13 +817,16 @@ export const PedestriansCyclists3D: React.FC<PedestriansCyclists3DProps> = ({ ma
       ))}
 
       {cycSlots.map((c, idx) => (
-        <group
+        <RigidBody
           key={c.id}
           ref={(el) => {
-            cycGroupRefs.current[idx] = el;
+            cycRbRefs.current[idx] = el;
           }}
+          type="kinematicPosition"
           position={[0, -40, 0]}
+          onCollisionEnter={() => registerCollision('單車騎士 (Cyclist)')}
         >
+          <CuboidCollider args={[0.38, 0.82, 0.92]} position={[0, 0.85, 0]} />
           <mesh position={[0, 0.36, 0.55]} rotation={[0, Math.PI / 2, 0]} castShadow>
             <torusGeometry args={[0.34, 0.04, 8, 18]} />
             <meshStandardMaterial color="#18181b" roughness={0.8} />
@@ -841,7 +855,7 @@ export const PedestriansCyclists3D: React.FC<PedestriansCyclists3DProps> = ({ ma
             <sphereGeometry args={[0.05, 8, 8]} />
             <meshStandardMaterial color="#ffffff" emissive="#fef08a" emissiveIntensity={2.0} />
           </mesh>
-        </group>
+        </RigidBody>
       ))}
     </group>
   );

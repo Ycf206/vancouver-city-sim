@@ -12,6 +12,11 @@ import {
 } from 'lucide-react';
 import { liveWorldRefs, snapToNearestRoadLane, useSimStore } from '../../store/useSimStore';
 import { Vec2 } from '../../types/map';
+import {
+  projectGeoPolygons,
+  VANCOUVER_PARKS,
+  VANCOUVER_WATER_BODIES,
+} from '../../data/vancouverWaterParks';
 import { ensureBuildingTilesForBounds, queryLoadedBuildingAABBs } from '../world/Buildings3D';
 import { AddressSearchBar } from './AddressSearchBar';
 
@@ -196,7 +201,17 @@ export const WorldMapModal: React.FC = () => {
     return () => el.removeEventListener('wheel', onWheel);
   }, [show, clientToWorld, applyZoom]);
 
-  // High-speed 60 FPS DPR-scaled Canvas Renderer for ALL 16,671 City of Vancouver streets!
+  const envPolygons = useMemo(() => {
+    if (activeMap.id !== 'vancouver-city-full' && activeMap.roads.length <= 260) {
+      return { water: [], parks: [] };
+    }
+    return {
+      water: projectGeoPolygons(VANCOUVER_WATER_BODIES, activeMap.origin),
+      parks: projectGeoPolygons(VANCOUVER_PARKS, activeMap.origin),
+    };
+  }, [activeMap.id, activeMap.origin, activeMap.roads.length]);
+
+  // High-speed 60 FPS DPR-scaled Canvas Renderer for ALL 17,858 City of Vancouver streets!
   useEffect(() => {
     if (!show) return;
     const cv = canvasRef.current;
@@ -244,6 +259,42 @@ export const WorldMapModal: React.FC = () => {
       ctx.lineTo(W, sy);
     }
     ctx.stroke();
+
+    // 0. Real Vancouver Waterways (False Creek, English Bay, Burrard Inlet, Fraser River) & Major Parks
+    if (envPolygons.parks.length > 0) {
+      ctx.fillStyle = '#0e2c22';
+      ctx.strokeStyle = '#1c4d3d';
+      ctx.lineWidth = 1;
+      for (const pk of envPolygons.parks) {
+        if (pk.points.length < 3) continue;
+        ctx.beginPath();
+        pk.points.forEach((p, idx) => {
+          const [sx, sy] = worldToScreen(p.x, p.z);
+          if (idx === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    if (envPolygons.water.length > 0) {
+      ctx.fillStyle = '#0b2545';
+      ctx.strokeStyle = '#1d4f82';
+      ctx.lineWidth = 1.2;
+      for (const wb of envPolygons.water) {
+        if (wb.points.length < 3) continue;
+        ctx.beginPath();
+        wb.points.forEach((p, idx) => {
+          const [sx, sy] = worldToScreen(p.x, p.z);
+          if (idx === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
 
     // 1. ALL 153,301 Real Oriented BuildingFootprint Buildings (streamed from 137 1km tiles when zoomed in < 3.4km!)
     if (viewMetersW < 3400) {
@@ -356,43 +407,35 @@ export const WorldMapModal: React.FC = () => {
       );
     }
 
-    // 2B. EXACT Official City of Vancouver OpenData Bikeways Overlay (3,726 Active polylines!)
+    // 2B. Official City of Vancouver Bikeways Overlay (unified crisp Vancouver green — no separate subtypes!)
     if (activeMap.bikewayLines && activeMap.bikewayLines.length > 0) {
-      const bikeW = Math.max(1.75, Math.min(5.2, 2.8 * pxPerMeter + 1.25));
-      const bikeLayers: Array<{ type: 'local' | 'shared' | 'painted' | 'protected'; color: string; width: number }> = [
-        { type: 'local', color: '#cbd5e1', width: bikeW * 0.92 },
-        { type: 'shared', color: '#fb7185', width: bikeW },
-        { type: 'painted', color: '#38bdf8', width: bikeW * 1.08 },
-        { type: 'protected', color: '#22c55e', width: bikeW * 1.2 },
-      ];
-      for (const layer of bikeLayers) {
-        ctx.strokeStyle = layer.color;
-        ctx.lineWidth = layer.width;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.beginPath();
-        for (let i = 0; i < activeMap.bikewayLines.length; i++) {
-          const bw = activeMap.bikewayLines[i];
-          if (bw.type !== layer.type || bw.points.length < 2) continue;
-          const p0 = bw.points[0];
-          const pLast = bw.points[bw.points.length - 1];
-          if (
-            Math.max(p0.x, pLast.x) < viewMinX - 180 ||
-            Math.min(p0.x, pLast.x) > viewMaxX + 180 ||
-            Math.max(p0.z, pLast.z) < viewMinZ - 180 ||
-            Math.min(p0.z, pLast.z) > viewMaxZ + 180
-          ) {
-            continue;
-          }
-          const [sx0, sy0] = worldToScreen(p0.x, p0.z);
-          ctx.moveTo(sx0, sy0);
-          for (let k = 1; k < bw.points.length; k++) {
-            const [sx, sy] = worldToScreen(bw.points[k].x, bw.points[k].z);
-            ctx.lineTo(sx, sy);
-          }
+      const bikeW = Math.max(1.85, Math.min(5.0, 2.7 * pxPerMeter + 1.25));
+      ctx.strokeStyle = '#22c55e';
+      ctx.lineWidth = bikeW;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      for (let i = 0; i < activeMap.bikewayLines.length; i++) {
+        const bw = activeMap.bikewayLines[i];
+        if (bw.points.length < 2) continue;
+        const p0 = bw.points[0];
+        const pLast = bw.points[bw.points.length - 1];
+        if (
+          Math.max(p0.x, pLast.x) < viewMinX - 180 ||
+          Math.min(p0.x, pLast.x) > viewMaxX + 180 ||
+          Math.max(p0.z, pLast.z) < viewMinZ - 180 ||
+          Math.min(p0.z, pLast.z) > viewMaxZ + 180
+        ) {
+          continue;
         }
-        ctx.stroke();
+        const [sx0, sy0] = worldToScreen(p0.x, p0.z);
+        ctx.moveTo(sx0, sy0);
+        for (let k = 1; k < bw.points.length; k++) {
+          const [sx, sy] = worldToScreen(bw.points[k].x, bw.points[k].z);
+          ctx.lineTo(sx, sy);
+        }
       }
+      ctx.stroke();
     } else {
       // Fallback for small preset/tester maps without separate bikewayLines
       drawRoadLayer((r) => r.cycleway === 'lane' || r.cycleway === 'protected', '#22c55e', Math.max(2.2, colW * 1.05));
@@ -554,6 +597,7 @@ export const WorldMapModal: React.FC = () => {
     telemetry.z,
     telemetry.rotationY,
     bldgTileTick,
+    envPolygons,
   ]);
 
   if (!show) return null;
@@ -711,16 +755,7 @@ export const WorldMapModal: React.FC = () => {
               <span className="w-2.5 h-2.5 rounded-full bg-yellow-400" /> AI 車流
             </span>
             <span className="flex items-center gap-1.5 text-emerald-300">
-              <span className="w-3.5 h-1.5 rounded bg-[#22c55e]" /> 實體單車徑
-            </span>
-            <span className="flex items-center gap-1.5 text-sky-300">
-              <span className="w-3.5 h-1.5 rounded bg-[#38bdf8]" /> 劃線單車道
-            </span>
-            <span className="flex items-center gap-1.5 text-slate-300">
-              <span className="w-3.5 h-1 rounded bg-[#cbd5e1]" /> 社區單車街
-            </span>
-            <span className="flex items-center gap-1.5 text-rose-300">
-              <span className="w-3.5 h-1 rounded bg-[#fb7185]" /> 共用單車道
+              <span className="w-3.5 h-1.5 rounded bg-[#22c55e]" /> 單車徑
             </span>
             <span className="flex items-center gap-1.5 text-emerald-300">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-1 ring-emerald-200" /> 交通燈
