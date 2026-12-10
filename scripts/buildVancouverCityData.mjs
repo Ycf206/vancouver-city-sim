@@ -1,5 +1,10 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
 
 /**
  * Compiles the ENTIRE City of Vancouver (strictly municipal City of Vancouver ONLY —
@@ -200,7 +205,7 @@ function isBridgeOrRampName(name) {
   );
 }
 
-const REPO_ROOT = 'C:/Users/yeung/.gemini/antigravity/scratch/vancouver-driving-sim';
+// Dynamically resolved via import.meta.url at top of file (REPO_ROOT)
 
 function loadLocalCrosswalks() {
   const candidates = [
@@ -329,15 +334,17 @@ function loadExistingTurnRestrictions() {
       compactExport.push(entry);
       out.push({ ...entry, ...latLngToMeters(lat, lng) });
     }
+    const roadsDir = path.join(REPO_ROOT, 'public/maps/roads');
+    fs.mkdirSync(roadsDir, { recursive: true });
     fs.writeFileSync(
-      path.join(REPO_ROOT, 'public/maps/vancouver-turn-restrictions.json'),
+      path.join(roadsDir, 'vancouver-turn-restrictions.json'),
       JSON.stringify(compactExport)
     );
     console.log(`[Repo GeoJSON] TrafficTurnRestriction parsed: ${out.length} signal junctions (with turn bays & restrictions)`);
     return out;
   }
 
-  const fp = path.join(REPO_ROOT, 'public/maps/vancouver-turn-restrictions.json');
+  const fp = path.join(REPO_ROOT, 'public/maps/roads/vancouver-turn-restrictions.json');
   if (!fs.existsSync(fp)) return [];
   const raw = JSON.parse(fs.readFileSync(fp, 'utf8'));
   return raw
@@ -2147,7 +2154,9 @@ async function main() {
     },
   };
 
-  const outFile = 'C:/Users/yeung/.gemini/antigravity/scratch/vancouver-driving-sim/public/maps/vancouver-city.json';
+  const roadsDir = path.join(REPO_ROOT, 'public/maps/roads');
+  fs.mkdirSync(roadsDir, { recursive: true });
+  const outFile = path.join(roadsDir, 'vancouver-city.json');
   const jsonStr = JSON.stringify(payload);
   fs.writeFileSync(outFile, jsonStr, 'utf8');
 

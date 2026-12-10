@@ -1,5 +1,10 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
 
 /**
  * Compiles the 1:1 Point Grey ICBC Road Test Zone (`public/maps/point-grey-icbc.json`)
@@ -980,18 +985,20 @@ async function main() {
     }
   }
 
-  const outDir = 'C:/Users/yeung/.gemini/antigravity/scratch/vancouver-driving-sim/public/maps';
-  fs.mkdirSync(outDir, { recursive: true });
+  const roadsDir = path.join(REPO_ROOT, 'public/maps/roads');
+  const regionsDir = path.join(REPO_ROOT, 'public/maps/regions');
+  fs.mkdirSync(roadsDir, { recursive: true });
+  fs.mkdirSync(regionsDir, { recursive: true });
 
   // Export compact city-wide Turn Restrictions for live address jumps anywhere in Vancouver!
-  const trFile = path.join(outDir, 'vancouver-turn-restrictions.json');
+  const trFile = path.join(roadsDir, 'vancouver-turn-restrictions.json');
   fs.writeFileSync(trFile, JSON.stringify(turnRestrictionData.cityWide), 'utf8');
 
   const output = {
-    id: 'vancouver-point-grey-icbc',
-    title: 'Point Grey ICBC 路試真實考區 (Dunbar ↔ Cypress · W 16th ↔ W 41st)',
+    id: 'vancouver-point-grey-sector',
+    title: 'Point Grey 分區 1:1 實景地圖 (Dunbar ↔ Cypress · W 16th ↔ W 41st)',
     description:
-      '1:1 真實比例溫哥華 Point Grey 考區，整合 OSM 路網、溫哥華官方限速段、轉彎限制、人行道狀況 (Sidewalk Condition)、建築白模、交通燈與 1 米等高線真實地形坡度。',
+      '1:1 真實比例溫哥華 Point Grey 分區，整合 OSM 路網、溫哥華官方限速段、轉彎限制、人行道狀況 (Sidewalk Condition)、建築白模、交通燈與 1 米等高線真實地形坡度。',
     origin: ORIGIN,
     spawn,
     roads,
@@ -1016,7 +1023,7 @@ async function main() {
     },
   };
 
-  const outFile = path.join(outDir, 'point-grey-icbc.json');
+  const outFile = path.join(regionsDir, 'point-grey-sector.json');
   const jsonStr = JSON.stringify(output);
   fs.writeFileSync(outFile, jsonStr, 'utf8');
   console.log(`\n✅ SUCCESS! Wrote ${outFile} (${(Buffer.byteLength(jsonStr) / 1024).toFixed(1)} KB)`);

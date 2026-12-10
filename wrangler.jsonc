@@ -1,7 +1,7 @@
 {
-  "name": "vancouver-driving-sim",
+  "name": "vancouver-city-sim",
   "main": "worker/index.ts",
-  "compatibility_date": "2026-12-05",
+  "compatibility_date": "2026-12-10",
   "observability": {
     "enabled": true,
     "traces": {

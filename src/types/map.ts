@@ -1,5 +1,3 @@
-export type SimMode = 'vancouver' | 'freedrive' | 'tester' | 'parking';
-
 export type RoadClass = 'primary' | 'secondary' | 'tertiary' | 'residential' | 'oneway';
 
 export type CyclewayType = 'none' | 'lane' | 'protected' | 'shared';
@@ -192,7 +190,7 @@ export interface RoadMapData {
   bikewayLines?: OfficialBikewayLine[];
   elevationGrid?: ElevationGrid | null;
   sourceMeta: {
-    source: 'preset' | 'live_vancouver_osm' | 'json_tester';
+    source: 'preset' | 'live_vancouver_osm';
     fetchedAt?: string;
     recordCounts?: {
       streets: number;
@@ -208,38 +206,4 @@ export interface RoadMapData {
       turnRestrictions?: number;
     };
   };
-}
-
-export type ParkingType = 'parallel' | 'reverse' | 'l_shape' | 'hill';
-
-export interface ParkingBayDef {
-  id: string;
-  type: ParkingType;
-  title: string;
-  subtitle: string;
-  instructions: string[];
-  /** Center of target parking box */
-  center: Vec2;
-  /** Orientation of the bay (radians) */
-  rotationY: number;
-  /** Bay dimensions in meters */
-  width: number;
-  length: number;
-  /** Curb edge local X offset (for curb distance calculation) */
-  curbSide?: 'right' | 'left' | 'rear';
-  /** For hill park: 'uphill' or 'downhill' with curb */
-  hillDirection?: 'uphill' | 'downhill';
-  /** Player spawn position for this station */
-  spawn: { x: number; z: number; rotationY: number };
-  /** Neighbor parked cars / cones around the bay */
-  obstacles: Array<{
-    kind: 'car' | 'cone' | 'curb_block' | 'wall';
-    x: number;
-    z: number;
-    rotationY: number;
-    width: number;
-    length: number;
-    height: number;
-    color?: string;
-  }>;
 }

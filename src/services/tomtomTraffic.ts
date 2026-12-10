@@ -1,5 +1,5 @@
 import { LatLng } from '../types/map';
-import { clampToCityOfVancouver } from '../utils/vancouverBoundary';
+import { clampToCityOfVancouver } from '../world/utils/vancouverBoundary';
 
 export type TrafficPresetId = 'tomtom_live' | 'morning_rush' | 'midday' | 'evening_rush' | 'night';
 
@@ -77,7 +77,7 @@ export function getPresetTrafficFlow(presetId: Exclude<TrafficPresetId, 'tomtom_
       return deriveTrafficFlow(0.18, 50, 'simulated', presetId, '溫哥華市夜間離峰 (22:00) — 順暢低車流');
     case 'midday':
     default:
-      return deriveTrafficFlow(0.48, 50, 'simulated', 'midday', '溫哥華市日間平峰 (13:00) — 標準考牌車流');
+      return deriveTrafficFlow(0.48, 50, 'simulated', 'midday', '溫哥華市日間平峰 (13:00) — 標準城市車流');
   }
 }
 

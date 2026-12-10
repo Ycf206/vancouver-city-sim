@@ -1,0 +1,192 @@
+{
+  "project": "vancouver-city-sim",
+  "schemaVersion": "2.0.0",
+  "updatedAt": "2026-12-10",
+  "coordinateSystem": {
+    "projection": "Local Tangent Plane Cartesian (Meters)",
+    "originLatLng": { "lat": 49.2485, "lng": -123.168 },
+    "axes": { "x": "+East (m)", "y": "+Up (m)", "z": "+South / -North (m)" },
+    "municipalScope": "City of Vancouver ONLY (excludes North/West Vancouver, Burnaby, Richmond)"
+  },
+  "runtimeDatasets": [
+    {
+      "id": "vancouver-city-roads",
+      "category": "roads",
+      "name": "全溫哥華市 1:1 靜態道路與地形主檔",
+      "path": "/maps/roads/vancouver-city.json",
+      "format": "Packed City Map JSON (v5)",
+      "sizeBytes": 1684606,
+      "status": "active",
+      "layers": {
+        "roadSegments": 17858,
+        "uniqueStreetNames": 1104,
+        "roadClasses": {
+          "primary": 2087,
+          "secondary": 1072,
+          "tertiary": 675,
+          "residential": 13677,
+          "oneway": 347
+        },
+        "bridgesAndViaducts": {
+          "segments": 52,
+          "structures": [
+            "ARTHUR LAING BRIDGE",
+            "BURRARD BRIDGE",
+            "CAMBIE BRIDGE",
+            "COMMISSIONER ST",
+            "DUNSMUIR VIADUCT",
+            "GEORGIA VIADUCT",
+            "GRANDVIEW VIADUCT",
+            "GRANVILLE BRIDGE",
+            "KNIGHT ST BRIDGE",
+            "KNIGHT ST OFF-RAMP",
+            "KNIGHT ST ON-RAMP"
+          ]
+        },
+        "intersections": {
+          "total": 6395,
+          "trafficSignals": 531,
+          "pedestrianSignals": 452,
+          "allWayStops": 687,
+          "twoWayStops": 4625,
+          "uncontrolled": 100,
+          "withTurnRestrictions": 308
+        },
+        "bikewayLines": {
+          "total": 3762,
+          "local": 2375,
+          "protected": 837,
+          "painted": 431,
+          "shared": 119
+        },
+        "crosswalks": 431,
+        "schools": 194,
+        "sidewalkConditionMatches": 22887,
+        "inlineInitialBuildings": 750,
+        "elevationGrid": {
+          "cols": 104,
+          "rows": 84,
+          "samples": 8736,
+          "boundsMeters": { "minX": -4242, "maxX": 10623, "minZ": -7398, "maxZ": 5519 },
+          "baseElevationMeters": 0
+        }
+      }
+    },
+    {
+      "id": "vancouver-turn-restrictions",
+      "category": "roads",
+      "name": "溫哥華市轉彎限制與專用轉彎道清單",
+      "path": "/maps/roads/vancouver-turn-restrictions.json",
+      "format": "Compact JSON Array",
+      "sizeBytes": 55516,
+      "status": "active",
+      "records": 486
+    },
+    {
+      "id": "vancouver-buildings-tiles",
+      "category": "buildings",
+      "name": "全溫哥華真實建築物 1km×1km 串流分塊",
+      "indexPath": "/maps/buildings/index.json",
+      "tilePattern": "/maps/buildings/{gx}_{gz}.json",
+      "format": "7-Tuple Oriented OBB JSON Tiles",
+      "tileSizeMeters": 1000,
+      "tileCount": 137,
+      "gridBounds": { "minGx": -5, "maxGx": 10, "minGz": -6, "maxGz": 5 },
+      "totalBuildings": 153218,
+      "totalSizeBytes": 5365363,
+      "status": "active"
+    },
+    {
+      "id": "point-grey-sector",
+      "category": "regions",
+      "name": "Point Grey 分區高細節離線備援地圖",
+      "path": "/maps/regions/point-grey-sector.json",
+      "format": "Unpacked RoadMapData JSON",
+      "sizeBytes": 836533,
+      "status": "fallback",
+      "layers": {
+        "roadSegments": 1238,
+        "intersections": 422,
+        "buildings": 1250,
+        "roadSigns": 100,
+        "sidewalks": 900,
+        "elevationGridSamples": 2496
+      }
+    }
+  ],
+  "embeddedCodeDatasets": [
+    {
+      "id": "vancouver-waterways",
+      "module": "src/world/data/vancouverWaterParks.ts",
+      "name": "溫哥華海域與水道多邊形",
+      "count": 5,
+      "items": ["False Creek", "English Bay & Spanish Banks", "Burrard Inlet & Coal Harbour", "Fraser River (North Arm)", "Lost Lagoon"]
+    },
+    {
+      "id": "vancouver-major-parks",
+      "module": "src/world/data/vancouverWaterParks.ts",
+      "name": "溫哥華大型公園綠地多邊形",
+      "count": 6,
+      "items": ["Stanley Park", "Queen Elizabeth Park", "VanDusen Botanical Garden", "Kitsilano Beach Park", "Jericho & Locarno Park", "Trout Lake / John Hendry Park"]
+    },
+    {
+      "id": "vancouver-boundary",
+      "module": "src/world/utils/vancouverBoundary.ts",
+      "name": "溫哥華市行政邊界多邊形",
+      "vertices": 16
+    },
+    {
+      "id": "vancouver-landmarks-preset",
+      "module": "src/services/vancouverOpenData.ts",
+      "name": "精選溫哥華市地標快速傳送點",
+      "count": 10
+    },
+    {
+      "id": "vancouver-offline-fallback",
+      "module": "src/world/data/vancouverFallback.ts",
+      "name": "Kitsilano 離線微型備援街區",
+      "roads": 16,
+      "intersections": 11,
+      "buildings": 20,
+      "parkedCars": 8
+    }
+  ],
+  "archivedRawSources": [
+    {
+      "file": "data/sources/BuildingFootprint.geojson",
+      "sizeBytes": 122043521,
+      "features": 154124,
+      "geometryType": "Polygon",
+      "gitTracked": false,
+      "note": "因超過 GitHub 100MB 限制僅留存本地，已編譯為 public/maps/buildings/*.json (137 tiles)"
+    },
+    {
+      "file": "data/sources/TrafficSpeedLimitSegment.geojson",
+      "sizeBytes": 870612,
+      "features": 3157,
+      "geometryType": "LineString",
+      "gitTracked": true
+    },
+    {
+      "file": "data/sources/TrafficTurnRestriction.geojson",
+      "sizeBytes": 531894,
+      "features": 927,
+      "geometryType": "Point",
+      "gitTracked": true
+    },
+    {
+      "file": "data/sources/TrafficCrosswalk.geojson",
+      "sizeBytes": 74954,
+      "features": 432,
+      "geometryType": "Point",
+      "gitTracked": true
+    }
+  ],
+  "plannedExpansionSystems": [
+    { "id": "parks", "label": "公園與自然步道系統", "status": "concept" },
+    { "id": "pools", "label": "公共泳池與水上活動中心", "status": "concept" },
+    { "id": "police", "label": "溫哥華警局 (VPD) 與治安系統", "status": "concept" },
+    { "id": "pharmacies", "label": "藥房與醫療補給點", "status": "concept" },
+    { "id": "landmarks", "label": "溫哥華地標與可進入室內空間", "status": "concept" }
+  ]
+}

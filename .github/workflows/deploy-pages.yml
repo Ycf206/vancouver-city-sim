@@ -1,4 +1,4 @@
-name: Build & Deploy Vancouver Driving Sim
+name: Build & Deploy Vancouver City Sim
 
 on:
   push:

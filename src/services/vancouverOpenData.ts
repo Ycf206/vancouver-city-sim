@@ -10,8 +10,8 @@ import {
   SidewalkSegment,
   Vec2,
 } from '../types/map';
-import { latLngToMeters, VANCOUVER_ORIGIN } from '../utils/geoProjection';
-import { isInsideCityOfVancouver } from '../utils/vancouverBoundary';
+import { latLngToMeters, VANCOUVER_ORIGIN } from '../world/utils/geoProjection';
+import { isInsideCityOfVancouver } from '../world/utils/vancouverBoundary';
 
 /**
  * City of Vancouver Open Data v2.1 + Official BC Address Geocoder endpoints
@@ -42,7 +42,7 @@ let cachedCityTurnRestrictions: CityTurnRestrictionEntry[] | null = null;
 async function loadCityTurnRestrictions(): Promise<CityTurnRestrictionEntry[]> {
   if (cachedCityTurnRestrictions) return cachedCityTurnRestrictions;
   const data = await fetchJsonSafe<CityTurnRestrictionEntry[]>(
-    '/maps/vancouver-turn-restrictions.json',
+    '/maps/roads/vancouver-turn-restrictions.json',
     5000
   );
   cachedCityTurnRestrictions = Array.isArray(data) ? data : [];
@@ -67,13 +67,13 @@ export interface AddressSuggestion {
 export const VANCOUVER_SYNC_AREAS: VancouverAreaPreset[] = [
   {
     id: 'broadway_macdonald',
-    label: 'W Broadway & Macdonald (Point Grey ICBC 考區)',
+    label: 'W Broadway & Macdonald (Kitsilano)',
     origin: { lat: 49.2640, lng: -123.1680 },
     radiusMeters: 230,
   },
   {
-    id: 'icbc_point_grey',
-    label: '4126 Macdonald St (ICBC Point Grey 考場)',
+    id: 'point_grey_hub',
+    label: '4126 Macdonald St (Point Grey / Arbutus Ridge)',
     origin: { lat: 49.2485, lng: -123.1680 },
     radiusMeters: 230,
   },
@@ -100,8 +100,8 @@ export const VANCOUVER_SYNC_AREAS: VancouverAreaPreset[] = [
 /** Curated City of Vancouver landmarks spanning the ENTIRE City of Vancouver (NO North Van, Richmond, Burnaby) */
 export const VANCOUVER_LANDMARK_ADDRESSES: AddressSuggestion[] = [
   {
-    id: 'lm_icbc_pg',
-    fullAddress: '4126 Macdonald St (ICBC Point Grey 考場起點)',
+    id: 'lm_point_grey',
+    fullAddress: '4126 Macdonald St (Arbutus Ridge / Point Grey 起點)',
     neighborhood: 'Arbutus Ridge / Point Grey',
     latLng: { lat: 49.2485, lng: -123.1680 },
     source: 'preset_landmark',
@@ -171,7 +171,7 @@ export const VANCOUVER_LANDMARK_ADDRESSES: AddressSuggestion[] = [
   },
 ];
 
-const CACHE_KEY_PREFIX = 'vds_opendata_v2_';
+const CACHE_KEY_PREFIX = 'vcs_opendata_v2_';
 const CACHE_TTL_MS = 1000 * 60 * 60 * 12;
 
 function buildGeoDistanceWhere(origin: LatLng, radiusM: number): string {
