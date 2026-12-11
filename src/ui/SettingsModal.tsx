@@ -244,20 +244,21 @@ export const SettingsModal: React.FC = () => {
 
           {tab === 'physics' && (
             <div className="space-y-4">
-              {/* Real-Time Day/Night Cycle Settings */}
+              {/* GTA-Speed & Real-Time Day/Night Cycle Settings */}
               <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                    <Clock className="w-4 h-4" /> 真實時間光暗系統
+                    <Clock className="w-4 h-4" /> 時間流速與晝夜系統（預設 GTA 流速：2秒=1分）
                   </div>
                   <span className="text-xs font-mono text-white px-2 py-0.5 rounded bg-slate-800">
                     {dayNight.clockText} · {dayNight.phaseLabelZh}
                   </span>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {([
-                    ['realtime_local', '跟隨本機現實時間'],
-                    ['realtime_vancouver', '溫哥華現實時間'],
+                    ['gta_cycle', 'GTA 流速 (預設)'],
+                    ['realtime_local', '本機現實時間'],
+                    ['realtime_vancouver', '溫哥華時間'],
                     ['custom', '手動預覽時段'],
                   ] as Array<[TimeMode, string]>).map(([id, label]) => (
                     <button

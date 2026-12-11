@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
-import { CuboidCollider, RigidBody } from '@react-three/rapier';
 import { IntersectionNode, RoadMapData, RoadSegment, RoadSignDef, Vec2 } from '../../types/map';
 import {
   buildBridgeStructureGeometry,
@@ -43,17 +42,6 @@ interface RoadNetwork3DProps {
   mapData: RoadMapData;
 }
 
-interface PropCollider {
-  id: string;
-  label: string;
-  x: number;
-  y: number;
-  z: number;
-  hw: number;
-  hh: number;
-  hd: number;
-}
-
 const STREAM_RADIUS = 390;
 const RECHUNK_DIST = 145;
 
@@ -80,7 +68,6 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
   const showSemanticOverlay = useGameStore((s) => s.showSemanticOverlay);
   const activeRoute = useGameStore((s) => s.activeRoute);
   const routeColor = GPS_ROUTE_COLOR;
-  const registerCollision = useGameStore((s) => s.registerCollision);
 
   const slopeMult = enableHills ? slopeIntensity : 0;
   const isStreamingCity = mapData.roads.length > 260;
@@ -167,8 +154,8 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     };
   }, [isStreamingCity, mapData.id, mapData.origin]);
 
-  // Draped 3D Surface Builder (shared cleanly by Water, Parks, and Beaches so shorelines & park meadows follow 1m contours!)
-  const { waterGeom, parkGeom, beachGeom, parkTrees } = useMemo(() => {
+  // Draped 3D Surface Builder (Water, Parks & Beaches following 1m terrain contours)
+  const { waterGeom, parkGeom, beachGeom } = useMemo(() => {
     const empty = () => new THREE.BufferGeometry();
     const minX = terrainBounds.cx - terrainBounds.w * 0.5;
     const maxX = terrainBounds.cx + terrainBounds.w * 0.5;
@@ -272,69 +259,12 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     const parkBuilt = buildDrapedLayer(envPolys.parks, -0.34, 62, 2);
     const beachBuilt = buildDrapedLayer(envPolys.beaches, -0.30, 56, 2);
 
-    // Deterministic Pacific Northwest Evergreen Groves inside visible Vancouver parks!
-    const extraParkTrees: Array<{ x: number; y: number; z: number; scale: number }> = [];
-    if (parkBuilt.activePolys.length > 0) {
-      const spatial = getMapSpatialIndex(mapData);
-      const gridStep = 28;
-      const gx0 = Math.floor(Math.max(minX, chunkCenter.x - STREAM_RADIUS) / gridStep) * gridStep;
-      const gx1 = Math.min(maxX, chunkCenter.x + STREAM_RADIUS);
-      const gz0 = Math.floor(Math.max(minZ, chunkCenter.z - STREAM_RADIUS) / gridStep) * gridStep;
-      const gz1 = Math.min(maxZ, chunkCenter.z + STREAM_RADIUS);
-
-      for (let gx = gx0; gx <= gx1 && extraParkTrees.length < 220; gx += gridStep) {
-        for (let gz = gz0; gz <= gz1 && extraParkTrees.length < 220; gz += gridStep) {
-          // Deterministic pseudo-random jitter per grid cell
-          const h1 = Math.sin(gx * 12.9898 + gz * 78.233) * 43758.5453;
-          const jx = (h1 - Math.floor(h1) - 0.5) * 16;
-          const h2 = Math.sin(gx * 39.346 + gz * 11.135) * 24634.6345;
-          const jz = (h2 - Math.floor(h2) - 0.5) * 16;
-          const tx = gx + jx;
-          const tz = gz + jz;
-
-          let inPark = false;
-          for (let p = 0; p < parkBuilt.activePolys.length; p++) {
-            const pk = parkBuilt.activePolys[p];
-            if (tx < pk.minX || tx > pk.maxX || tz < pk.minZ || tz > pk.maxZ) continue;
-            if (pointInPoly(tx, tz, pk.points)) {
-              inPark = true;
-              break;
-            }
-          }
-          if (!inPark) continue;
-
-          // Keep park trees strictly off water bodies and roads/sidewalks!
-          let inWater = false;
-          for (let w = 0; w < waterBuilt.activePolys.length; w++) {
-            const wb = waterBuilt.activePolys[w];
-            if (tx < wb.minX || tx > wb.maxX || tz < wb.minZ || tz > wb.maxZ) continue;
-            if (pointInPoly(tx, tz, wb.points)) {
-              inWater = true;
-              break;
-            }
-          }
-          if (inWater) continue;
-          if (spatial.isPointOnAnyRoad(tx, tz, 4.5)) continue;
-
-          const h3 = Math.sin(gx * 7.13 + gz * 19.71) * 14523.13;
-          const scale = 1.05 + (h3 - Math.floor(h3)) * 0.75;
-          extraParkTrees.push({
-            x: tx,
-            y: getTerrainHeight(tx, tz, slopeMult) - 0.34,
-            z: tz,
-            scale,
-          });
-        }
-      }
-    }
-
     return {
       waterGeom: waterBuilt.geom,
       parkGeom: parkBuilt.geom,
       beachGeom: beachBuilt.geom,
-      parkTrees: extraParkTrees,
     };
-  }, [envPolys, terrainBounds, slopeMult, mapData, chunkCenter]);
+  }, [envPolys, terrainBounds, slopeMult]);
 
   const built = useMemo(() => {
     const hFn = (x: number, z: number) => getTerrainHeight(x, z, slopeMult);
@@ -349,9 +279,6 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     const activeCrosswalks = isStreamingCity
       ? spatial.queryCrosswalksInRadius(chunkCenter.x, chunkCenter.z, STREAM_RADIUS)
       : mapData.crosswalks || [];
-    const activeSchools = isStreamingCity
-      ? spatial.querySchoolsInRadius(chunkCenter.x, chunkCenter.z, STREAM_RADIUS)
-      : mapData.schools || [];
 
     const interMap = spatial.interById;
     const cornerMap = new Map<string, Vec2[]>();
@@ -372,16 +299,10 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     const arrowRightGeoms: THREE.BufferGeometry[] = [];
 
     const semanticSplines: Array<{ id: string; points: THREE.Vector3[]; color: string }> = [];
-    const lamps: Array<{ x: number; y: number; z: number; rotY: number }> = [];
-    const trees: Array<{ x: number; y: number; z: number; scale: number }> = [];
-    const hydrants: Array<{ x: number; y: number; z: number }> = [];
-    const busStops: Array<{ x: number; y: number; z: number; rotY: number }> = [];
     const speedSigns: Array<{ x: number; y: number; z: number; rotY: number; limit: number }> = [];
     const dynamicSigns: Array<RoadSignDef & { y: number }> = [];
-    const propColliders: PropCollider[] = [];
 
     const isDense = activeRoads.length > 50;
-    let treeIdx = 0;
 
     // Helper: crisp crosswalk, stop line, "STOP" stencil & lane-centered turn arrows (skipped on shallow merges & bridges!)
     const pushApproachMarkings = (
@@ -621,57 +542,8 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
         }
       }
 
-      // Roadside props strictly verified outside ALL roads & intersections!
-      const lampStep = isDense ? 54 : 28;
-      const treeStep = isDense ? 42 : 21;
-      let nextLamp = 16;
-      let nextTree = 12;
-
-      for (const s of samples) {
-        if (s.dist >= nextLamp && s.dist < totalDist - 10 && lamps.length < 340) {
-          const rx = s.x + s.nx * (halfW + 1.15);
-          const rz = s.z + s.nz * (halfW + 1.15);
-          if (!spatial.isPointOnAnyRoad(rx, rz, 0.7)) {
-            const ry = hFn(rx, rz) + 0.19;
-            lamps.push({ x: rx, y: ry, z: rz, rotY: Math.atan2(-s.nx, -s.nz) });
-            propColliders.push({ id: `lp_${lamps.length}`, label: '路燈柱', x: rx, y: ry + 2.5, z: rz, hw: 0.16, hh: 2.5, hd: 0.16 });
-          }
-          nextLamp += lampStep;
-        }
-        if (s.dist >= nextTree && s.dist < totalDist - 10 && trees.length < 480) {
-          const sc = 0.85 + ((treeIdx++ * 37) % 35) / 100;
-          const rx = s.x + s.nx * (halfW + 1.85);
-          const rz = s.z + s.nz * (halfW + 1.85);
-          if (!spatial.isPointOnAnyRoad(rx, rz, 0.9)) {
-            const ry = hFn(rx, rz) + 0.19;
-            trees.push({ x: rx, y: ry, z: rz, scale: sc });
-            propColliders.push({ id: `tr_${trees.length}`, label: '行道樹', x: rx, y: ry + 2.0, z: rz, hw: 0.24, hh: 2.0, hd: 0.24 });
-          }
-          nextTree += treeStep;
-        }
-      }
-
-      if (samples.length > 3 && (!isDense || rIdx % 4 === 0) && hydrants.length < 60) {
-        const hs = samples[Math.floor(samples.length * 0.32)];
-        const hx = hs.x + hs.nx * (halfW + 0.9);
-        const hz = hs.z + hs.nz * (halfW + 0.9);
-        if (!spatial.isPointOnAnyRoad(hx, hz, 0.6)) {
-          const hy = hFn(hx, hz) + 0.19;
-          hydrants.push({ x: hx, y: hy, z: hz });
-          propColliders.push({ id: `hy_${hydrants.length}`, label: '消防栓 (Fire Hydrant)', x: hx, y: hy + 0.45, z: hz, hw: 0.22, hh: 0.45, hd: 0.22 });
-        }
-      }
-
-      if ((road.highway === 'secondary' || road.highway === 'primary') && samples.length > 4 && (!isDense || rIdx % 4 === 0) && busStops.length < 26) {
-        const bs = samples[Math.floor(samples.length * 0.55)];
-        const bx = bs.x + bs.nx * (halfW + 1.7);
-        const bz = bs.z + bs.nz * (halfW + 1.7);
-        if (!spatial.isPointOnAnyRoad(bx, bz, 1.0)) {
-          const by = hFn(bx, bz) + 0.19;
-          busStops.push({ x: bx, y: by, z: bz, rotY: Math.atan2(-bs.nx, -bs.nz) });
-          propColliders.push({ id: `bs_${busStops.length}`, label: 'TransLink 巴士站', x: bx, y: by + 1.2, z: bz, hw: 1.4, hh: 1.2, hd: 0.65 });
-        }
-      }
+      // Procedural roadside props (trees, street lamps, hydrants, bus stops) intentionally cleared;
+      // reserved for real City of Vancouver fire hydrant & streetlight GIS coordinate datasets.
 
       if (samples.length > 2 && totalDist > 18 && (!isDense || rIdx % 3 === 0) && speedSigns.length < 80) {
         const s = samples[Math.min(1, samples.length - 1)];
@@ -784,38 +656,7 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
       }
     }
 
-    // BC SCHOOL 30 signs near the 194 official City of Vancouver schools
-    for (const sc of activeSchools) {
-      const nearRoads = spatial.queryRoadsInRadius(sc.x, sc.z, 95).filter((r) => !r.bridge);
-      const targetRoad = nearRoads[0];
-      if (!targetRoad || targetRoad.points.length < 2) continue;
-      const a = targetRoad.points[0];
-      const b = targetRoad.points[targetRoad.points.length - 1];
-      const mx = (a.x + b.x) / 2;
-      const mz = (a.z + b.z) / 2;
-      const len = Math.hypot(b.x - a.x, b.z - a.z) || 1;
-      const tx = (b.x - a.x) / len;
-      const tz = (b.z - a.z) / len;
-      const rw = getRoadWidth(targetRoad);
-      const placed = spatial.pushOffRoads(
-        mx - tz * (rw / 2 + 1.15),
-        mz + tx * (rw / 2 + 1.15),
-        mx,
-        mz,
-        0.75
-      );
-      if (placed.clear && dynamicSigns.length < 140) {
-        dynamicSigns.push({
-          id: `ds_sch_${sc.id}`,
-          kind: 'school_zone',
-          x: placed.x,
-          y: hFn(placed.x, placed.z) + 0.19,
-          z: placed.z,
-          rotY: Math.atan2(-tx, -tz),
-          label: sc.name,
-        });
-      }
-    }
+    // School zone data cleared (reserved for future official POI integration)
 
     const mergedRoadBatches = Array.from(roadGroups.entries()).map(([key, grp]) => {
       const merged = mergeBufferGeometries(grp.geoms);
@@ -907,26 +748,12 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
       mergedArrowsStraight,
       mergedArrowsRight,
       semanticSplines,
-      lamps,
-      trees,
-      hydrants,
-      busStops,
       speedSigns,
       placedSigns: [...dynamicSigns, ...staticSigns],
       streetSignInters,
-      propColliders,
       activeInters,
     };
   }, [mapData, slopeMult, showSemanticOverlay, isStreamingCity, chunkCenter]);
-
-  const lastPropPos = useRef({ x: 999999, z: 999999 });
-  const [nearbyProps, setNearbyProps] = useState<PropCollider[]>(() =>
-    built.propColliders.slice(0, 20)
-  );
-
-  useEffect(() => {
-    lastPropPos.current = { x: 999999, z: 999999 };
-  }, [built]);
 
   const terrainTex = useMemo(() => getTerrainGroundTexture(), []);
   const sidewalkTex = useMemo(() => getSidewalkTexture(), []);
@@ -940,29 +767,15 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     waterTex.offset.y = (waterTex.offset.y + dt * 0.008) % 1;
     gpsRibbonTex.offset.y = (gpsRibbonTex.offset.y - dt * 0.65) % 1;
 
-    const px = liveWorldRefs.playerPos.x;
-    const pz = liveWorldRefs.playerPos.z;
-
     if (isStreamingCity) {
+      const px = liveWorldRefs.playerPos.x;
+      const pz = liveWorldRefs.playerPos.z;
       const distFromChunk = Math.hypot(px - chunkRef.current.x, pz - chunkRef.current.z);
       if (distFromChunk > RECHUNK_DIST) {
         chunkRef.current = { x: Math.round(px), z: Math.round(pz) };
         setChunkCenter({ x: Math.round(px), z: Math.round(pz) });
       }
     }
-
-    if (Math.hypot(px - lastPropPos.current.x, pz - lastPropPos.current.z) < 16) return;
-    lastPropPos.current.x = px;
-    lastPropPos.current.z = pz;
-
-    const near: Array<{ p: PropCollider; d: number }> = [];
-    for (let i = 0; i < built.propColliders.length; i++) {
-      const p = built.propColliders[i];
-      const d = Math.hypot(p.x - px, p.z - pz);
-      if (d < 65) near.push({ p, d });
-    }
-    near.sort((a, b) => a.d - b.d);
-    setNearbyProps(near.slice(0, 24).map((x) => x.p));
   });
 
   // Build flat, road-hugging glowing GPS Navigation Ribbon over contiguous visible runs
@@ -1127,8 +940,6 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     []
   );
 
-  const allTrees = useMemo(() => [...built.trees, ...parkTrees], [built.trees, parkTrees]);
-
   return (
     <group name="vancouver-road-network">
       <mesh geometry={terrainGeom} position={[terrainBounds.cx, 0, terrainBounds.cz]} receiveShadow>
@@ -1198,47 +1009,6 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
           />
         </mesh>
       )}
-
-      <InstancedTrees trees={allTrees} />
-      <InstancedStreetLamps lamps={built.lamps} />
-
-      {built.hydrants.map((h, idx) => (
-        <group key={`hyd_${idx}`} position={[h.x, h.y, h.z]}>
-          <mesh position={[0, 0.42, 0]} castShadow>
-            <cylinderGeometry args={[0.13, 0.16, 0.84, 8]} />
-            <meshStandardMaterial color="#dc2626" roughness={0.45} metalness={0.25} />
-          </mesh>
-          <mesh position={[0, 0.86, 0]}>
-            <sphereGeometry args={[0.13, 8, 8]} />
-            <meshStandardMaterial color="#cbd5e1" metalness={0.6} roughness={0.3} />
-          </mesh>
-        </group>
-      ))}
-
-      {built.busStops.map((bs, idx) => (
-        <group key={`bus_${idx}`} position={[bs.x, bs.y, bs.z]} rotation={[0, bs.rotY, 0]}>
-          <mesh position={[0, 2.45, 0]} castShadow>
-            <boxGeometry args={[2.8, 0.1, 1.25]} />
-            <meshStandardMaterial color="#1e3a8a" roughness={0.4} metalness={0.5} />
-          </mesh>
-          <mesh position={[0, 1.25, -0.5]}>
-            <boxGeometry args={[2.6, 2.3, 0.08]} />
-            <meshStandardMaterial color="#93c5fd" transparent opacity={0.35} roughness={0.2} />
-          </mesh>
-          <mesh position={[0, 0.48, -0.15]}>
-            <boxGeometry args={[2.1, 0.1, 0.42]} />
-            <meshStandardMaterial color="#475569" roughness={0.7} />
-          </mesh>
-          <mesh position={[1.65, 1.5, 0.2]}>
-            <cylinderGeometry args={[0.04, 0.04, 3.0, 6]} />
-            <meshStandardMaterial color="#64748b" metalness={0.6} />
-          </mesh>
-          <mesh position={[1.65, 2.7, 0.2]}>
-            <boxGeometry args={[0.36, 0.56, 0.06]} />
-            <meshStandardMaterial color="#0284c7" emissive="#0369a1" emissiveIntensity={0.25} />
-          </mesh>
-        </group>
-      ))}
 
       {built.speedSigns.map((sign, idx) => (
         <group key={`spd_${idx}`} position={[sign.x, sign.y, sign.z]} rotation={[0, sign.rotY, 0]}>
@@ -1370,17 +1140,6 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
           </mesh>
         ))}
 
-      {nearbyProps.map((p) => (
-        <RigidBody
-          key={p.id}
-          type="fixed"
-          position={[p.x, p.y, p.z]}
-          onCollisionEnter={() => registerCollision(p.label)}
-        >
-          <CuboidCollider args={[p.hw, p.hh, p.hd]} />
-        </RigidBody>
-      ))}
-
       {routeRibbon && (
         <group name="gps-route-3d">
           {routeRibbon.ribbonGeom && routeRibbon.ribbonGeom.attributes.position && (
@@ -1418,137 +1177,6 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
         </group>
       )}
     </group>
-  );
-};
-
-/** Mixed Vancouver Pacific Northwest Trees: Coastal Douglas Fir / Cedar Evergreens + Broadleaf Street Maples */
-const InstancedTrees: React.FC<{ trees: Array<{ x: number; y: number; z: number; scale: number }> }> = ({
-  trees,
-}) => {
-  const { evergreens, broadleaf } = useMemo(() => {
-    const ev: Array<{ x: number; y: number; z: number; scale: number }> = [];
-    const bl: Array<{ x: number; y: number; z: number; scale: number }> = [];
-    trees.forEach((t, i) => {
-      if (i % 2 === 0) ev.push(t);
-      else bl.push(t);
-    });
-    return { evergreens: ev, broadleaf: bl };
-  }, [trees]);
-
-  const trunkRef = useRef<THREE.InstancedMesh>(null);
-  const crownRef = useRef<THREE.InstancedMesh>(null);
-  const pineLowRef = useRef<THREE.InstancedMesh>(null);
-  const pineHighRef = useRef<THREE.InstancedMesh>(null);
-
-  React.useLayoutEffect(() => {
-    const dummy = new THREE.Object3D();
-    trees.forEach((t, i) => {
-      dummy.position.set(t.x, t.y + 1.15 * t.scale, t.z);
-      dummy.scale.setScalar(t.scale);
-      dummy.updateMatrix();
-      trunkRef.current?.setMatrixAt(i, dummy.matrix);
-    });
-    broadleaf.forEach((t, i) => {
-      dummy.position.set(t.x, t.y + 3.65 * t.scale, t.z);
-      dummy.scale.set(t.scale * 1.05, t.scale * 0.92, t.scale * 1.05);
-      dummy.updateMatrix();
-      crownRef.current?.setMatrixAt(i, dummy.matrix);
-    });
-    evergreens.forEach((t, i) => {
-      dummy.position.set(t.x, t.y + 2.85 * t.scale, t.z);
-      dummy.scale.set(t.scale * 0.88, t.scale * 0.92, t.scale * 0.88);
-      dummy.updateMatrix();
-      pineLowRef.current?.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(t.x, t.y + 4.6 * t.scale, t.z);
-      dummy.scale.set(t.scale * 0.64, t.scale * 0.84, t.scale * 0.64);
-      dummy.updateMatrix();
-      pineHighRef.current?.setMatrixAt(i, dummy.matrix);
-    });
-    if (trunkRef.current) trunkRef.current.instanceMatrix.needsUpdate = true;
-    if (crownRef.current) crownRef.current.instanceMatrix.needsUpdate = true;
-    if (pineLowRef.current) pineLowRef.current.instanceMatrix.needsUpdate = true;
-    if (pineHighRef.current) pineHighRef.current.instanceMatrix.needsUpdate = true;
-  }, [trees, evergreens, broadleaf]);
-
-  if (trees.length === 0) return null;
-  return (
-    <>
-      <instancedMesh ref={trunkRef} args={[undefined, undefined, trees.length]} castShadow>
-        <cylinderGeometry args={[0.13, 0.22, 3.3, 6]} />
-        <meshStandardMaterial color="#5b4032" roughness={0.95} />
-      </instancedMesh>
-      {broadleaf.length > 0 && (
-        <instancedMesh ref={crownRef} args={[undefined, undefined, broadleaf.length]} castShadow>
-          <dodecahedronGeometry args={[1.68, 1]} />
-          <meshStandardMaterial color="#367a44" roughness={0.85} />
-        </instancedMesh>
-      )}
-      {evergreens.length > 0 && (
-        <>
-          <instancedMesh ref={pineLowRef} args={[undefined, undefined, evergreens.length]} castShadow>
-            <coneGeometry args={[1.45, 3.2, 8]} />
-            <meshStandardMaterial color="#2a6244" roughness={0.86} flatShading />
-          </instancedMesh>
-          <instancedMesh ref={pineHighRef} args={[undefined, undefined, evergreens.length]} castShadow>
-            <coneGeometry args={[1.25, 2.9, 8]} />
-            <meshStandardMaterial color="#347652" roughness={0.84} flatShading />
-          </instancedMesh>
-        </>
-      )}
-    </>
-  );
-};
-
-const InstancedStreetLamps: React.FC<{
-  lamps: Array<{ x: number; y: number; z: number; rotY: number }>;
-}> = ({ lamps }) => {
-  const poleRef = useRef<THREE.InstancedMesh>(null);
-  const headRef = useRef<THREE.InstancedMesh>(null);
-  const headMatRef = useRef<THREE.MeshStandardMaterial>(null);
-
-  useFrame(() => {
-    if (headMatRef.current) {
-      headMatRef.current.emissiveIntensity = liveWorldRefs.lampEmissiveIntensity;
-    }
-  });
-
-  React.useLayoutEffect(() => {
-    const dummy = new THREE.Object3D();
-    lamps.forEach((l, i) => {
-      dummy.position.set(l.x, l.y + 2.95, l.z);
-      dummy.rotation.set(0, l.rotY, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      poleRef.current?.setMatrixAt(i, dummy.matrix);
-
-      const hx = l.x + Math.sin(l.rotY) * 1.1;
-      const hz = l.z + Math.cos(l.rotY) * 1.1;
-      dummy.position.set(hx, l.y + 6.3, hz);
-      dummy.updateMatrix();
-      headRef.current?.setMatrixAt(i, dummy.matrix);
-    });
-    if (poleRef.current) poleRef.current.instanceMatrix.needsUpdate = true;
-    if (headRef.current) headRef.current.instanceMatrix.needsUpdate = true;
-  }, [lamps]);
-
-  if (lamps.length === 0) return null;
-  return (
-    <>
-      <instancedMesh ref={poleRef} args={[undefined, undefined, lamps.length]}>
-        <cylinderGeometry args={[0.08, 0.12, 7.0, 6]} />
-        <meshStandardMaterial color="#475569" metalness={0.65} roughness={0.35} />
-      </instancedMesh>
-      <instancedMesh ref={headRef} args={[undefined, undefined, lamps.length]}>
-        <boxGeometry args={[0.36, 0.14, 0.72]} />
-        <meshStandardMaterial
-          ref={headMatRef}
-          color="#fef08a"
-          emissive="#fde047"
-          emissiveIntensity={0.45}
-        />
-      </instancedMesh>
-    </>
   );
 };
 

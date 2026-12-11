@@ -6,6 +6,7 @@ import {
   VANCOUVER_PARKS,
   VANCOUVER_WATER_BODIES,
 } from '../world/data/vancouverWaterParks';
+import { getProjectedHospitals } from '../world/data/vancouverHospitals';
 import { getMapSpatialIndex } from '../world/utils/spatialIndex';
 import { queryLoadedBuildingAABBs } from '../world/environment/Buildings3D';
 
@@ -61,6 +62,8 @@ export const CircularMinimap: React.FC<CircularMinimapProps> = ({ compact = fals
       beaches: withBbox(VANCOUVER_BEACHES),
     };
   }, [activeMap.origin]);
+
+  const hospitals = useMemo(() => getProjectedHospitals(activeMap.origin), [activeMap.origin]);
 
   useEffect(() => {
     let rafId = 0;
@@ -237,6 +240,21 @@ export const CircularMinimap: React.FC<CircularMinimapProps> = ({ compact = fals
             ctx.stroke();
           }
 
+          // Nearby Hospitals as clean red circular POI dots
+          for (let i = 0; i < hospitals.length; i++) {
+            const h = hospitals[i];
+            if (h.x < viewMinX || h.x > viewMaxX || h.z < viewMinZ || h.z > viewMaxZ) continue;
+            const hx = (h.x - px) * scale;
+            const hy = (h.z - pz) * scale;
+            ctx.beginPath();
+            ctx.arc(hx, hy, 3.8, 0, Math.PI * 2);
+            ctx.fillStyle = '#ef4444';
+            ctx.fill();
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+          }
+
           // Parked Personal Vehicle Marker when On Foot
           if (controlModeRef.current === 'on_foot') {
             const vx = (liveWorldRefs.vehiclePos.x - px) * scale;
@@ -332,7 +350,7 @@ export const CircularMinimap: React.FC<CircularMinimapProps> = ({ compact = fals
 
     rafId = window.requestAnimationFrame(drawFrame);
     return () => window.cancelAnimationFrame(rafId);
-  }, [activeMap, envPolygons, sizePx, spatial]);
+  }, [activeMap, envPolygons, hospitals, sizePx, spatial]);
 
   return (
     <div

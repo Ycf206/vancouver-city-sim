@@ -21,7 +21,7 @@ export const STATIC_MAP_CATALOG: StaticMapDatasetEntry[] = [
     path: '/maps/roads/vancouver-city.json',
     format: 'Packed JSON v5',
     recordSummary:
-      '17,858 條道路（1,104 街名 · 52 段真實橋樑/高架橋）· 6,395 路口（983 交通燈 · 5,312 STOP）· 3,762 官方單車徑 · 431 斑馬線 · 194 學校 · 8,736 點 1m 等高線地形',
+      '17,858 條道路（1,104 街名 · 52 段真實橋樑/高架橋）· 6,395 路口（983 交通燈 · 5,312 STOP）· 3,762 官方單車徑 · 431 斑馬線 · 8,736 點 1m 等高線地形',
     sizeLabel: '1.61 MB',
     role: 'primary',
   },
@@ -64,6 +64,16 @@ export const STATIC_MAP_CATALOG: StaticMapDatasetEntry[] = [
     recordSummary: '5 大海域水道 · 5 處沙灘海濱（預設公園已清除，待接入全溫哥華官方公園資料）',
     sizeLabel: '4.5 KB',
     role: 'embedded',
+  },
+  {
+    id: 'vancouver-hospitals',
+    category: 'environment',
+    nameZh: '溫哥華市醫院與急症醫療中心（死亡重生點）',
+    path: 'public/maps/locations/vancouver-hospitals.geojson',
+    format: 'GeoJSON Point (11 處)',
+    recordSummary: 'VGH、St. Paul\'s、Mount Saint Joseph、BC Children\'s、Holy Family 及急症中心（死亡後自動於最近醫院重生）',
+    sizeLabel: '11.4 KB',
+    role: 'primary',
   },
   {
     id: 'vancouver-boundary',

@@ -650,10 +650,32 @@ export const PlayerController: React.FC = () => {
     }
     liveWorldRefs.vehicleBridgeLift = vPhys.bridgeLift;
 
-    const desiredCarY = carTerrain.height + vPhys.bridgeLift + 0.66;
+    // Surface-aware car ground height (bridges -> roads -> raised sidewalks -> beaches -> off-road terrain)
+    let carSurfOffset = 0.66;
+    if (vPhys.bridgeLift > 0.1) {
+      carSurfOffset = vPhys.bridgeLift + 0.66;
+    } else if (store.activeMap.roads.length > 0) {
+      const onRoadAsphalt = spatial.isPointOnAnyRoad(carPos.x, carPos.z, 0.25);
+      if (onRoadAsphalt) {
+        carSurfOffset = 0.66;
+      } else if (spatial.isPointOnAnyRoad(carPos.x, carPos.z, 3.0)) {
+        // Raised concrete sidewalk slab (+0.10m curb climb!)
+        carSurfOffset = 0.76;
+      } else {
+        const carLatLng = metersToLatLng({ x: carPos.x, z: carPos.z }, store.activeMap.origin);
+        carSurfOffset = isPointInParkOrBeach(carLatLng.lat, carLatLng.lng) ? 0.28 : 0.12;
+      }
+    }
+    const desiredCarY = carTerrain.height + carSurfOffset;
     const carVy = THREE.MathUtils.clamp((desiredCarY - carPos.y) * 20, -14, 14);
 
-    if (store.controlMode === 'driving') {
+    if (store.deathRespawn.active) {
+      vPhys.speedMs = 0;
+      vPhys.throttleSmooth = 0;
+      vPhys.brakeSmooth = 0;
+      rb.setLinvel({ x: 0, y: carVy, z: 0 }, true);
+      rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    } else if (store.controlMode === 'driving') {
       // Regenerate player stamina smoothly while resting inside the vehicle
       if (fPhys.stamina < 100) {
         fPhys.stamina = Math.min(100, fPhys.stamina + STAMINA_REGEN_IDLE_PER_SEC * dt);
@@ -874,24 +896,41 @@ export const PlayerController: React.FC = () => {
       let vz = fz * vPhys.speedMs;
       const nowMs = Date.now();
 
-      // Solid vehicle collisions & road/bridge guardrails
+      // Solid vehicle collisions (cars can freely drive on sidewalks & off-road; guardrails only on elevated bridges + shoreline/city border!)
       if (store.activeMap.roads.length > 0) {
         const nextX = carPos.x + vx * dt;
         const nextZ = carPos.z + vz * dt;
-        const surf = spatial.findNearestDrivableSurface(nextX, nextZ, 0.78, vPhys.bridgeLift);
-        if (!surf.insideRoad) {
-          const outVel = -(vx * surf.inwardX + vz * surf.inwardZ);
-          if (outVel > 0) {
-            vx += surf.inwardX * outVel;
-            vz += surf.inwardZ * outVel;
-            vPhys.speedMs *= 0.86;
-            angularVelY *= 0.65;
-            if (outVel > 1.8) liveWorldRefs.impactShake = Math.max(liveWorldRefs.impactShake, 0.065);
+        const onHighBridgeDeck = vPhys.bridgeLift > 2.2;
+
+        if (onHighBridgeDeck) {
+          // Keep solid concrete guardrails ONLY on elevated bridges so cars don't fall off into water
+          const surf = spatial.findNearestDrivableSurface(nextX, nextZ, 0.78, vPhys.bridgeLift);
+          if (!surf.insideRoad) {
+            const outVel = -(vx * surf.inwardX + vz * surf.inwardZ);
+            if (outVel > 0) {
+              vx += surf.inwardX * outVel;
+              vz += surf.inwardZ * outVel;
+              vPhys.speedMs *= 0.86;
+              angularVelY *= 0.65;
+              if (outVel > 1.8) liveWorldRefs.impactShake = Math.max(liveWorldRefs.impactShake, 0.065);
+            }
+            if (surf.penetrationMeters > 0.05) {
+              const push = Math.min(5.0, surf.penetrationMeters * 9.5);
+              vx += surf.inwardX * push;
+              vz += surf.inwardZ * push;
+            }
           }
-          if (surf.penetrationMeters > 0.05) {
-            const push = Math.min(5.0, surf.penetrationMeters * 9.5);
-            vx += surf.inwardX * push;
-            vz += surf.inwardZ * push;
+        } else {
+          // Ground level: freely drivable on roads, sidewalks, beaches & off-road — only block water & outside City of Vancouver!
+          const nextCarLatLng = metersToLatLng({ x: nextX, z: nextZ }, store.activeMap.origin);
+          const carInWater = isPointInVancouverWater(nextCarLatLng.lat, nextCarLatLng.lng);
+          const carInCity =
+            store.activeMap.id !== 'vancouver-city-full' ||
+            isInsideCityOfVancouver(nextCarLatLng.lat, nextCarLatLng.lng);
+          if (carInWater || !carInCity) {
+            vx = -vx * 0.25;
+            vz = -vz * 0.25;
+            vPhys.speedMs = -Math.sign(vPhys.speedMs || 1) * Math.min(1.2, Math.abs(vPhys.speedMs) * 0.2);
           }
         }
 
@@ -901,7 +940,6 @@ export const PlayerController: React.FC = () => {
           [nextX - fx * 1.22, nextZ - fz * 1.22],
         ];
         let hitSolidLabel: string | null = null;
-        const onHighBridgeDeck = vPhys.bridgeLift > 2.8;
 
         // Buildings OBB guard
         const bldgBoxes = onHighBridgeDeck

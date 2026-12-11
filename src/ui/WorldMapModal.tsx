@@ -12,6 +12,7 @@ import {
   VANCOUVER_PARKS,
   VANCOUVER_WATER_BODIES,
 } from '../world/data/vancouverWaterParks';
+import { getProjectedHospitals } from '../world/data/vancouverHospitals';
 import { ensureBuildingTilesForBounds, queryLoadedBuildingAABBs } from '../world/environment/Buildings3D';
 
 const MIN_ZOOM = 1;
@@ -222,6 +223,16 @@ export const WorldMapModal: React.FC = () => {
       parks: projectGeoPolygons(VANCOUVER_PARKS, activeMap.origin),
       beaches: projectGeoPolygons(VANCOUVER_BEACHES, activeMap.origin),
     };
+  }, [activeMap.origin]);
+
+  const hospitalPois = useMemo<MapPoiDot[]>(() => {
+    return getProjectedHospitals(activeMap.origin).map((h) => ({
+      id: h.id,
+      x: h.x,
+      z: h.z,
+      color: h.medicalType === 'hospital' ? '#ef4444' : '#fb7185',
+      label: h.shortName,
+    }));
   }, [activeMap.origin]);
 
   // High-FPS GTA Tactical Cartography Canvas Render (+ Optional Temporary Data Inspector Overlays)
@@ -458,21 +469,6 @@ export const WorldMapModal: React.FC = () => {
       }
     }
 
-    if (dataOverlayLayers.schools && activeMap.schools) {
-      ctx.fillStyle = '#facc15';
-      ctx.strokeStyle = '#090d14';
-      ctx.lineWidth = 1.2;
-      for (let i = 0; i < activeMap.schools.length; i++) {
-        const sc = activeMap.schools[i];
-        if (sc.x < viewMinX || sc.x > viewMaxX || sc.z < viewMinZ || sc.z > viewMaxZ) continue;
-        const [sx, sy] = worldToScreen(sc.x, sc.z);
-        ctx.beginPath();
-        ctx.arc(sx, sy, 4.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
-
     if (dataOverlayLayers.stopSigns || dataOverlayLayers.trafficSignals || dataOverlayLayers.turnRestrictions) {
       for (let i = 0; i < activeMap.intersections.length; i++) {
         const inter = activeMap.intersections[i];
@@ -531,18 +527,32 @@ export const WorldMapModal: React.FC = () => {
       }
     }
 
-    // 4. Future Location POI Circular Dots Layer (Ready for full Vancouver parks, shops, ATMs, etc.)
-    if (FUTURE_POI_DOTS.length > 0) {
-      for (const poi of FUTURE_POI_DOTS) {
+    // 4. Location POI Circular Dots Layer (Hospitals loaded now; future parks/shops/ATMs plug straight in here!)
+    const allPois = [...hospitalPois, ...FUTURE_POI_DOTS];
+    if (allPois.length > 0) {
+      const showPoiLabels = dataOverlayLayers.hospitals || viewMetersW < 5200;
+      const dotR = dataOverlayLayers.hospitals ? 6.0 : 4.5;
+      for (const poi of allPois) {
         if (poi.x < viewMinX || poi.x > viewMaxX || poi.z < viewMinZ || poi.z > viewMaxZ) continue;
         const [sx, sy] = worldToScreen(poi.x, poi.z);
         ctx.beginPath();
-        ctx.arc(sx, sy, 4.5, 0, Math.PI * 2);
+        ctx.arc(sx, sy, dotR, 0, Math.PI * 2);
         ctx.fillStyle = poi.color;
         ctx.fill();
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.4;
+        ctx.lineWidth = 1.6;
         ctx.stroke();
+
+        if (showPoiLabels && poi.label) {
+          ctx.font = '800 10px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.strokeStyle = 'rgba(10, 14, 22, 0.92)';
+          ctx.lineWidth = 3;
+          ctx.strokeText(poi.label, sx, sy - dotR - 7);
+          ctx.fillStyle = '#fecdd3';
+          ctx.fillText(poi.label, sx, sy - dotR - 7);
+        }
       }
     }
 
@@ -657,6 +667,7 @@ export const WorldMapModal: React.FC = () => {
     telemetry.vehicleRotY,
     bldgTileTick,
     envPolygons,
+    hospitalPois,
     dataOverlayLayers,
   ]);
 

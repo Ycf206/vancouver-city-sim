@@ -1,6 +1,27 @@
 import * as THREE from 'three';
 
-export type TimeMode = 'realtime_local' | 'realtime_vancouver' | 'custom';
+export type TimeMode = 'gta_cycle' | 'realtime_local' | 'realtime_vancouver' | 'custom';
+
+/** GTA V / GTA Online standard time speed: 1 in-game minute = 2 real seconds (30x speed, 48 real mins = 24h day) */
+export const GTA_TIME_SCALE = 30;
+
+const gtaClock = {
+  anchorRealMs: Date.now(),
+  anchorGameHours: 10.0,
+};
+
+export function getGtaCurrentHours(): number {
+  const elapsedSec = Math.max(0, (Date.now() - gtaClock.anchorRealMs) / 1000);
+  const raw = gtaClock.anchorGameHours + (elapsedSec * GTA_TIME_SCALE) / 3600;
+  return ((raw % 24) + 24) % 24;
+}
+
+/** Advances the GTA clock forward (e.g. +4 hours upon hospital discharge after death) */
+export function advanceGtaClockHours(deltaHours: number) {
+  const cur = getGtaCurrentHours();
+  gtaClock.anchorGameHours = (((cur + deltaHours) % 24) + 24) % 24;
+  gtaClock.anchorRealMs = Date.now();
+}
 
 export interface DayNightLighting {
   hoursFloat: number; // 0 .. 24
@@ -47,13 +68,25 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Resolves the current real-world hour (0..24) in either the user's local timezone
- * or City of Vancouver Pacific Time (America/Vancouver), or an optional custom preview hour.
+ * Resolves the current game hour (0..24):
+ * - 'gta_cycle' (default): GTA V / GTA Online speed (2 real seconds = 1 game minute, 48 real mins = 24h)
+ * - 'realtime_local' / 'realtime_vancouver': Real-world wall clock
+ * - 'custom': Manual preview hour
  */
 export function resolveWorldHours(timeMode: TimeMode, customHour = 14): {
   hoursFloat: number;
   clockText: string;
 } {
+  if (timeMode === 'gta_cycle') {
+    const wrapped = getGtaCurrentHours();
+    const h = Math.floor(wrapped);
+    const m = Math.floor((wrapped - h) * 60);
+    return {
+      hoursFloat: wrapped,
+      clockText: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`,
+    };
+  }
+
   if (timeMode === 'custom') {
     const wrapped = ((customHour % 24) + 24) % 24;
     const h = Math.floor(wrapped);

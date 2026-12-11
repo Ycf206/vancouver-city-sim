@@ -110,10 +110,10 @@ export const Scene3D: React.FC = () => {
   const dayNight = useGameStore((s) => s.dayNight);
   const refreshDayNight = useGameStore((s) => s.refreshDayNight);
 
-  // Sync lighting with real-world time every 15 seconds automatically
+  // Tick GTA-speed day/night cycle every 1 second (2 real sec = 1 GTA min)
   useEffect(() => {
     refreshDayNight();
-    const timer = window.setInterval(() => refreshDayNight(), 15000);
+    const timer = window.setInterval(() => refreshDayNight(), 1000);
     return () => window.clearInterval(timer);
   }, [refreshDayNight]);
 

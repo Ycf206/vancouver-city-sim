@@ -13,6 +13,7 @@ import {
   BackpackItem,
   ControlMode,
   DataOverlayLayers,
+  DeathRespawnState,
   DrivingCameraMode,
   GameSettings,
   GearValue,
@@ -29,7 +30,12 @@ import { fetchCityMapWithProgress } from '../world/utils/mapLoader';
 import { computeRoadRoute, RouteResult } from '../world/utils/pathfinding';
 import { getMapSpatialIndex } from '../world/utils/spatialIndex';
 import { getTerrainHeight, setActiveElevationGrid } from '../world/utils/terrain';
-import { computeDayNightLighting, DayNightLighting } from '../world/utils/dayNightCycle';
+import {
+  advanceGtaClockHours,
+  computeDayNightLighting,
+  DayNightLighting,
+} from '../world/utils/dayNightCycle';
+import { findNearestRespawnHospital } from '../world/data/vancouverHospitals';
 import { playCarDoorSound, playCollisionThud } from '../audio/soundFx';
 
 /** Fixed GPS navigation route color across 3D world, circular minimap, and full-screen map */
@@ -98,7 +104,7 @@ const DEFAULT_SETTINGS: GameSettings = {
   slopeIntensity: 1.0,
   roadCondition: 'dry',
   soundEnabled: true,
-  timeMode: 'realtime_local',
+  timeMode: 'gta_cycle',
   customHour: 14,
   touchControlsMode: 'auto',
 };
@@ -120,17 +126,24 @@ const DEFAULT_DATA_OVERLAY_LAYERS: DataOverlayLayers = {
   oneway: false,
   bikeways: false,
   crosswalks: false,
-  schools: false,
+  hospitals: false,
   bridges: false,
 };
 
 const INITIAL_BACKPACK_ITEMS: BackpackItem[] = [
   {
+    id: 'weapon_fists',
+    nameZh: '徒手格鬥',
+    category: 'weapon',
+    quantity: 1,
+    equipped: true,
+    descriptionZh: '預設近身格鬥狀態（未來將於溫哥華武器系統擴充更多武器裝備）。',
+  },
+  {
     id: 'car_key_fob',
     nameZh: '個人座駕晶片鑰匙',
     category: 'key',
     quantity: 1,
-    weightKg: 0.1,
     descriptionZh: '可隨時靠近載具按 [F] 駕駛，或透過手機／[G] 呼叫座駕。',
   },
   {
@@ -138,7 +151,6 @@ const INITIAL_BACKPACK_ITEMS: BackpackItem[] = [
     nameZh: 'TransLink Compass Card',
     category: 'card',
     quantity: 1,
-    weightKg: 0.02,
     descriptionZh: '大溫哥華交通智慧卡（未來將開放搭乘 SkyTrain 與巴士）。',
   },
   {
@@ -146,7 +158,6 @@ const INITIAL_BACKPACK_ITEMS: BackpackItem[] = [
     nameZh: 'BC 省駕照與身分證',
     category: 'card',
     quantity: 1,
-    weightKg: 0.02,
     descriptionZh: '溫哥華合法駕駛執照與居民證件。',
   },
   {
@@ -154,7 +165,6 @@ const INITIAL_BACKPACK_ITEMS: BackpackItem[] = [
     nameZh: '隨身急救包',
     category: 'supply',
     quantity: 2,
-    weightKg: 0.6,
     descriptionZh: '緊急醫療敷料，使用後立即恢復 +35 生命值。',
     usable: true,
     effectKind: 'heal',
@@ -165,7 +175,6 @@ const INITIAL_BACKPACK_ITEMS: BackpackItem[] = [
     nameZh: '溫哥華機能飲品',
     category: 'supply',
     quantity: 3,
-    weightKg: 0.35,
     descriptionZh: '快速補充體力，使用後立即回滿 100 體力值。',
     usable: true,
     effectKind: 'stamina',
@@ -175,13 +184,19 @@ const INITIAL_BACKPACK_ITEMS: BackpackItem[] = [
 
 function loadSettings(): GameSettings {
   try {
-    const raw =
+    const rawV3 = localStorage.getItem('vcs_settings_v3');
+    if (rawV3) {
+      const parsed = JSON.parse(rawV3) as Partial<GameSettings>;
+      return { ...DEFAULT_SETTINGS, ...parsed };
+    }
+    const rawOld =
       localStorage.getItem('vcs_settings_v2') ||
       localStorage.getItem('vcs_settings_v1') ||
       localStorage.getItem('vds_settings_v1');
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<GameSettings>;
-      return { ...DEFAULT_SETTINGS, ...parsed };
+    if (rawOld) {
+      const parsed = JSON.parse(rawOld) as Partial<GameSettings>;
+      // Migrate previous users smoothly onto GTA standard time speed
+      return { ...DEFAULT_SETTINGS, ...parsed, timeMode: 'gta_cycle' };
     }
   } catch {
     // ignore
@@ -191,7 +206,7 @@ function loadSettings(): GameSettings {
 
 function saveSettings(s: GameSettings) {
   try {
-    localStorage.setItem('vcs_settings_v2', JSON.stringify(s));
+    localStorage.setItem('vcs_settings_v3', JSON.stringify(s));
   } catch {
     // ignore
   }
@@ -352,6 +367,7 @@ export interface GameStore {
 
   settings: GameSettings;
   vitals: PlayerVitals;
+  deathRespawn: DeathRespawnState;
   backpackItems: BackpackItem[];
   rideHistory: RideHistoryEntry[];
   dayNight: DayNightLighting;
@@ -408,7 +424,9 @@ export interface GameStore {
   toggleDataOverlayLayer: (key: keyof DataOverlayLayers) => void;
   setAllDataOverlayLayers: (enabled: boolean) => void;
   useBackpackItem: (itemId: string) => void;
+  equipBackpackItem: (itemId: string) => void;
   bookRideHail: (target: Vec2, destinationName: string, fareCad: number, distanceMeters: number) => boolean;
+  triggerHospitalRespawn: (reasonZh?: string) => void;
 
   // GPS Navigation & Teleport
   setRouteDestination: (target: Vec2, destinationName?: string) => void;
@@ -456,6 +474,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   settings: initialSettings,
   vitals: loadVitals(),
+  deathRespawn: { active: false, hospitalName: '', hospitalAddress: '', feeCad: 0 },
   backpackItems: INITIAL_BACKPACK_ITEMS,
   rideHistory: [],
   dayNight: initialLighting,
@@ -509,23 +528,113 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   damagePlayer: (amount, reasonZh) => {
     if (amount <= 0) return;
-    set((s) => {
-      const nextHp = Math.max(0, s.vitals.health - amount);
-      if (nextHp <= 0) {
-        const recovered: PlayerVitals = { ...s.vitals, health: s.vitals.maxHealth };
-        saveVitals(recovered);
-        return {
-          vitals: recovered,
-          worldToast: '🏥 體徵過低，已由溫哥華緊急救援恢復滿血狀態！',
-        };
-      }
-      const nextVitals: PlayerVitals = { ...s.vitals, health: nextHp };
-      saveVitals(nextVitals);
-      return {
-        vitals: nextVitals,
-        worldToast: reasonZh ? `⚠️ ${reasonZh}（血量 -${Math.round(amount)}）` : s.worldToast,
-      };
+    const cur = get();
+    if (cur.deathRespawn.active) return;
+
+    const nextHp = Math.max(0, cur.vitals.health - amount);
+    if (nextHp <= 0) {
+      cur.triggerHospitalRespawn(reasonZh);
+      return;
+    }
+
+    const nextVitals: PlayerVitals = { ...cur.vitals, health: nextHp };
+    saveVitals(nextVitals);
+    set({
+      vitals: nextVitals,
+      worldToast: reasonZh ? `${reasonZh}（生命值 -${Math.round(amount)}）` : cur.worldToast,
     });
+  },
+
+  triggerHospitalRespawn: (_reasonZh) => {
+    const s = get();
+    if (s.deathRespawn.active) return;
+
+    const nearest = findNearestRespawnHospital(
+      { x: liveWorldRefs.playerPos.x, z: liveWorldRefs.playerPos.z },
+      s.activeMap.origin
+    );
+    const feeCad = Math.min(50, Math.max(0, Math.floor(s.vitals.money)));
+    const deadVitals: PlayerVitals = { ...s.vitals, health: 0 };
+
+    // Close modals and show GTA-style WASTED / Hospital Rescue screen
+    set({
+      vitals: deadVitals,
+      showWorldMapModal: false,
+      showPhoneModal: false,
+      showBackpackModal: false,
+      showSettingsModal: false,
+      showTrafficDataPanel: false,
+      deathRespawn: {
+        active: true,
+        hospitalName: nearest.chineseName,
+        hospitalAddress: nearest.address,
+        feeCad,
+      },
+    });
+
+    // Complete discharge right outside the nearest Vancouver hospital after 2.4s
+    window.setTimeout(() => {
+      const latest = get();
+      const snapped = snapToNearestRoadLane(nearest.x, nearest.z, latest.activeMap);
+      const curbX = snapped.x + Math.cos(snapped.rotationY) * 2.35;
+      const curbZ = snapped.z - Math.sin(snapped.rotationY) * 2.35;
+      const gear: GearValue = latest.telemetry.transmission === 'manual' ? '1' : 'D';
+
+      liveWorldRefs.lastTeleportAt = Date.now();
+      liveWorldRefs.pendingStaminaRefill = true;
+      liveWorldRefs.pendingVehicleReset = {
+        x: snapped.x,
+        z: snapped.z,
+        rotationY: snapped.rotationY,
+        gear,
+        alsoMovePlayer: false,
+      };
+      liveWorldRefs.pendingOnFootSpawn = {
+        x: curbX,
+        z: curbZ,
+        rotationY: snapped.rotationY,
+        bridgeLift: 0,
+      };
+
+      // Advance GTA clock +4 hours upon hospital discharge
+      if (latest.settings.timeMode === 'gta_cycle') {
+        advanceGtaClockHours(4);
+      }
+
+      const nextVitals: PlayerVitals = {
+        ...latest.vitals,
+        health: latest.vitals.maxHealth,
+        stamina: latest.vitals.maxStamina,
+        staminaExhausted: false,
+        money: Math.max(0, latest.vitals.money - feeCad),
+      };
+      saveVitals(nextVitals);
+
+      set({
+        controlMode: 'on_foot',
+        activeRoute: null,
+        vitals: nextVitals,
+        deathRespawn: { active: false, hospitalName: '', hospitalAddress: '', feeCad: 0 },
+        worldToast:
+          feeCad > 0
+            ? `已於最近醫院「${nearest.chineseName}」出院（醫療費 -$${feeCad} CAD）`
+            : `已於最近醫院「${nearest.chineseName}」免費急診出院`,
+        telemetry: {
+          ...latest.telemetry,
+          x: curbX,
+          z: curbZ,
+          rotationY: snapped.rotationY,
+          headingYaw: snapped.rotationY,
+          vehicleX: snapped.x,
+          vehicleZ: snapped.z,
+          vehicleRotY: snapped.rotationY,
+          speedKmh: 0,
+          speedMs: 0,
+          handbrake: true,
+        },
+      });
+      get().refreshDayNight();
+    }, 2400);
   },
 
   healPlayer: (amount) => {
@@ -885,10 +994,22 @@ export const useGameStore = create<GameStore>((set, get) => ({
         oneway: enabled,
         bikeways: enabled,
         crosswalks: enabled,
-        schools: enabled,
+        hospitals: enabled,
         bridges: enabled,
       },
     }),
+
+  equipBackpackItem: (itemId) => {
+    const s = get();
+    const target = s.backpackItems.find((it) => it.id === itemId);
+    if (!target || target.category !== 'weapon') return;
+    set({
+      backpackItems: s.backpackItems.map((it) =>
+        it.category === 'weapon' ? { ...it, equipped: it.id === itemId } : it
+      ),
+      worldToast: `已裝備武器：${target.nameZh}`,
+    });
+  },
 
   useBackpackItem: (itemId) => {
     const s = get();

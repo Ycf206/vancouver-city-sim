@@ -60,7 +60,8 @@
           "shared": 119
         },
         "crosswalks": 431,
-        "schools": 194,
+        "schools": 0,
+        "hospitals": 11,
         "sidewalkConditionMatches": 22887,
         "inlineInitialBuildings": 750,
         "elevationGrid": {
@@ -129,6 +130,13 @@
       "parksCount": 0,
       "beachesCount": 5,
       "items": []
+    },
+    {
+      "id": "vancouver-hospitals",
+      "file": "/maps/locations/vancouver-hospitals.geojson",
+      "module": "src/world/data/vancouverHospitals.ts",
+      "name": "溫哥華醫院與急症醫療中心（死亡重生點）",
+      "count": 11
     },
     {
       "id": "vancouver-boundary",

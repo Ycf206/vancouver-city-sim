@@ -249,12 +249,7 @@ export function unpackCityMap(raw: unknown): RoadMapData {
     location: c[2],
   }));
 
-  const schools: SchoolZoneDef[] = (packed.schools || []).map((s, idx) => ({
-    id: `v_sc_${idx}`,
-    x: s[0],
-    z: s[1],
-    name: s[2],
-  }));
+  const schools: SchoolZoneDef[] = [];
 
   const buildings = unpackBuildingTuples(packed.buildings || [], 'v_b');
 
@@ -284,7 +279,7 @@ export function unpackCityMap(raw: unknown): RoadMapData {
         bikeways: packed.meta?.bikeways ?? bikewayLines.length,
         sidewalks: packed.meta?.sidewalks ?? 0,
         crosswalks: packed.meta?.crosswalks ?? crosswalks.length,
-        schools: packed.meta?.schools ?? schools.length,
+        schools: 0,
         turnRestrictions: packed.meta?.turnRestrictions ?? 0,
       },
     },

@@ -54,6 +54,7 @@ export const GameHUD: React.FC = () => {
   const mirrors = useGameStore((s) => s.mirrors);
   const telemetry = useGameStore((s) => s.telemetry);
   const vitals = useGameStore((s) => s.vitals);
+  const deathRespawn = useGameStore((s) => s.deathRespawn);
   const dayNight = useGameStore((s) => s.dayNight);
   const touchControlsMode = useGameStore((s) => s.settings.touchControlsMode);
   const worldToast = useGameStore((s) => s.worldToast);
@@ -217,6 +218,27 @@ export const GameHUD: React.FC = () => {
             className="mirror-frame fixed rounded-lg border-2 border-black/90 overflow-hidden"
             style={{ right: 16, top: 16, width: sideW, height: sideH }}
           />
+        </div>
+      )}
+
+      {/* GTA-STYLE DEATH / HOSPITAL RESPAWN OVERLAY */}
+      {deathRespawn.active && (
+        <div className="fixed inset-0 z-[80] bg-black/80 backdrop-blur-[3px] flex flex-col items-center justify-center p-6 select-none animate-in fade-in duration-300">
+          <div className="w-full max-w-lg py-6 px-6 bg-black/75 border-y border-rose-500/50 text-center space-y-2 shadow-[0_0_80px_rgba(244,63,94,0.35)]">
+            <div className="text-4xl sm:text-5xl font-black tracking-[0.22em] text-rose-500 drop-shadow-[0_4px_20px_rgba(244,63,94,0.6)]">
+              WASTED
+            </div>
+            <div className="text-sm font-bold text-white tracking-wide">
+              生命值歸零 · 正在送往最近醫院急救
+            </div>
+            <div className="pt-1 text-xs font-semibold text-emerald-300">
+              {deathRespawn.hospitalName}
+            </div>
+            <div className="text-[11px] text-zinc-400 font-mono">
+              {deathRespawn.hospitalAddress}
+              {deathRespawn.feeCad > 0 ? ` · 醫療費 $${deathRespawn.feeCad} CAD` : ''}
+            </div>
+          </div>
         </div>
       )}
 

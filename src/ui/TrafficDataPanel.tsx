@@ -2,16 +2,17 @@ import React, { useMemo, useState } from 'react';
 import {
   Ban,
   Bike,
+  Cross,
   Database,
   Eye,
   EyeOff,
   Gauge,
-  GraduationCap,
   Layers,
   Map as MapIcon,
   Navigation2,
   OctagonAlert,
   Route,
+  Skull,
   TrafficCone,
   X,
 } from 'lucide-react';
@@ -19,6 +20,7 @@ import { useGameStore } from '../store/useGameStore';
 import { DataOverlayLayers } from '../types/player';
 import { STATIC_MAP_CATALOG } from '../world/data/mapCatalog';
 import { VANCOUVER_BEACHES, VANCOUVER_PARKS, VANCOUVER_WATER_BODIES } from '../world/data/vancouverWaterParks';
+import { getProjectedHospitals, VANCOUVER_HOSPITALS } from '../world/data/vancouverHospitals';
 
 type InspectorTab = 'layers' | 'nearby' | 'catalog';
 
@@ -40,6 +42,7 @@ export const TrafficDataPanel: React.FC = () => {
   const setAllDataOverlayLayers = useGameStore((s) => s.setAllDataOverlayLayers);
   const showWorldMapModal = useGameStore((s) => s.showWorldMapModal);
   const setShowWorldMapModal = useGameStore((s) => s.setShowWorldMapModal);
+  const triggerHospitalRespawn = useGameStore((s) => s.triggerHospitalRespawn);
 
   const [tab, setTab] = useState<InspectorTab>('layers');
 
@@ -102,7 +105,7 @@ export const TrafficDataPanel: React.FC = () => {
       rightTurnRuleCount,
       bikeways: activeMap.bikewayLines?.length ?? 0,
       crosswalks: activeMap.crosswalks?.length ?? 0,
-      schools: activeMap.schools?.length ?? 0,
+      hospitals: VANCOUVER_HOSPITALS.length,
       buildings: activeMap.sourceMeta?.recordCounts?.buildings ?? activeMap.buildings.length,
       buildingTiles: activeMap.sourceMeta?.recordCounts?.buildingTiles ?? 0,
       elevationPts: activeMap.elevationGrid?.heights?.length ?? 0,
@@ -171,9 +174,10 @@ export const TrafficDataPanel: React.FC = () => {
     const nearCrosswalks = (activeMap.crosswalks || []).filter(
       (c) => Math.hypot(c.x - px, c.z - pz) <= radius
     ).length;
-    const nearSchools = (activeMap.schools || []).filter(
-      (s) => Math.hypot(s.x - px, s.z - pz) <= radius
-    );
+    const nearestHospitals = getProjectedHospitals(activeMap.origin)
+      .map((h) => ({ ...h, dist: Math.round(Math.hypot(h.x - px, h.z - pz)) }))
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 3);
 
     return {
       closestRoad,
@@ -181,7 +185,7 @@ export const TrafficDataPanel: React.FC = () => {
       nearSignals,
       nearStops,
       nearCrosswalks,
-      nearSchools: nearSchools.slice(0, 6),
+      nearestHospitals,
     };
   }, [show, tab, activeMap, telemetry.x, telemetry.z]);
 
@@ -252,12 +256,12 @@ export const TrafficDataPanel: React.FC = () => {
       Icon: Route,
     },
     {
-      key: 'schools',
-      label: '學校區 (School Zones)',
-      countText: `${stats.schools.toLocaleString()} 所`,
-      detail: '溫哥華學校位置與學區標記',
-      dotColor: '#facc15',
-      Icon: GraduationCap,
+      key: 'hospitals',
+      label: '醫院與急症中心 (Hospitals)',
+      countText: `${stats.hospitals} 處`,
+      detail: '紅點標示＋名稱（死亡後自動於最近醫院重生）',
+      dotColor: '#ef4444',
+      Icon: Cross,
     },
     {
       key: 'bridges',
@@ -397,6 +401,14 @@ export const TrafficDataPanel: React.FC = () => {
               </span>
               <span className="font-mono text-[10px]">{showSemanticOverlay ? 'ON' : 'OFF'}</span>
             </button>
+
+            {/* Temporary Test Action: Trigger Death & Nearest Hospital Respawn */}
+            <button
+              onClick={() => triggerHospitalRespawn('測試死亡重生')}
+              className="w-full py-2 px-3 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/50 text-rose-200 text-xs font-bold flex items-center justify-center gap-1.5 transition"
+            >
+              <Skull className="w-3.5 h-3.5" /> 測試死亡並於最近醫院重生
+            </button>
           </>
         )}
 
@@ -461,6 +473,27 @@ export const TrafficDataPanel: React.FC = () => {
               </div>
             </div>
 
+            {/* Nearest Respawn Hospitals */}
+            <div className="space-y-1.5">
+              <div className="text-[10.5px] font-bold text-rose-300">
+                最近重生醫院（死亡後送醫目標）
+              </div>
+              {nearbyInfo.nearestHospitals.map((h) => (
+                <div
+                  key={h.id}
+                  className="p-2 rounded-lg bg-white/5 border border-white/10 flex items-center justify-between gap-2 text-[11px]"
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold text-white truncate">{h.chineseName}</div>
+                    <div className="text-[10px] text-zinc-400 truncate">{h.address}</div>
+                  </div>
+                  <span className="font-mono text-[10px] text-rose-300 shrink-0">
+                    {h.dist >= 1000 ? `${(h.dist / 1000).toFixed(1)}km` : `${h.dist}m`}
+                  </span>
+                </div>
+              ))}
+            </div>
+
             {/* Nearby Turn Restrictions Details */}
             <div className="space-y-1.5">
               <div className="text-[10.5px] font-bold text-rose-300">
@@ -503,10 +536,10 @@ export const TrafficDataPanel: React.FC = () => {
             <div className="p-2.5 rounded-lg bg-white/5 border border-white/10 text-[11px] space-y-1">
               <div className="font-bold text-cyan-300">環境與基礎資料統計</div>
               <div className="text-zinc-300 font-mono text-[10px] leading-relaxed">
-                水域 {VANCOUVER_WATER_BODIES.length} · 沙灘 {VANCOUVER_BEACHES.length} · 公園{' '}
-                {VANCOUVER_PARKS.length}（待接入全城公園資料）· 建築分塊 {stats.buildingTiles} 塊（
-                {stats.buildings.toLocaleString()} 棟）· 人行道品質 好:{stats.swGood} / 中:{stats.swFair} / 差:
-                {stats.swPoor}
+                醫院 {VANCOUVER_HOSPITALS.length} · 水域 {VANCOUVER_WATER_BODIES.length} · 沙灘{' '}
+                {VANCOUVER_BEACHES.length} · 公園 {VANCOUVER_PARKS.length}（待接入）· 建築分塊{' '}
+                {stats.buildingTiles} 塊（{stats.buildings.toLocaleString()} 棟）· 人行道品質 好:{stats.swGood} /
+                中:{stats.swFair} / 差:{stats.swPoor}
               </div>
             </div>
 

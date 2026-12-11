@@ -86,13 +86,20 @@ export interface PlayerVitals {
 export interface BackpackItem {
   id: string;
   nameZh: string;
-  category: 'key' | 'supply' | 'card' | 'tool';
+  category: 'weapon' | 'key' | 'supply' | 'card' | 'tool';
   quantity: number;
-  weightKg: number;
   descriptionZh: string;
   usable?: boolean;
+  equipped?: boolean;
   effectKind?: 'heal' | 'stamina';
   effectAmount?: number;
+}
+
+export interface DeathRespawnState {
+  active: boolean;
+  hospitalName: string;
+  hospitalAddress: string;
+  feeCad: number;
 }
 
 export interface RideHistoryEntry {
@@ -111,7 +118,7 @@ export interface DataOverlayLayers {
   oneway: boolean;
   bikeways: boolean;
   crosswalks: boolean;
-  schools: boolean;
+  hospitals: boolean;
   bridges: boolean;
 }
 

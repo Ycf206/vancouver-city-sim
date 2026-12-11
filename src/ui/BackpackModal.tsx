@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import {
   Backpack,
+  Check,
   CreditCard,
+  Crosshair,
   Heart,
   KeyRound,
-  Package,
   Sparkles,
   Wrench,
   X,
@@ -13,12 +14,11 @@ import {
 import { useGameStore } from '../store/useGameStore';
 import { BackpackItem } from '../types/player';
 
-const MAX_SLOTS = 20;
-
 const CATEGORY_META: Record<
   BackpackItem['category'],
   { label: string; icon: React.ComponentType<{ className?: string }>; tone: string }
 > = {
+  weapon: { label: '武器', icon: Crosshair, tone: 'text-rose-300 bg-rose-500/15 border-rose-400/40' },
   key: { label: '鑰匙', icon: KeyRound, tone: 'text-amber-300 bg-amber-500/15 border-amber-400/35' },
   card: { label: '證件', icon: CreditCard, tone: 'text-sky-300 bg-sky-500/15 border-sky-400/35' },
   supply: { label: '補給', icon: Heart, tone: 'text-emerald-300 bg-emerald-500/15 border-emerald-400/35' },
@@ -27,6 +27,8 @@ const CATEGORY_META: Record<
 
 /**
  * GTA-Style Dark Translucent Backpack / Inventory Overlay (Opened via [B] key).
+ * - Unlimited slots & no weight restriction!
+ * - Includes dedicated Weapons (武器) category tab with equip toggle.
  */
 export const BackpackModal: React.FC = () => {
   const show = useGameStore((s) => s.showBackpackModal);
@@ -34,6 +36,7 @@ export const BackpackModal: React.FC = () => {
   const items = useGameStore((s) => s.backpackItems);
   const vitals = useGameStore((s) => s.vitals);
   const useBackpackItem = useGameStore((s) => s.useBackpackItem);
+  const equipBackpackItem = useGameStore((s) => s.equipBackpackItem);
 
   const [filter, setFilter] = useState<'all' | BackpackItem['category']>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -47,9 +50,6 @@ export const BackpackModal: React.FC = () => {
     filtered[0] ||
     null;
 
-  const totalWeight = items.reduce((acc, it) => acc + it.weightKg * it.quantity, 0);
-  const emptySlots = Math.max(0, MAX_SLOTS - filtered.length);
-
   return (
     <div
       onClick={() => setShow(false)}
@@ -59,14 +59,14 @@ export const BackpackModal: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-2xl rounded-xl bg-[#0a0e16]/95 border border-white/15 shadow-[0_30px_80px_rgba(0,0,0,0.9)] overflow-hidden text-white"
       >
-        {/* GTA Header */}
+        {/* GTA Header (No slot/weight limits!) */}
         <div className="px-5 py-3.5 bg-black/75 border-b border-white/10 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Backpack className="w-5 h-5 text-emerald-400" />
             <div>
               <h2 className="text-sm font-black tracking-wider uppercase">個人背包 · INVENTORY</h2>
               <p className="text-[10.5px] text-zinc-400 font-mono">
-                容量 {items.length}/{MAX_SLOTS} 格 · 負重 {totalWeight.toFixed(2)} / 25.0 kg · 按 [B] 關閉
+                共 {items.length} 項物品 · 按 [B] 關閉
               </p>
             </div>
           </div>
@@ -84,10 +84,11 @@ export const BackpackModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Filter Bar */}
-        <div className="px-5 py-2.5 bg-black/40 border-b border-white/10 flex items-center gap-1.5 text-xs">
+        {/* Category Tabs (with Weapons Tab!) */}
+        <div className="px-5 py-2.5 bg-black/40 border-b border-white/10 flex flex-wrap items-center gap-1.5 text-xs">
           {([
             ['all', '全部'],
+            ['weapon', '武器'],
             ['supply', '補給品'],
             ['key', '鑰匙'],
             ['card', '證件與卡片'],
@@ -97,7 +98,9 @@ export const BackpackModal: React.FC = () => {
               onClick={() => setFilter(id)}
               className={`px-3 py-1 rounded font-bold transition ${
                 filter === id
-                  ? 'bg-white text-black'
+                  ? id === 'weapon'
+                    ? 'bg-rose-500 text-white'
+                    : 'bg-white text-black'
                   : 'bg-white/5 text-zinc-400 hover:text-white hover:bg-white/10'
               }`}
             >
@@ -107,47 +110,48 @@ export const BackpackModal: React.FC = () => {
         </div>
 
         {/* Grid + Detail Split */}
-        <div className="grid grid-cols-1 sm:grid-cols-12 min-h-[320px]">
-          {/* Left Slots Grid */}
-          <div className="sm:col-span-7 p-4 grid grid-cols-4 gap-2 content-start border-b sm:border-b-0 sm:border-r border-white/10">
-            {filtered.map((item) => {
-              const meta = CATEGORY_META[item.category];
-              const Icon = item.effectKind === 'stamina' ? Zap : meta.icon;
-              const isSelected = selected?.id === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setSelectedId(item.id)}
-                  className={`relative aspect-square rounded-lg border p-2 flex flex-col items-center justify-center gap-1 transition ${
-                    isSelected
-                      ? 'bg-white/15 border-white shadow-[0_0_16px_rgba(255,255,255,0.2)]'
-                      : 'bg-white/[0.04] border-white/10 hover:bg-white/10 hover:border-white/30'
-                  }`}
-                >
-                  <div className={`w-8 h-8 rounded-lg border flex items-center justify-center ${meta.tone}`}>
-                    <Icon className="w-4 h-4" />
-                  </div>
-                  <span className="text-[10px] font-semibold text-zinc-200 truncate w-full text-center">
-                    {item.nameZh}
-                  </span>
-                  {item.quantity > 1 && (
-                    <span className="absolute top-1 right-1.5 text-[10px] font-mono font-black text-white bg-black/75 px-1 rounded">
-                      x{item.quantity}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-
-            {/* Empty Inventory Slots */}
-            {Array.from({ length: Math.min(emptySlots, 12) }).map((_, i) => (
-              <div
-                key={`empty_${i}`}
-                className="aspect-square rounded-lg bg-white/[0.02] border border-white/[0.05] flex items-center justify-center"
-              >
-                <Package className="w-3.5 h-3.5 text-white/10" />
+        <div className="grid grid-cols-1 sm:grid-cols-12 min-h-[320px] max-h-[64vh]">
+          {/* Left Items List Grid (Unlimited scrolling list, zero slot limit boxes!) */}
+          <div className="sm:col-span-7 p-4 overflow-y-auto grid grid-cols-3 sm:grid-cols-4 gap-2 content-start border-b sm:border-b-0 sm:border-r border-white/10">
+            {filtered.length === 0 ? (
+              <div className="col-span-full py-12 text-center text-xs text-zinc-500">
+                此分類目前沒有物品
               </div>
-            ))}
+            ) : (
+              filtered.map((item) => {
+                const meta = CATEGORY_META[item.category];
+                const Icon = item.effectKind === 'stamina' ? Zap : meta.icon;
+                const isSelected = selected?.id === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => setSelectedId(item.id)}
+                    className={`relative aspect-square rounded-lg border p-2 flex flex-col items-center justify-center gap-1.5 transition ${
+                      isSelected
+                        ? 'bg-white/15 border-white shadow-[0_0_16px_rgba(255,255,255,0.2)]'
+                        : 'bg-white/[0.04] border-white/10 hover:bg-white/10 hover:border-white/30'
+                    }`}
+                  >
+                    <div className={`w-8 h-8 rounded-lg border flex items-center justify-center ${meta.tone}`}>
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <span className="text-[10px] font-semibold text-zinc-200 truncate w-full text-center">
+                      {item.nameZh}
+                    </span>
+                    {item.equipped && (
+                      <span className="absolute top-1 left-1 text-[8.5px] font-black text-black bg-emerald-400 px-1 rounded leading-tight">
+                        裝備
+                      </span>
+                    )}
+                    {item.quantity > 1 && (
+                      <span className="absolute top-1 right-1 text-[10px] font-mono font-black text-white bg-black/75 px-1 rounded leading-tight">
+                        x{item.quantity}
+                      </span>
+                    )}
+                  </button>
+                );
+              })
+            )}
           </div>
 
           {/* Right Item Inspector */}
@@ -162,7 +166,7 @@ export const BackpackModal: React.FC = () => {
                       {CATEGORY_META[selected.category].label}
                     </span>
                     <span className="text-[11px] font-mono text-zinc-400">
-                      數量 x{selected.quantity} · {(selected.weightKg * selected.quantity).toFixed(2)} kg
+                      數量 x{selected.quantity}
                     </span>
                   </div>
                   <h3 className="text-base font-black text-white">{selected.nameZh}</h3>
@@ -170,7 +174,29 @@ export const BackpackModal: React.FC = () => {
                 </div>
 
                 <div className="pt-4 space-y-2">
-                  {selected.usable ? (
+                  {selected.category === 'weapon' ? (
+                    <button
+                      onClick={() => equipBackpackItem(selected.id)}
+                      disabled={selected.equipped}
+                      className={`w-full py-2.5 rounded-lg font-black text-xs flex items-center justify-center gap-1.5 transition ${
+                        selected.equipped
+                          ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 cursor-default'
+                          : 'bg-rose-500 hover:bg-rose-400 text-white'
+                      }`}
+                    >
+                      {selected.equipped ? (
+                        <>
+                          <Check className="w-4 h-4" />
+                          <span>目前已裝備</span>
+                        </>
+                      ) : (
+                        <>
+                          <Crosshair className="w-4 h-4" />
+                          <span>裝備此武器</span>
+                        </>
+                      )}
+                    </button>
+                  ) : selected.usable ? (
                     <button
                       onClick={() => useBackpackItem(selected.id)}
                       className="w-full py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 transition"
@@ -187,7 +213,7 @@ export const BackpackModal: React.FC = () => {
               </>
             ) : (
               <div className="flex-1 flex items-center justify-center text-xs text-zinc-500">
-                此分類目前沒有物品
+                選擇物品查看詳情
               </div>
             )}
           </div>
