@@ -66,6 +66,17 @@ export const STATIC_MAP_CATALOG: StaticMapDatasetEntry[] = [
     role: 'embedded',
   },
   {
+    id: 'vancouver-skytrain',
+    category: 'environment',
+    nameZh: '溫哥華市天車站、高架路軌與 TransLink 班距頻率',
+    path: 'src/world/data/vancouverSkytrain.ts + /api/translink-skytrain',
+    format: '20 站 · 3 條路線 (Expo / Millennium / Canada)',
+    recordSummary:
+      '嚴格限定溫哥華市範圍（終點站：Waterfront / Joyce–Collingwood / VCC–Clark / Rupert / Marine Drive），含售票機、閘機、樓梯月台與 TransLink GTFS-RT V3 API 頻率推算',
+    sizeLabel: '12.5 KB',
+    role: 'primary',
+  },
+  {
     id: 'vancouver-hospitals',
     category: 'environment',
     nameZh: '溫哥華市醫院與急症醫療中心（死亡重生點）',

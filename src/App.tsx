@@ -7,6 +7,8 @@ import { SettingsModal } from './ui/SettingsModal';
 import { WorldMapModal } from './ui/WorldMapModal';
 import { PhoneModal } from './ui/PhoneModal';
 import { BackpackModal } from './ui/BackpackModal';
+import { CompassTicketModal } from './ui/CompassTicketModal';
+import { SkyTrainModal } from './ui/SkyTrainModal';
 import { useGameStore } from './store/useGameStore';
 
 export const App: React.FC = () => {
@@ -22,6 +24,8 @@ export const App: React.FC = () => {
       <GameHUD />
       <PhoneModal />
       <BackpackModal />
+      <CompassTicketModal />
+      <SkyTrainModal />
       <TrafficDataPanel />
       <SettingsModal />
       <WorldMapModal />

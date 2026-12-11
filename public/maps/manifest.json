@@ -132,6 +132,13 @@
       "items": []
     },
     {
+      "id": "vancouver-skytrain",
+      "module": "src/world/data/vancouverSkytrain.ts",
+      "name": "溫哥華市天車系統（Expo / Millennium / Canada Line，市界終點站）",
+      "stationsCount": 20,
+      "linesCount": 3
+    },
+    {
       "id": "vancouver-hospitals",
       "file": "/maps/locations/vancouver-hospitals.geojson",
       "module": "src/world/data/vancouverHospitals.ts",

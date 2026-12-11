@@ -13,14 +13,37 @@ export type TouchControlsMode = 'auto' | 'always' | 'off';
 
 export type TurnSignalState = 'off' | 'left' | 'right' | 'hazard';
 
+export type VehicleKind = 'sedan' | 'ambulance' | 'taxi' | 'sports' | 'suv';
+
+export interface ActiveVehicleState {
+  kind: VehicleKind;
+  color: string;
+  labelZh: string;
+  sirenActive: boolean;
+}
+
+export interface StealableVehicleDef {
+  id: string;
+  kind: VehicleKind;
+  labelZh: string;
+  color: string;
+  x: number;
+  z: number;
+  rotationY: number;
+}
+
 /**
- * Unified F-key interaction categories.
- * Currently handles vehicle entry/exit; designed for future ATM withdrawals,
- * shopping, pharmacy supplies, pools, police stations, and Vancouver landmarks.
+ * Unified F-key interaction categories:
+ * Vehicle entry/exit, carjacking (搶車), SkyTrain Compass ticket machine / fare gates / boarding,
+ * and future ATM / shopping / pharmacy / landmarks.
  */
 export type InteractionKind =
   | 'vehicle_enter'
   | 'vehicle_exit'
+  | 'vehicle_hijack'
+  | 'skytrain_ticket_machine'
+  | 'skytrain_fare_gate'
+  | 'skytrain_board'
   | 'atm'
   | 'shop'
   | 'pharmacy'
@@ -35,6 +58,7 @@ export interface ActiveInteractionPrompt {
   keyHint: 'F';
   labelZh: string;
   detailZh?: string;
+  targetId?: string;
 }
 
 export interface SeatConfig {
@@ -110,6 +134,21 @@ export interface RideHistoryEntry {
   timestampText: string;
 }
 
+export interface CompassHistoryEntry {
+  id: string;
+  labelZh: string;
+  deltaCad: number;
+  timestampText: string;
+}
+
+export interface SkyTrainRideState {
+  active: boolean;
+  fromName: string;
+  toName: string;
+  lineNameZh: string;
+  lineColor: string;
+}
+
 export interface DataOverlayLayers {
   speedLimits: boolean;
   turnRestrictions: boolean;
@@ -119,6 +158,7 @@ export interface DataOverlayLayers {
   bikeways: boolean;
   crosswalks: boolean;
   hospitals: boolean;
+  skytrain: boolean;
   bridges: boolean;
 }
 

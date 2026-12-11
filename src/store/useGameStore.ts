@@ -10,7 +10,9 @@ import {
 import { RoadMapData, SignalPhaseState, Vec2 } from '../types/map';
 import {
   ActiveInteractionPrompt,
+  ActiveVehicleState,
   BackpackItem,
+  CompassHistoryEntry,
   ControlMode,
   DataOverlayLayers,
   DeathRespawnState,
@@ -23,6 +25,8 @@ import {
   PlayerVitals,
   RideHistoryEntry,
   SeatConfig,
+  SkyTrainRideState,
+  StealableVehicleDef,
   TransmissionMode,
   TurnSignalState,
 } from '../types/player';
@@ -36,6 +40,18 @@ import {
   DayNightLighting,
 } from '../world/utils/dayNightCycle';
 import { findNearestRespawnHospital } from '../world/data/vancouverHospitals';
+import {
+  getProjectedSkyTrainNetwork,
+  SKYTRAIN_LINES,
+  SKYTRAIN_PLATFORM_HEIGHT,
+  SkyTrainLineId,
+  stationLocalToWorld,
+} from '../world/data/vancouverSkytrain';
+import {
+  fetchTransLinkSkyTrainSchedule,
+  getDefaultTransLinkSchedule,
+  TransLinkScheduleState,
+} from '../services/translinkSkytrain';
 import { playCarDoorSound, playCollisionThud } from '../audio/soundFx';
 
 /** Fixed GPS navigation route color across 3D world, circular minimap, and full-screen map */
@@ -127,8 +143,32 @@ const DEFAULT_DATA_OVERLAY_LAYERS: DataOverlayLayers = {
   bikeways: false,
   crosswalks: false,
   hospitals: false,
+  skytrain: false,
   bridges: false,
 };
+
+export const SKYTRAIN_SINGLE_FARE_CAD = 3.2;
+
+function loadCompassBalance(): number {
+  try {
+    const raw = localStorage.getItem('vcs_compass_balance_v1');
+    if (raw) {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 0) return Math.round(n * 100) / 100;
+    }
+  } catch {
+    // ignore
+  }
+  return 10.0;
+}
+
+function saveCompassBalance(bal: number) {
+  try {
+    localStorage.setItem('vcs_compass_balance_v1', String(Math.round(bal * 100) / 100));
+  } catch {
+    // ignore
+  }
+}
 
 const INITIAL_BACKPACK_ITEMS: BackpackItem[] = [
   {
@@ -332,6 +372,8 @@ export const liveWorldRefs = {
     isInCrosswalk: boolean;
   }>,
   cyclists: [] as Array<{ id: string; x: number; z: number; rotY: number }>,
+  /** Active stealable parked street cars & hospital BC ambulances registered by 3D scene */
+  stealableVehicles: [] as StealableVehicleDef[],
 
   pendingVehicleReset: null as {
     x: number;
@@ -363,10 +405,19 @@ export interface GameStore {
   showWorldMapModal: boolean;
   showPhoneModal: boolean;
   showBackpackModal: boolean;
+  activeTicketStationId: string | null;
+  activeSkyTrainStationId: string | null;
   dataOverlayLayers: DataOverlayLayers;
 
   settings: GameSettings;
   vitals: PlayerVitals;
+  compassBalance: number;
+  compassHistory: CompassHistoryEntry[];
+  unlockedGateStationId: string | null;
+  skytrainSchedule: TransLinkScheduleState;
+  skytrainRideState: SkyTrainRideState;
+  activeVehicle: ActiveVehicleState;
+  takenVehicleIds: string[];
   deathRespawn: DeathRespawnState;
   backpackItems: BackpackItem[];
   rideHistory: RideHistoryEntry[];
@@ -428,6 +479,18 @@ export interface GameStore {
   bookRideHail: (target: Vec2, destinationName: string, fareCad: number, distanceMeters: number) => boolean;
   triggerHospitalRespawn: (reasonZh?: string) => void;
 
+  // Carjacking (搶車) & Multi-Vehicle Controls
+  hijackVehicle: (vehicle: StealableVehicleDef) => void;
+  toggleVehicleSiren: () => void;
+
+  // SkyTrain & Compass Card System
+  refreshTransLinkSchedule: () => Promise<void>;
+  setActiveTicketStationId: (stationId: string | null) => void;
+  setActiveSkyTrainStationId: (stationId: string | null) => void;
+  topUpCompassCard: (amountCad: number) => boolean;
+  tapCompassFareGate: (stationId: string, stationNameZh: string) => boolean;
+  rideSkyTrainToStation: (destStationId: string, lineId: SkyTrainLineId) => void;
+
   // GPS Navigation & Teleport
   setRouteDestination: (target: Vec2, destinationName?: string) => void;
   refreshRouteFromCurrentPos: () => void;
@@ -470,10 +533,24 @@ export const useGameStore = create<GameStore>((set, get) => ({
   showWorldMapModal: false,
   showPhoneModal: false,
   showBackpackModal: false,
+  activeTicketStationId: null,
+  activeSkyTrainStationId: null,
   dataOverlayLayers: { ...DEFAULT_DATA_OVERLAY_LAYERS },
 
   settings: initialSettings,
   vitals: loadVitals(),
+  compassBalance: loadCompassBalance(),
+  compassHistory: [],
+  unlockedGateStationId: null,
+  skytrainSchedule: getDefaultTransLinkSchedule(initialLighting.hoursFloat),
+  skytrainRideState: { active: false, fromName: '', toName: '', lineNameZh: '', lineColor: '#005DAA' },
+  activeVehicle: {
+    kind: 'sedan',
+    color: '#f8fafc',
+    labelZh: '溫哥華白色轎車',
+    sirenActive: false,
+  },
+  takenVehicleIds: [],
   deathRespawn: { active: false, hospitalName: '', hospitalAddress: '', feeCad: 0 },
   backpackItems: INITIAL_BACKPACK_ITEMS,
   rideHistory: [],
@@ -676,6 +753,33 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }
 
     const prompt = s.activeInteraction;
+    if (prompt?.kind === 'vehicle_hijack' && prompt.targetId) {
+      const targetVeh = liveWorldRefs.stealableVehicles.find((v) => v.id === prompt.targetId);
+      if (targetVeh) {
+        s.hijackVehicle(targetVeh);
+        return;
+      }
+    }
+    if (prompt?.kind === 'skytrain_ticket_machine' && prompt.targetId) {
+      set({
+        activeTicketStationId: prompt.targetId,
+        showPhoneModal: false,
+        showBackpackModal: false,
+      });
+      return;
+    }
+    if (prompt?.kind === 'skytrain_fare_gate' && prompt.targetId) {
+      s.tapCompassFareGate(prompt.targetId, prompt.detailZh || '天車站');
+      return;
+    }
+    if (prompt?.kind === 'skytrain_board' && prompt.targetId) {
+      set({
+        activeSkyTrainStationId: prompt.targetId,
+        showPhoneModal: false,
+        showBackpackModal: false,
+      });
+      return;
+    }
     if (prompt?.kind === 'vehicle_enter') {
       s.enterVehicle();
       return;
@@ -976,6 +1080,8 @@ export const useGameStore = create<GameStore>((set, get) => ({
       showBackpackModal: false,
       showSettingsModal: false,
       showTrafficDataPanel: false,
+      activeTicketStationId: null,
+      activeSkyTrainStationId: null,
     }),
   toggleDataOverlayLayer: (key) =>
     set((s) => ({
@@ -995,9 +1101,199 @@ export const useGameStore = create<GameStore>((set, get) => ({
         bikeways: enabled,
         crosswalks: enabled,
         hospitals: enabled,
+        skytrain: enabled,
         bridges: enabled,
       },
     }),
+
+  hijackVehicle: (vehicle) => {
+    const s = get();
+    playCarDoorSound(true, s.settings.soundEnabled);
+    const gear: GearValue = s.telemetry.transmission === 'manual' ? '1' : 'D';
+    liveWorldRefs.lastTeleportAt = Date.now();
+    liveWorldRefs.pendingVehicleReset = {
+      x: vehicle.x,
+      z: vehicle.z,
+      rotationY: vehicle.rotationY,
+      gear,
+      alsoMovePlayer: true,
+    };
+
+    const taken = s.takenVehicleIds.includes(vehicle.id)
+      ? s.takenVehicleIds
+      : [...s.takenVehicleIds, vehicle.id];
+
+    set({
+      controlMode: 'driving',
+      takenVehicleIds: taken,
+      activeVehicle: {
+        kind: vehicle.kind,
+        color: vehicle.color,
+        labelZh: vehicle.labelZh,
+        sirenActive: vehicle.kind === 'ambulance',
+      },
+      activeInteraction: {
+        id: 'vehicle_exit',
+        kind: 'vehicle_exit',
+        keyHint: 'F',
+        labelZh: '下車探索',
+      },
+      worldToast:
+        vehicle.kind === 'ambulance'
+          ? `已搶奪「${vehicle.labelZh}」！（按 J 開關緊急警示燈）`
+          : `已搶奪「${vehicle.labelZh}」！`,
+      telemetry: {
+        ...s.telemetry,
+        x: vehicle.x,
+        z: vehicle.z,
+        rotationY: vehicle.rotationY,
+        headingYaw: vehicle.rotationY,
+        vehicleX: vehicle.x,
+        vehicleZ: vehicle.z,
+        vehicleRotY: vehicle.rotationY,
+        gear,
+        speedKmh: 0,
+        speedMs: 0,
+        handbrake: false,
+        stalled: false,
+      },
+    });
+  },
+
+  toggleVehicleSiren: () =>
+    set((s) => {
+      if (s.activeVehicle.kind !== 'ambulance') return s;
+      const next = !s.activeVehicle.sirenActive;
+      return {
+        activeVehicle: { ...s.activeVehicle, sirenActive: next },
+        worldToast: next ? '救護車警示燈：已開啟' : '救護車警示燈：已關閉',
+      };
+    }),
+
+  refreshTransLinkSchedule: async () => {
+    const hours = get().dayNight.hoursFloat;
+    const schedule = await fetchTransLinkSkyTrainSchedule(hours);
+    set({ skytrainSchedule: schedule });
+  },
+
+  setActiveTicketStationId: (stationId) => set({ activeTicketStationId: stationId }),
+  setActiveSkyTrainStationId: (stationId) => set({ activeSkyTrainStationId: stationId }),
+
+  topUpCompassCard: (amountCad) => {
+    const s = get();
+    if (amountCad <= 0 || s.vitals.money < amountCad) {
+      set({ worldToast: `現金不足，無法增值 $${amountCad} CAD` });
+      return false;
+    }
+    const nextMoney = s.vitals.money - amountCad;
+    const nextCompass = Math.round((s.compassBalance + amountCad) * 100) / 100;
+    const nextVitals: PlayerVitals = { ...s.vitals, money: nextMoney };
+    saveVitals(nextVitals);
+    saveCompassBalance(nextCompass);
+    const entry: CompassHistoryEntry = {
+      id: `cmp_${Date.now()}`,
+      labelZh: '售票機現金增值',
+      deltaCad: amountCad,
+      timestampText: s.dayNight.clockText,
+    };
+    set((prev) => ({
+      vitals: nextVitals,
+      compassBalance: nextCompass,
+      compassHistory: [entry, ...prev.compassHistory].slice(0, 12),
+      worldToast: `Compass Card 已增值 +$${amountCad.toFixed(2)}（餘額 $${nextCompass.toFixed(2)} CAD）`,
+    }));
+    return true;
+  },
+
+  tapCompassFareGate: (stationId, stationNameZh) => {
+    const s = get();
+    if (s.unlockedGateStationId === stationId) {
+      set({ worldToast: `${stationNameZh} 閘機已開啟，請由樓梯上落月台` });
+      return true;
+    }
+    if (s.compassBalance < SKYTRAIN_SINGLE_FARE_CAD) {
+      set({
+        worldToast: `Compass Card 餘額不足（需 $${SKYTRAIN_SINGLE_FARE_CAD.toFixed(2)}，目前 $${s.compassBalance.toFixed(2)}），請先至旁側售票機增值！`,
+      });
+      return false;
+    }
+    const nextCompass = Math.round((s.compassBalance - SKYTRAIN_SINGLE_FARE_CAD) * 100) / 100;
+    saveCompassBalance(nextCompass);
+    playCarDoorSound(true, s.settings.soundEnabled);
+    const entry: CompassHistoryEntry = {
+      id: `cmp_${Date.now()}`,
+      labelZh: `${stationNameZh} 進閘扣款`,
+      deltaCad: -SKYTRAIN_SINGLE_FARE_CAD,
+      timestampText: s.dayNight.clockText,
+    };
+    set((prev) => ({
+      compassBalance: nextCompass,
+      unlockedGateStationId: stationId,
+      compassHistory: [entry, ...prev.compassHistory].slice(0, 12),
+      worldToast: `拍卡成功！已扣 $${SKYTRAIN_SINGLE_FARE_CAD.toFixed(2)}（餘額 $${nextCompass.toFixed(2)}），閘機已開啟，請上樓梯前往月台`,
+    }));
+    return true;
+  },
+
+  rideSkyTrainToStation: (destStationId, lineId) => {
+    const s = get();
+    const net = getProjectedSkyTrainNetwork(s.activeMap.origin);
+    const dest = net.stationById.get(destStationId);
+    const from = s.activeSkyTrainStationId ? net.stationById.get(s.activeSkyTrainStationId) : null;
+    if (!dest) return;
+    const lineMeta = SKYTRAIN_LINES[lineId];
+    const distM = from ? Math.hypot(dest.x - from.x, dest.z - from.z) : 1600;
+    const rideMinutes = Math.max(2, Math.round(distM / 420));
+
+    set({
+      activeSkyTrainStationId: null,
+      skytrainRideState: {
+        active: true,
+        fromName: from?.nameZh || '目前車站',
+        toName: dest.nameZh,
+        lineNameZh: lineMeta.nameZh,
+        lineColor: lineMeta.color,
+      },
+    });
+
+    window.setTimeout(() => {
+      const latest = get();
+      // Place player cleanly on the destination station's elevated platform (+6.0m above ground)!
+      const platPt = stationLocalToWorld(1.5, 0, dest);
+      liveWorldRefs.lastTeleportAt = Date.now();
+      liveWorldRefs.pendingOnFootSpawn = {
+        x: platPt.x,
+        z: platPt.z,
+        rotationY: dest.yaw,
+        bridgeLift: SKYTRAIN_PLATFORM_HEIGHT,
+      };
+
+      if (latest.settings.timeMode === 'gta_cycle') {
+        advanceGtaClockHours(rideMinutes / 60);
+      }
+
+      set({
+        controlMode: 'on_foot',
+        unlockedGateStationId: dest.id, // Unlock exit gate at destination station!
+        skytrainRideState: {
+          active: false,
+          fromName: '',
+          toName: '',
+          lineNameZh: '',
+          lineColor: '#005DAA',
+        },
+        worldToast: `已乘搭 ${lineMeta.nameZh} 抵達「${dest.nameZh}」（車程約 ${rideMinutes} 分鐘）`,
+        telemetry: {
+          ...latest.telemetry,
+          x: platPt.x,
+          z: platPt.z,
+          rotationY: dest.yaw,
+          headingYaw: dest.yaw,
+        },
+      });
+      get().refreshDayNight();
+    }, 1700);
+  },
 
   equipBackpackItem: (itemId) => {
     const s = get();

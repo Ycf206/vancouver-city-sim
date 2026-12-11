@@ -36,6 +36,7 @@ jobs:
           CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TOMTOM_KEY: ${{ secrets.TOMTOM_API_KEY }}
+          TRANSLINK_KEY: ${{ secrets.TRANSLINK_API }}
         run: |
           if [ -n "$CF_API_TOKEN" ] && [ -n "$CF_ACCOUNT_ID" ]; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"
@@ -47,6 +48,11 @@ jobs:
             echo "has_tomtom=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_tomtom=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$TRANSLINK_KEY" ]; then
+            echo "has_translink=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_translink=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Deploy to Cloudflare Workers
@@ -64,3 +70,11 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TOMTOM_API_KEY: ${{ secrets.TOMTOM_API_KEY }}
         run: printf '%s' "$TOMTOM_API_KEY" | npx wrangler secret put TOMTOM_API_KEY
+
+      - name: Sync TRANSLINK_API Secret to Cloudflare Worker
+        if: steps.cf_check.outputs.deploy == 'true' && steps.cf_check.outputs.has_translink == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TRANSLINK_API: ${{ secrets.TRANSLINK_API }}
+        run: printf '%s' "$TRANSLINK_API" | npx wrangler secret put TRANSLINK_API

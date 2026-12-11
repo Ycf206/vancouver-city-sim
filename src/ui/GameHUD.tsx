@@ -11,7 +11,9 @@ import {
   Hand,
   Map as MapIcon,
   Settings,
+  Siren,
   Smartphone,
+  TrainFront,
   Waves,
 } from 'lucide-react';
 import { useGameStore } from '../store/useGameStore';
@@ -55,6 +57,9 @@ export const GameHUD: React.FC = () => {
   const telemetry = useGameStore((s) => s.telemetry);
   const vitals = useGameStore((s) => s.vitals);
   const deathRespawn = useGameStore((s) => s.deathRespawn);
+  const skytrainRideState = useGameStore((s) => s.skytrainRideState);
+  const activeVehicle = useGameStore((s) => s.activeVehicle);
+  const toggleVehicleSiren = useGameStore((s) => s.toggleVehicleSiren);
   const dayNight = useGameStore((s) => s.dayNight);
   const touchControlsMode = useGameStore((s) => s.settings.touchControlsMode);
   const worldToast = useGameStore((s) => s.worldToast);
@@ -242,6 +247,25 @@ export const GameHUD: React.FC = () => {
         </div>
       )}
 
+      {/* SKYTRAIN IN-TRANSIT CINEMATIC OVERLAY */}
+      {skytrainRideState.active && (
+        <div className="fixed inset-0 z-[75] bg-black/82 backdrop-blur-sm flex flex-col items-center justify-center p-6 select-none animate-in fade-in duration-200">
+          <div
+            className="w-full max-w-md py-6 px-6 bg-[#07111f]/95 border border-white/15 rounded-xl text-center space-y-2.5 shadow-2xl"
+            style={{ borderTop: `4px solid ${skytrainRideState.lineColor}` }}
+          >
+            <div className="flex items-center justify-center gap-2 text-xs font-black uppercase tracking-widest text-sky-300">
+              <TrainFront className="w-4 h-4" />
+              <span>{skytrainRideState.lineNameZh}</span>
+            </div>
+            <div className="text-lg font-black text-white">
+              {skytrainRideState.fromName} → {skytrainRideState.toName}
+            </div>
+            <div className="text-xs text-zinc-400">天車行駛中，即將抵達目的地月台...</div>
+          </div>
+        </div>
+      )}
+
       {/* GTA-STYLE TOP-CENTER NOTIFICATION TOAST */}
       {worldToast && (
         <div
@@ -413,6 +437,24 @@ export const GameHUD: React.FC = () => {
                 >
                   P
                 </button>
+
+                {activeVehicle.kind === 'ambulance' && (
+                  <button
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      toggleVehicleSiren();
+                    }}
+                    title="開關救護車警示燈 (J)"
+                    className={`px-2 h-6 rounded border text-[10px] font-black flex items-center gap-1 transition ${
+                      activeVehicle.sirenActive
+                        ? 'bg-rose-600 border-sky-300 text-white animate-pulse'
+                        : 'bg-black/55 border-white/15 text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    <Siren className="w-3 h-3" />
+                    <span className="font-mono">J</span>
+                  </button>
+                )}
 
                 <button
                   onClick={(e) => {

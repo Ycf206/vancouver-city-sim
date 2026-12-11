@@ -14,6 +14,7 @@ import {
   Route,
   Skull,
   TrafficCone,
+  TrainFront,
   X,
 } from 'lucide-react';
 import { useGameStore } from '../store/useGameStore';
@@ -21,6 +22,11 @@ import { DataOverlayLayers } from '../types/player';
 import { STATIC_MAP_CATALOG } from '../world/data/mapCatalog';
 import { VANCOUVER_BEACHES, VANCOUVER_PARKS, VANCOUVER_WATER_BODIES } from '../world/data/vancouverWaterParks';
 import { getProjectedHospitals, VANCOUVER_HOSPITALS } from '../world/data/vancouverHospitals';
+import {
+  getProjectedSkyTrainNetwork,
+  stationLocalToWorld,
+  VANCOUVER_SKYTRAIN_STATIONS,
+} from '../world/data/vancouverSkytrain';
 
 type InspectorTab = 'layers' | 'nearby' | 'catalog';
 
@@ -43,6 +49,8 @@ export const TrafficDataPanel: React.FC = () => {
   const showWorldMapModal = useGameStore((s) => s.showWorldMapModal);
   const setShowWorldMapModal = useGameStore((s) => s.setShowWorldMapModal);
   const triggerHospitalRespawn = useGameStore((s) => s.triggerHospitalRespawn);
+  const teleportPlayer = useGameStore((s) => s.teleportPlayer);
+  const skytrainSchedule = useGameStore((s) => s.skytrainSchedule);
 
   const [tab, setTab] = useState<InspectorTab>('layers');
 
@@ -106,6 +114,7 @@ export const TrafficDataPanel: React.FC = () => {
       bikeways: activeMap.bikewayLines?.length ?? 0,
       crosswalks: activeMap.crosswalks?.length ?? 0,
       hospitals: VANCOUVER_HOSPITALS.length,
+      skytrainStations: VANCOUVER_SKYTRAIN_STATIONS.length,
       buildings: activeMap.sourceMeta?.recordCounts?.buildings ?? activeMap.buildings.length,
       buildingTiles: activeMap.sourceMeta?.recordCounts?.buildingTiles ?? 0,
       elevationPts: activeMap.elevationGrid?.heights?.length ?? 0,
@@ -259,9 +268,17 @@ export const TrafficDataPanel: React.FC = () => {
       key: 'hospitals',
       label: '醫院與急症中心 (Hospitals)',
       countText: `${stats.hospitals} 處`,
-      detail: '紅點標示＋名稱（死亡後自動於最近醫院重生）',
-      dotColor: '#ef4444',
+      detail: '大紅十字圖示圓點（門外附救護車停車場＋死亡重生）',
+      dotColor: '#dc2626',
       Icon: Cross,
+    },
+    {
+      key: 'skytrain',
+      label: '溫哥華天車站與路軌 (SkyTrain)',
+      countText: `${stats.skytrainStations} 站`,
+      detail: `Expo/Millennium/Canada（${skytrainSchedule.source === 'translink_api_live' ? 'TransLink API 即時' : 'TransLink 官方頻率'}）`,
+      dotColor: '#005DAA',
+      Icon: TrainFront,
     },
     {
       key: 'bridges',
@@ -300,7 +317,7 @@ export const TrafficDataPanel: React.FC = () => {
       {/* Tabs */}
       <div className="px-3 pt-2 bg-black/35 border-b border-white/10 flex items-center gap-1.5 text-xs">
         {([
-          ['layers', `地圖圖層 (${activeCount}/9)`],
+          ['layers', `地圖圖層 (${activeCount}/10)`],
           ['nearby', '周邊即時資料'],
           ['catalog', '所有資料清單'],
         ] as const).map(([id, label]) => (
@@ -401,6 +418,51 @@ export const TrafficDataPanel: React.FC = () => {
               </span>
               <span className="font-mono text-[10px]">{showSemanticOverlay ? 'ON' : 'OFF'}</span>
             </button>
+
+            {/* Temporary Quick Test Buttons: SkyTrain Station / Hospital Parking / Death Respawn */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                onClick={() => {
+                  const net = getProjectedSkyTrainNetwork(activeMap.origin);
+                  let best = net.stations[0];
+                  let bestD = Infinity;
+                  for (const st of net.stations) {
+                    const d = Math.hypot(st.x - telemetry.x, st.z - telemetry.z);
+                    if (d < bestD) {
+                      bestD = d;
+                      best = st;
+                    }
+                  }
+                  const entrance = stationLocalToWorld(10.5, 14.5, best);
+                  teleportPlayer(entrance.x, entrance.z, best.yaw, true);
+                  setShowWorldMapModal(false);
+                  toggle();
+                }}
+                className="py-2 px-2.5 rounded-lg bg-[#005DAA]/35 hover:bg-[#005DAA]/60 border border-sky-400/50 text-sky-100 text-[11px] font-bold flex items-center justify-center gap-1 transition"
+              >
+                <TrainFront className="w-3.5 h-3.5" /> 傳送至最近天車站
+              </button>
+              <button
+                onClick={() => {
+                  const hosps = getProjectedHospitals(activeMap.origin).filter((h) => h.inCity);
+                  let best = hosps[0];
+                  let bestD = Infinity;
+                  for (const h of hosps) {
+                    const d = Math.hypot(h.x - telemetry.x, h.z - telemetry.z);
+                    if (d < bestD) {
+                      bestD = d;
+                      best = h;
+                    }
+                  }
+                  teleportPlayer(best.x, best.z + 17, 0, true);
+                  setShowWorldMapModal(false);
+                  toggle();
+                }}
+                className="py-2 px-2.5 rounded-lg bg-red-500/20 hover:bg-red-500/35 border border-red-400/50 text-red-100 text-[11px] font-bold flex items-center justify-center gap-1 transition"
+              >
+                <Cross className="w-3.5 h-3.5" /> 傳送至最近醫院
+              </button>
+            </div>
 
             {/* Temporary Test Action: Trigger Death & Nearest Hospital Respawn */}
             <button

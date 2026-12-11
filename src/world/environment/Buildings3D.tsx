@@ -8,6 +8,8 @@ import { getTerrainHeight } from '../utils/terrain';
 import { mergeBufferGeometries } from '../utils/geometryMerge';
 import { unpackBuildingTuples } from '../utils/mapLoader';
 import { getMapSpatialIndex } from '../utils/spatialIndex';
+import { getProjectedHospitals } from '../data/vancouverHospitals';
+import { getProjectedSkyTrainNetwork } from '../data/vancouverSkytrain';
 import { liveWorldRefs, useGameStore } from '../../store/useGameStore';
 
 interface Buildings3DProps {
@@ -291,7 +293,31 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
     const roofGeoms: THREE.BufferGeometry[] = [];
     const colliders: BuildingColliderBox[] = [];
 
+    // Exclude generic procedural buildings overlapping custom Hospital Complexes & SkyTrain Stations
+    const inCityHospitals = getProjectedHospitals(mapData.origin).filter((h) => h.inCity);
+    const skytrainStations = getProjectedSkyTrainNetwork(mapData.origin).stations;
+
     for (const b of chunkBuildings) {
+      const bCenterX = b.center?.x ?? b.polygon[0]?.x ?? 0;
+      const bCenterZ = b.center?.z ?? b.polygon[0]?.z ?? 0;
+      let overlapsLandmark = false;
+      for (let hi = 0; hi < inCityHospitals.length; hi++) {
+        const h = inCityHospitals[hi];
+        if (Math.hypot(bCenterX - h.x, bCenterZ - h.z) < 25) {
+          overlapsLandmark = true;
+          break;
+        }
+      }
+      if (!overlapsLandmark) {
+        for (let si = 0; si < skytrainStations.length; si++) {
+          const st = skytrainStations[si];
+          if (Math.hypot(bCenterX - st.x, bCenterZ - st.z) < 22) {
+            overlapsLandmark = true;
+            break;
+          }
+        }
+      }
+      if (overlapsLandmark) continue;
       let minElev = Infinity;
       let cx: number;
       let cz: number;

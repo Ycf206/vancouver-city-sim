@@ -7,6 +7,7 @@ import {
   VANCOUVER_WATER_BODIES,
 } from '../world/data/vancouverWaterParks';
 import { getProjectedHospitals } from '../world/data/vancouverHospitals';
+import { getProjectedSkyTrainNetwork, SKYTRAIN_LINES } from '../world/data/vancouverSkytrain';
 import { getMapSpatialIndex } from '../world/utils/spatialIndex';
 import { queryLoadedBuildingAABBs } from '../world/environment/Buildings3D';
 
@@ -63,7 +64,14 @@ export const CircularMinimap: React.FC<CircularMinimapProps> = ({ compact = fals
     };
   }, [activeMap.origin]);
 
-  const hospitals = useMemo(() => getProjectedHospitals(activeMap.origin), [activeMap.origin]);
+  const hospitals = useMemo(
+    () => getProjectedHospitals(activeMap.origin).filter((h) => h.inCity),
+    [activeMap.origin]
+  );
+  const skytrainNet = useMemo(
+    () => getProjectedSkyTrainNetwork(activeMap.origin),
+    [activeMap.origin]
+  );
 
   useEffect(() => {
     let rafId = 0;
@@ -240,19 +248,63 @@ export const CircularMinimap: React.FC<CircularMinimapProps> = ({ compact = fals
             ctx.stroke();
           }
 
-          // Nearby Hospitals as clean red circular POI dots
+          // SkyTrain Tracks on Radar (Vancouver Only)
+          for (const line of skytrainNet.lines) {
+            if (line.points.length < 2) continue;
+            ctx.beginPath();
+            for (let k = 0; k < line.points.length; k++) {
+              const tx = (line.points[k].x - px) * scale;
+              const ty = (line.points[k].z - pz) * scale;
+              if (k === 0) ctx.moveTo(tx, ty);
+              else ctx.lineTo(tx, ty);
+            }
+            ctx.strokeStyle = `${line.meta.color}cc`;
+            ctx.lineWidth = 2.2;
+            ctx.stroke();
+          }
+
+          // Nearby SkyTrain Stations as Large Circular Icon Dots (kept upright!)
+          for (let i = 0; i < skytrainNet.stations.length; i++) {
+            const st = skytrainNet.stations[i];
+            if (st.x < viewMinX || st.x > viewMaxX || st.z < viewMinZ || st.z > viewMaxZ) continue;
+            const sx = (st.x - px) * scale;
+            const sy = (st.z - pz) * scale;
+            ctx.save();
+            ctx.translate(sx, sy);
+            ctx.rotate(-yaw);
+            ctx.beginPath();
+            ctx.arc(0, 0, 7.2, 0, Math.PI * 2);
+            ctx.fillStyle = SKYTRAIN_LINES[st.lines[0]].color;
+            ctx.fill();
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(-3.6, -3.5, 7.2, 2.0);
+            ctx.fillRect(-1.0, -3.5, 2.0, 7.0);
+            ctx.restore();
+          }
+
+          // Nearby Hospitals as Large Circular Red Cross Icon Dots (kept upright!)
           for (let i = 0; i < hospitals.length; i++) {
             const h = hospitals[i];
             if (h.x < viewMinX || h.x > viewMaxX || h.z < viewMinZ || h.z > viewMaxZ) continue;
             const hx = (h.x - px) * scale;
             const hy = (h.z - pz) * scale;
+            ctx.save();
+            ctx.translate(hx, hy);
+            ctx.rotate(-yaw);
             ctx.beginPath();
-            ctx.arc(hx, hy, 3.8, 0, Math.PI * 2);
-            ctx.fillStyle = '#ef4444';
+            ctx.arc(0, 0, 7.8, 0, Math.PI * 2);
+            ctx.fillStyle = '#dc2626';
             ctx.fill();
             ctx.strokeStyle = '#ffffff';
-            ctx.lineWidth = 1.2;
+            ctx.lineWidth = 1.6;
             ctx.stroke();
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(-1.4, -4.4, 2.8, 8.8);
+            ctx.fillRect(-4.4, -1.4, 8.8, 2.8);
+            ctx.restore();
           }
 
           // Parked Personal Vehicle Marker when On Foot
@@ -350,7 +402,7 @@ export const CircularMinimap: React.FC<CircularMinimapProps> = ({ compact = fals
 
     rafId = window.requestAnimationFrame(drawFrame);
     return () => window.cancelAnimationFrame(rafId);
-  }, [activeMap, envPolygons, hospitals, sizePx, spatial]);
+  }, [activeMap, envPolygons, hospitals, skytrainNet, sizePx, spatial]);
 
   return (
     <div

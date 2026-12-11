@@ -35,6 +35,7 @@ export const BackpackModal: React.FC = () => {
   const setShow = useGameStore((s) => s.setShowBackpackModal);
   const items = useGameStore((s) => s.backpackItems);
   const vitals = useGameStore((s) => s.vitals);
+  const compassBalance = useGameStore((s) => s.compassBalance);
   const useBackpackItem = useGameStore((s) => s.useBackpackItem);
   const equipBackpackItem = useGameStore((s) => s.equipBackpackItem);
 
@@ -171,6 +172,14 @@ export const BackpackModal: React.FC = () => {
                   </div>
                   <h3 className="text-base font-black text-white">{selected.nameZh}</h3>
                   <p className="text-xs text-zinc-300 leading-relaxed">{selected.descriptionZh}</p>
+                  {selected.id === 'compass_card' && (
+                    <div className="p-3 rounded-lg bg-[#005DAA]/35 border border-sky-400/45 flex items-center justify-between">
+                      <span className="text-xs font-bold text-sky-200">目前儲值餘額</span>
+                      <span className="font-mono text-base font-black text-white">
+                        ${compassBalance.toFixed(2)} CAD
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="pt-4 space-y-2">

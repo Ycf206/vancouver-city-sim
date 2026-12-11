@@ -7,6 +7,9 @@ import { liveWorldRefs, useGameStore } from '../store/useGameStore';
 import { RoadNetwork3D } from './road/RoadNetwork3D';
 import { Buildings3D } from './environment/Buildings3D';
 import { TrafficSignals3D } from './environment/TrafficSignals3D';
+import { Hospitals3D } from './environment/Hospitals3D';
+import { SkyTrain3D } from './environment/SkyTrain3D';
+import { StealableVehicles3D } from './environment/StealableVehicles3D';
 import { PlayerController } from '../player/PlayerController';
 
 /** Scenic Snow-Capped North Shore Mountain Range (Grouse, Crown, The Lions, Seymour) across Burrard Inlet */
@@ -178,6 +181,9 @@ export const Scene3D: React.FC = () => {
           >
             <RoadNetwork3D mapData={activeMap} />
             <Buildings3D mapData={activeMap} />
+            <Hospitals3D mapData={activeMap} />
+            <SkyTrain3D mapData={activeMap} />
+            <StealableVehicles3D mapData={activeMap} />
             <TrafficSignals3D mapData={activeMap} />
             <PlayerController />
           </Physics>

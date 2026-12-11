@@ -15,7 +15,9 @@ import {
   isPointInParkOrBeach,
   isPointInVancouverWater,
 } from '../world/data/vancouverWaterParks';
+import { querySkyTrainWalkSurface } from '../world/data/vancouverSkytrain';
 import { queryLoadedBuildingAABBs } from '../world/environment/Buildings3D';
+import { VehicleBodyMesh } from '../world/environment/VehicleModels3D';
 import { playFootstepSound, playTurnSignalTick } from '../audio/soundFx';
 import { PlayerAvatarMesh } from './PlayerAvatarMesh';
 
@@ -194,6 +196,7 @@ export const PlayerController: React.FC = () => {
 
   const controlMode = useGameStore((s) => s.controlMode);
   const drivingCameraMode = useGameStore((s) => s.drivingCameraMode);
+  const activeVehicle = useGameStore((s) => s.activeVehicle);
   const activeMap = useGameStore((s) => s.activeMap);
   const settings = useGameStore((s) => s.settings);
 
@@ -382,6 +385,8 @@ export const PlayerController: React.FC = () => {
         store.setTurnSignal('hazard');
       } else if (code === 'KeyP') {
         store.toggleHandbrake();
+      } else if (code === 'KeyJ') {
+        store.toggleVehicleSiren();
       } else if (code === 'KeyK') {
         store.restartEngine();
       } else if (code === 'KeyL') {
@@ -669,7 +674,7 @@ export const PlayerController: React.FC = () => {
     const desiredCarY = carTerrain.height + carSurfOffset;
     const carVy = THREE.MathUtils.clamp((desiredCarY - carPos.y) * 20, -14, 14);
 
-    if (store.deathRespawn.active) {
+    if (store.deathRespawn.active || store.skytrainRideState.active) {
       vPhys.speedMs = 0;
       vPhys.throttleSmooth = 0;
       vPhys.brakeSmooth = 0;
@@ -1114,7 +1119,11 @@ export const PlayerController: React.FC = () => {
       }
 
       const modalBlocksMove =
-        store.showWorldMapModal || store.showSettingsModal || store.showBackpackModal;
+        store.showWorldMapModal ||
+        store.showSettingsModal ||
+        store.showBackpackModal ||
+        Boolean(store.activeTicketStationId) ||
+        Boolean(store.activeSkyTrainStationId);
       const kbFwd = modalBlocksMove
         ? 0
         : (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
@@ -1223,9 +1232,22 @@ export const PlayerController: React.FC = () => {
         fPhys.bridgeLift = 0;
       }
 
-      // Soft shoreline & City of Vancouver boundary guard (bridges span cleanly over water!)
+      // SkyTrain walkable concourse, locked fare gate guard, staircase climb & elevated platform!
+      const skySurf = querySkyTrainWalkSurface(
+        nextX,
+        nextZ,
+        store.activeMap.origin,
+        store.unlockedGateStationId
+      );
+      if (skySurf.blockedByClosedGate) {
+        nextX = fPhys.x;
+        nextZ = fPhys.z;
+      }
+
+      // Soft shoreline & City of Vancouver boundary guard (bridges & SkyTrain platforms span cleanly!)
       const nextLatLng = metersToLatLng({ x: nextX, z: nextZ }, store.activeMap.origin);
-      const inWater = fPhys.bridgeLift < 1.8 && isPointInVancouverWater(nextLatLng.lat, nextLatLng.lng);
+      const inWater =
+        fPhys.bridgeLift < 1.8 && !skySurf.onSurface && isPointInVancouverWater(nextLatLng.lat, nextLatLng.lng);
       const inCity =
         store.activeMap.id !== 'vancouver-city-full' ||
         isInsideCityOfVancouver(nextLatLng.lat, nextLatLng.lng);
@@ -1238,16 +1260,18 @@ export const PlayerController: React.FC = () => {
         fPhys.nearShoreline = false;
       }
 
-      // Solid OBB collisions against all 153k Vancouver buildings + parked personal vehicle + nearby AI cars
-      const bldgSafe = resolveFootBuildingCollisions(
-        nextX,
-        nextZ,
-        0.38,
-        store.activeMap,
-        fPhys.bridgeLift > 2.6
-      );
-      nextX = bldgSafe.x;
-      nextZ = bldgSafe.z;
+      // Solid OBB collisions against all 153k Vancouver buildings + parked personal vehicle
+      if (!skySurf.onSurface) {
+        const bldgSafe = resolveFootBuildingCollisions(
+          nextX,
+          nextZ,
+          0.38,
+          store.activeMap,
+          fPhys.bridgeLift > 2.6
+        );
+        nextX = bldgSafe.x;
+        nextZ = bldgSafe.z;
+      }
 
       const carSafe = resolveFootCarCollision(
         nextX,
@@ -1260,23 +1284,13 @@ export const PlayerController: React.FC = () => {
       nextX = carSafe.x;
       nextZ = carSafe.z;
 
-      if (fPhys.bridgeLift < 2.6) {
-        const aiList = liveWorldRefs.aiCars;
-        for (let aiIdx = 0; aiIdx < aiList.length; aiIdx++) {
-          const ai = aiList[aiIdx];
-          if (Math.abs(ai.x - nextX) > 4.2 || Math.abs(ai.z - nextZ) > 4.2) continue;
-          const res = resolveFootCarCollision(nextX, nextZ, 0.38, ai.x, ai.z, ai.rotY);
-          nextX = res.x;
-          nextZ = res.z;
-        }
-      }
-
-      // Exact surface-aware ground height (Bridges -> Roads/Sidewalks -> Park Lawns/Beaches -> Terrain Ground!)
+      // Exact surface-aware ground height (SkyTrain Stairs/Platform -> Bridges -> Roads/Sidewalks -> Beaches -> Terrain!)
       const footSlope = getTerrainSlope(nextX, nextZ, slopeMult);
-      const onRoadOrSw = fPhys.bridgeLift < 0.1 && spatial.isPointOnAnyRoad(nextX, nextZ, 2.2);
+      const onRoadOrSw = fPhys.bridgeLift < 0.1 && !skySurf.onSurface && spatial.isPointOnAnyRoad(nextX, nextZ, 2.2);
       const surfLatLng = metersToLatLng({ x: nextX, z: nextZ }, store.activeMap.origin);
-      const surfaceOffset =
-        fPhys.bridgeLift > 0.1
+      const surfaceOffset = skySurf.onSurface
+        ? skySurf.heightOffset
+        : fPhys.bridgeLift > 0.1
           ? fPhys.bridgeLift + 0.1
           : onRoadOrSw
             ? 0.13
@@ -1647,7 +1661,7 @@ export const PlayerController: React.FC = () => {
         // Sync stamina bar smoothly
         store.setStamina(fPhys.stamina, fPhys.staminaExhausted);
 
-        // Compute current contextual F-key interaction target
+        // Compute current contextual F-key interaction target (SkyTrain CVM / Fare Gate / Boarding / Carjacking / Own Car!)
         let nextInteract: ActiveInteractionPrompt | null = null;
         if (store.controlMode === 'driving') {
           nextInteract = {
@@ -1656,13 +1670,69 @@ export const PlayerController: React.FC = () => {
             keyHint: 'F',
             labelZh: '下車探索',
           };
-        } else if (canEnter) {
-          nextInteract = {
-            id: 'vehicle_enter',
-            kind: 'vehicle_enter',
-            keyHint: 'F',
-            labelZh: '上車駕駛',
-          };
+        } else {
+          const sky = querySkyTrainWalkSurface(
+            activeX,
+            activeZ,
+            store.activeMap.origin,
+            store.unlockedGateStationId
+          );
+
+          if (sky.nearTicketMachine && sky.station) {
+            nextInteract = {
+              id: `cvm_${sky.station.id}`,
+              kind: 'skytrain_ticket_machine',
+              keyHint: 'F',
+              labelZh: 'Compass 售票機（查餘額／增值）',
+              targetId: sky.station.id,
+            };
+          } else if (sky.nearFareGate && sky.station && store.unlockedGateStationId !== sky.station.id) {
+            nextInteract = {
+              id: `gate_${sky.station.id}`,
+              kind: 'skytrain_fare_gate',
+              keyHint: 'F',
+              labelZh: '拍 Compass Card 進閘（$3.20）',
+              detailZh: sky.station.nameZh,
+              targetId: sky.station.id,
+            };
+          } else if (sky.onBoardingZone && sky.station) {
+            nextInteract = {
+              id: `board_${sky.station.id}`,
+              kind: 'skytrain_board',
+              keyHint: 'F',
+              labelZh: `乘搭天車（${sky.station.nameZh}）`,
+              targetId: sky.station.id,
+            };
+          } else {
+            // Check nearby hijackable vehicles (BC Ambulances at hospital parking lots + street-parked cars!)
+            let bestSteal = null as (typeof liveWorldRefs.stealableVehicles)[0] | null;
+            let bestStealDist = 4.9;
+            for (let si = 0; si < liveWorldRefs.stealableVehicles.length; si++) {
+              const sv = liveWorldRefs.stealableVehicles[si];
+              const d = Math.hypot(sv.x - activeX, sv.z - activeZ);
+              if (d < bestStealDist) {
+                bestStealDist = d;
+                bestSteal = sv;
+              }
+            }
+
+            if (bestSteal && bestStealDist <= distToVehicle) {
+              nextInteract = {
+                id: `hijack_${bestSteal.id}`,
+                kind: 'vehicle_hijack',
+                keyHint: 'F',
+                labelZh: `搶車 · ${bestSteal.labelZh}`,
+                targetId: bestSteal.id,
+              };
+            } else if (canEnter) {
+              nextInteract = {
+                id: 'vehicle_enter',
+                kind: 'vehicle_enter',
+                keyHint: 'F',
+                labelZh: `上車駕駛 · ${store.activeVehicle.labelZh}`,
+              };
+            }
+          }
         }
         const nextInteractId = nextInteract ? nextInteract.id : '';
         if (nextInteractId !== vPhys.lastInteractId) {
@@ -1801,64 +1871,14 @@ export const PlayerController: React.FC = () => {
 
         <group ref={visualTiltRef}>
           <group ref={exteriorGroupRef}>
-            {/* Lower Body — Vancouver Pearl White Urban Sedan */}
-            <mesh position={[0, -0.05, 0]} castShadow receiveShadow>
-              <boxGeometry args={[1.82, 0.56, 4.35]} />
-              <meshStandardMaterial color="#f8fafc" metalness={0.52} roughness={0.26} />
-            </mesh>
-            <mesh position={[0, 0.25, -1.45]} castShadow>
-              <boxGeometry args={[1.68, 0.14, 1.38]} />
-              <meshStandardMaterial color="#f1f5f9" metalness={0.52} roughness={0.26} />
-            </mesh>
-            <mesh position={[0, -0.14, 0]}>
-              <boxGeometry args={[1.84, 0.08, 4.28]} />
-              <meshStandardMaterial color="#0ea5e9" metalness={0.6} roughness={0.3} />
-            </mesh>
-
-            {showExteriorRoof && (
-              <group>
-                <mesh position={[0, 0.52, 0.2]} castShadow>
-                  <boxGeometry args={[1.56, 0.58, 2.2]} />
-                  <meshStandardMaterial color="#e2e8f0" metalness={0.48} roughness={0.28} />
-                </mesh>
-                <mesh position={[0, 0.52, 0.2]}>
-                  <boxGeometry args={[1.59, 0.44, 1.85]} />
-                  <meshStandardMaterial color="#0f172a" metalness={0.85} roughness={0.12} />
-                </mesh>
-                <mesh position={[0, -0.02, 2.19]}>
-                  <planeGeometry args={[0.36, 0.17]} />
-                  <meshBasicMaterial color="#e0f2fe" />
-                </mesh>
-              </group>
-            )}
-
-            {/* Headlights & Taillights */}
-            <mesh position={[-0.62, 0.04, -2.18]}>
-              <boxGeometry args={[0.38, 0.16, 0.05]} />
-              <meshStandardMaterial color="#fef9c3" emissive="#fef08a" emissiveIntensity={1.6} />
-            </mesh>
-            <mesh position={[0.62, 0.04, -2.18]}>
-              <boxGeometry args={[0.38, 0.16, 0.05]} />
-              <meshStandardMaterial color="#fef9c3" emissive="#fef08a" emissiveIntensity={1.6} />
-            </mesh>
-            <mesh position={[-0.62, 0.06, 2.18]}>
-              <boxGeometry args={[0.44, 0.16, 0.05]} />
-              <meshStandardMaterial
-                ref={brakeLightLRef}
-                color="#dc2626"
-                emissive="#ef4444"
-                emissiveIntensity={0.85}
-              />
-            </mesh>
-            <mesh position={[0.62, 0.06, 2.18]}>
-              <boxGeometry args={[0.44, 0.16, 0.05]} />
-              <meshStandardMaterial
-                ref={brakeLightRRef}
-                color="#dc2626"
-                emissive="#ef4444"
-                emissiveIntensity={0.85}
-              />
-            </mesh>
+            {/* Dynamic Active Vehicle Body (Sedan / BC Ambulance / Yellow Cab / Sports Coupe / SUV!) */}
+            <VehicleBodyMesh
+              kind={activeVehicle.kind}
+              color={activeVehicle.color}
+              showRoof={showExteriorRoof}
+              sirenActive={activeVehicle.sirenActive}
+              brakeGlow={controlMode === 'on_foot' ? 0.35 : 0.85}
+            />
 
             {/* 4 Wheels */}
             <group ref={wheelFLRef} position={[-0.9, -0.26, -1.34]}>

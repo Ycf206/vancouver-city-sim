@@ -13,6 +13,7 @@ import {
   VANCOUVER_WATER_BODIES,
 } from '../world/data/vancouverWaterParks';
 import { getProjectedHospitals } from '../world/data/vancouverHospitals';
+import { getProjectedSkyTrainNetwork, SKYTRAIN_LINES } from '../world/data/vancouverSkytrain';
 import { ensureBuildingTilesForBounds, queryLoadedBuildingAABBs } from '../world/environment/Buildings3D';
 
 const MIN_ZOOM = 1;
@@ -27,10 +28,68 @@ export interface MapPoiDot {
   x: number;
   z: number;
   color: string;
+  secondaryColor?: string;
+  icon: 'hospital' | 'skytrain' | 'generic';
   label?: string;
 }
 
 const FUTURE_POI_DOTS: MapPoiDot[] = [];
+
+/** Draws a large, crisp GTA-style circular badge with a centered vector icon (Hospital Cross / SkyTrain T) */
+function drawLargeIconPoiDot(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  radius: number,
+  poi: MapPoiDot
+) {
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // Soft outer drop shadow
+  ctx.beginPath();
+  ctx.arc(0, 1.5, radius + 1.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+  ctx.fill();
+
+  // Main colored circular icon badge
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.fillStyle = poi.color;
+  ctx.fill();
+
+  // Crisp white outer border ring
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = Math.max(1.8, radius * 0.2);
+  ctx.stroke();
+
+  // Optional dual-line outer ring for SkyTrain interchange stations (Waterfront / Commercial-Broadway)
+  if (poi.secondaryColor) {
+    ctx.beginPath();
+    ctx.arc(0, 0, radius + 2.2, 0, Math.PI * 2);
+    ctx.strokeStyle = poi.secondaryColor;
+    ctx.lineWidth = 2.0;
+    ctx.stroke();
+  }
+
+  // Vector icon centered inside the circular dot
+  ctx.fillStyle = '#ffffff';
+  if (poi.icon === 'hospital') {
+    const barL = radius * 1.15;
+    const barT = radius * 0.36;
+    ctx.fillRect(-barT * 0.5, -barL * 0.5, barT, barL);
+    ctx.fillRect(-barL * 0.5, -barT * 0.5, barL, barT);
+  } else if (poi.icon === 'skytrain') {
+    // Bold iconic TransLink "T" rail glyph
+    const topW = radius * 1.08;
+    const barT = radius * 0.3;
+    const stemH = radius * 1.05;
+    ctx.fillRect(-topW * 0.5, -stemH * 0.5, topW, barT);
+    ctx.fillRect(-barT * 0.5, -stemH * 0.5, barT, stemH);
+  }
+
+  ctx.restore();
+}
 
 function speedLimitColor(limitKmh: number): string {
   if (limitKmh <= 30) return '#10b981';
@@ -226,14 +285,34 @@ export const WorldMapModal: React.FC = () => {
   }, [activeMap.origin]);
 
   const hospitalPois = useMemo<MapPoiDot[]>(() => {
-    return getProjectedHospitals(activeMap.origin).map((h) => ({
-      id: h.id,
-      x: h.x,
-      z: h.z,
-      color: h.medicalType === 'hospital' ? '#ef4444' : '#fb7185',
-      label: h.shortName,
-    }));
+    return getProjectedHospitals(activeMap.origin)
+      .filter((h) => h.inCity)
+      .map((h) => ({
+        id: h.id,
+        x: h.x,
+        z: h.z,
+        color: h.medicalType === 'hospital' ? '#dc2626' : '#e11d48',
+        icon: 'hospital',
+        label: h.shortName,
+      }));
   }, [activeMap.origin]);
+
+  const skytrainNet = useMemo(
+    () => getProjectedSkyTrainNetwork(activeMap.origin),
+    [activeMap.origin]
+  );
+
+  const skytrainPois = useMemo<MapPoiDot[]>(() => {
+    return skytrainNet.stations.map((st) => ({
+      id: st.id,
+      x: st.x,
+      z: st.z,
+      color: SKYTRAIN_LINES[st.lines[0]].color,
+      secondaryColor: st.lines[1] ? SKYTRAIN_LINES[st.lines[1]].color : undefined,
+      icon: 'skytrain',
+      label: st.nameEn,
+    }));
+  }, [skytrainNet]);
 
   // High-FPS GTA Tactical Cartography Canvas Render (+ Optional Temporary Data Inspector Overlays)
   useEffect(() => {
@@ -527,31 +606,56 @@ export const WorldMapModal: React.FC = () => {
       }
     }
 
-    // 4. Location POI Circular Dots Layer (Hospitals loaded now; future parks/shops/ATMs plug straight in here!)
-    const allPois = [...hospitalPois, ...FUTURE_POI_DOTS];
+    // 3b. Vancouver-Only SkyTrain Guideway Track Lines (Expo / Millennium / Canada Lines ending at Vancouver Termini)
+    for (const line of skytrainNet.lines) {
+      if (line.points.length < 2) continue;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      line.points.forEach((p, idx) => {
+        const [sx, sy] = worldToScreen(p.x, p.z);
+        if (idx === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      });
+      ctx.strokeStyle = 'rgba(7, 10, 18, 0.85)';
+      ctx.lineWidth = dataOverlayLayers.skytrain ? 6.5 : 4.5;
+      ctx.stroke();
+
+      ctx.strokeStyle = line.meta.color;
+      ctx.lineWidth = dataOverlayLayers.skytrain ? 3.8 : 2.3;
+      ctx.stroke();
+    }
+
+    // 4. Large Iconic Circular POI Dots Layer (Hospitals + SkyTrain Stations + Future Locations!)
+    const allPois = [...skytrainPois, ...hospitalPois, ...FUTURE_POI_DOTS];
     if (allPois.length > 0) {
-      const showPoiLabels = dataOverlayLayers.hospitals || viewMetersW < 5200;
-      const dotR = dataOverlayLayers.hospitals ? 6.0 : 4.5;
       for (const poi of allPois) {
         if (poi.x < viewMinX || poi.x > viewMaxX || poi.z < viewMinZ || poi.z > viewMaxZ) continue;
         const [sx, sy] = worldToScreen(poi.x, poi.z);
-        ctx.beginPath();
-        ctx.arc(sx, sy, dotR, 0, Math.PI * 2);
-        ctx.fillStyle = poi.color;
-        ctx.fill();
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
+        const isHighlighted =
+          (poi.icon === 'hospital' && dataOverlayLayers.hospitals) ||
+          (poi.icon === 'skytrain' && dataOverlayLayers.skytrain);
+        const dotR =
+          poi.icon === 'hospital'
+            ? isHighlighted
+              ? 13.5
+              : 11.5
+            : isHighlighted
+              ? 12.5
+              : 10.2;
 
-        if (showPoiLabels && poi.label) {
-          ctx.font = '800 10px system-ui, sans-serif';
+        drawLargeIconPoiDot(ctx, sx, sy, dotR, poi);
+
+        const showLabel = isHighlighted || viewMetersW < 5200;
+        if (showLabel && poi.label) {
+          ctx.font = '800 10.5px system-ui, sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.strokeStyle = 'rgba(10, 14, 22, 0.92)';
-          ctx.lineWidth = 3;
-          ctx.strokeText(poi.label, sx, sy - dotR - 7);
-          ctx.fillStyle = '#fecdd3';
-          ctx.fillText(poi.label, sx, sy - dotR - 7);
+          ctx.strokeStyle = 'rgba(10, 14, 22, 0.94)';
+          ctx.lineWidth = 3.2;
+          ctx.strokeText(poi.label, sx, sy - dotR - 8);
+          ctx.fillStyle = poi.icon === 'hospital' ? '#fecdd3' : '#e0f2fe';
+          ctx.fillText(poi.label, sx, sy - dotR - 8);
         }
       }
     }
@@ -668,6 +772,8 @@ export const WorldMapModal: React.FC = () => {
     bldgTileTick,
     envPolygons,
     hospitalPois,
+    skytrainNet,
+    skytrainPois,
     dataOverlayLayers,
   ]);
 
