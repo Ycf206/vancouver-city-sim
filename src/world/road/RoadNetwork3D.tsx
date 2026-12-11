@@ -27,11 +27,16 @@ import {
   getVancouverStreetSignTexture,
   getWaterTexture,
 } from './roadTextures';
-import { projectGeoPolygons, VANCOUVER_WATER_BODIES } from '../data/vancouverWaterParks';
+import {
+  projectGeoPolygons,
+  VANCOUVER_BEACHES,
+  VANCOUVER_PARKS,
+  VANCOUVER_WATER_BODIES,
+} from '../data/vancouverWaterParks';
 import { getTerrainHeight } from '../utils/terrain';
 import { mergeBufferGeometries } from '../utils/geometryMerge';
 import { getMapSpatialIndex } from '../utils/spatialIndex';
-import { liveWorldRefs, useGameStore } from '../../store/useGameStore';
+import { GPS_ROUTE_COLOR, liveWorldRefs, useGameStore } from '../../store/useGameStore';
 
 interface RoadNetwork3DProps {
   mapData: RoadMapData;
@@ -73,7 +78,7 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
   const slopeIntensity = useGameStore((s) => s.settings.slopeIntensity);
   const showSemanticOverlay = useGameStore((s) => s.showSemanticOverlay);
   const activeRoute = useGameStore((s) => s.activeRoute);
-  const routeColor = useGameStore((s) => s.settings.routeColor);
+  const routeColor = GPS_ROUTE_COLOR;
   const registerCollision = useGameStore((s) => s.registerCollision);
 
   const slopeMult = enableHills ? slopeIntensity : 0;
@@ -135,41 +140,47 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     return geom;
   }, [terrainBounds, slopeMult, isStreamingCity]);
 
-  // Real City of Vancouver Water Bodies (False Creek, English Bay, Burrard Inlet, Fraser River, Lost Lagoon)
-  // Draped smoothly at h - 0.22m (above -0.48m terrain bed, cleanly below seawall roads & 6.5m below bridges!)
-  const waterPolys = useMemo(() => {
-    if (!isStreamingCity && mapData.id !== 'vancouver-city-full') return [];
-    return projectGeoPolygons(VANCOUVER_WATER_BODIES, mapData.origin).map((poly) => {
-      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-      for (const p of poly.points) {
-        if (p.x < minX) minX = p.x;
-        if (p.x > maxX) maxX = p.x;
-        if (p.z < minZ) minZ = p.z;
-        if (p.z > maxZ) maxZ = p.z;
-      }
-      return { ...poly, minX, maxX, minZ, maxZ };
-    });
+  // Real City of Vancouver Water, Parks & Beaches Polygons projected into 3D meters
+  const envPolys = useMemo(() => {
+    if (!isStreamingCity && mapData.id !== 'vancouver-city-full') {
+      return { water: [], parks: [], beaches: [] };
+    }
+    const withBounds = (defs: typeof VANCOUVER_WATER_BODIES) =>
+      projectGeoPolygons(defs, mapData.origin).map((poly) => {
+        let minX = Infinity,
+          maxX = -Infinity,
+          minZ = Infinity,
+          maxZ = -Infinity;
+        for (const p of poly.points) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.z < minZ) minZ = p.z;
+          if (p.z > maxZ) maxZ = p.z;
+        }
+        return { ...poly, minX, maxX, minZ, maxZ };
+      });
+    return {
+      water: withBounds(VANCOUVER_WATER_BODIES),
+      parks: withBounds(VANCOUVER_PARKS),
+      beaches: withBounds(VANCOUVER_BEACHES),
+    };
   }, [isStreamingCity, mapData.id, mapData.origin]);
 
-  const waterGeom = useMemo(() => {
-    const geom = new THREE.BufferGeometry();
-    if (waterPolys.length === 0) return geom;
-
+  // Draped 3D Surface Builder (shared cleanly by Water, Parks, and Beaches so shorelines & park meadows follow 1m contours!)
+  const { waterGeom, parkGeom, beachGeom, parkTrees } = useMemo(() => {
+    const empty = () => new THREE.BufferGeometry();
     const minX = terrainBounds.cx - terrainBounds.w * 0.5;
     const maxX = terrainBounds.cx + terrainBounds.w * 0.5;
     const minZ = terrainBounds.cz - terrainBounds.h * 0.5;
     const maxZ = terrainBounds.cz + terrainBounds.h * 0.5;
 
-    const activePolys = waterPolys.filter(
-      (wp) => wp.maxX >= minX && wp.minX <= maxX && wp.maxZ >= minZ && wp.minZ <= maxZ
-    );
-    if (activePolys.length === 0) return geom;
-
     const pointInPoly = (x: number, z: number, pts: Vec2[]) => {
       let inside = false;
       for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-        const xi = pts[i].x, zi = pts[i].z;
-        const xj = pts[j].x, zj = pts[j].z;
+        const xi = pts[i].x,
+          zi = pts[i].z;
+        const xj = pts[j].x,
+          zj = pts[j].z;
         if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi + 1e-9) + xi) {
           inside = !inside;
         }
@@ -177,77 +188,152 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
       return inside;
     };
 
-    const isWater = (x: number, z: number) => {
-      for (let p = 0; p < activePolys.length; p++) {
-        const wp = activePolys[p];
-        if (x < wp.minX || x > wp.maxX || z < wp.minZ || z > wp.maxZ) continue;
-        if (pointInPoly(x, z, wp.points)) return true;
-      }
-      return false;
-    };
+    const buildDrapedLayer = (
+      polys: typeof envPolys.water,
+      yOffset: number,
+      segs: number,
+      minCorners: number
+    ) => {
+      const geom = empty();
+      const activePolys = polys.filter(
+        (wp) => wp.maxX >= minX && wp.minX <= maxX && wp.maxZ >= minZ && wp.minZ <= maxZ
+      );
+      if (activePolys.length === 0) return { geom, activePolys };
 
-    const segs = 68;
-    const stepX = terrainBounds.w / segs;
-    const stepZ = terrainBounds.h / segs;
-    const cols = segs + 1;
-    const inWater = new Uint8Array(cols * cols);
-    const heights = new Float32Array(cols * cols);
-
-    for (let r = 0; r <= segs; r++) {
-      const wz = minZ + r * stepZ;
-      for (let c = 0; c <= segs; c++) {
-        const wx = minX + c * stepX;
-        const idx = r * cols + c;
-        if (isWater(wx, wz)) {
-          inWater[idx] = 1;
+      const hit = (x: number, z: number) => {
+        for (let p = 0; p < activePolys.length; p++) {
+          const wp = activePolys[p];
+          if (x < wp.minX || x > wp.maxX || z < wp.minZ || z > wp.maxZ) continue;
+          if (pointInPoly(x, z, wp.points)) return true;
         }
-        heights[idx] = getTerrainHeight(wx, wz, slopeMult) - 0.22;
+        return false;
+      };
+
+      const stepX = terrainBounds.w / segs;
+      const stepZ = terrainBounds.h / segs;
+      const cols = segs + 1;
+      const mask = new Uint8Array(cols * cols);
+      const heights = new Float32Array(cols * cols);
+
+      for (let r = 0; r <= segs; r++) {
+        const wz = minZ + r * stepZ;
+        for (let c = 0; c <= segs; c++) {
+          const wx = minX + c * stepX;
+          const idx = r * cols + c;
+          if (hit(wx, wz)) mask[idx] = 1;
+          heights[idx] = getTerrainHeight(wx, wz, slopeMult) + yOffset;
+        }
       }
-    }
 
-    const positions: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-    const vertMap = new Int32Array(cols * cols).fill(-1);
+      const positions: number[] = [];
+      const uvs: number[] = [];
+      const indices: number[] = [];
+      const vertMap = new Int32Array(cols * cols).fill(-1);
 
-    const getVert = (r: number, c: number) => {
-      const idx = r * cols + c;
-      let vi = vertMap[idx];
-      if (vi >= 0) return vi;
-      const wx = minX + c * stepX;
-      const wz = minZ + r * stepZ;
-      vi = positions.length / 3;
-      positions.push(wx, heights[idx], wz);
-      uvs.push(wx, wz);
-      vertMap[idx] = vi;
-      return vi;
+      const getVert = (r: number, c: number) => {
+        const idx = r * cols + c;
+        let vi = vertMap[idx];
+        if (vi >= 0) return vi;
+        const wx = minX + c * stepX;
+        const wz = minZ + r * stepZ;
+        vi = positions.length / 3;
+        positions.push(wx, heights[idx], wz);
+        uvs.push(wx * 0.04, wz * 0.04);
+        vertMap[idx] = vi;
+        return vi;
+      };
+
+      for (let r = 0; r < segs; r++) {
+        for (let c = 0; c < segs; c++) {
+          const i00 = r * cols + c;
+          const i10 = r * cols + c + 1;
+          const i01 = (r + 1) * cols + c;
+          const i11 = (r + 1) * cols + c + 1;
+          const cnt = mask[i00] + mask[i10] + mask[i01] + mask[i11];
+          if (cnt < minCorners) continue;
+          const v00 = getVert(r, c);
+          const v10 = getVert(r, c + 1);
+          const v01 = getVert(r + 1, c);
+          const v11 = getVert(r + 1, c + 1);
+          indices.push(v00, v01, v10, v10, v01, v11);
+        }
+      }
+
+      if (indices.length === 0) return { geom, activePolys };
+      geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geom.setIndex(indices);
+      geom.computeVertexNormals();
+      return { geom, activePolys };
     };
 
-    for (let r = 0; r < segs; r++) {
-      for (let c = 0; c < segs; c++) {
-        const i00 = r * cols + c;
-        const i10 = r * cols + c + 1;
-        const i01 = (r + 1) * cols + c;
-        const i11 = (r + 1) * cols + c + 1;
-        // Require at least 2 corners in water so shorelines hug False Creek crisply without spilling onto land!
-        const cnt = inWater[i00] + inWater[i10] + inWater[i01] + inWater[i11];
-        if (cnt < 2) continue;
-        const v00 = getVert(r, c);
-        const v10 = getVert(r, c + 1);
-        const v01 = getVert(r + 1, c);
-        const v11 = getVert(r + 1, c + 1);
-        // Upward (+Y) winding
-        indices.push(v00, v01, v10, v10, v01, v11);
+    const waterBuilt = buildDrapedLayer(envPolys.water, -0.22, 68, 2);
+    const parkBuilt = buildDrapedLayer(envPolys.parks, -0.34, 62, 2);
+    const beachBuilt = buildDrapedLayer(envPolys.beaches, -0.30, 56, 2);
+
+    // Deterministic Pacific Northwest Evergreen Groves inside visible Vancouver parks!
+    const extraParkTrees: Array<{ x: number; y: number; z: number; scale: number }> = [];
+    if (parkBuilt.activePolys.length > 0) {
+      const spatial = getMapSpatialIndex(mapData);
+      const gridStep = 28;
+      const gx0 = Math.floor(Math.max(minX, chunkCenter.x - STREAM_RADIUS) / gridStep) * gridStep;
+      const gx1 = Math.min(maxX, chunkCenter.x + STREAM_RADIUS);
+      const gz0 = Math.floor(Math.max(minZ, chunkCenter.z - STREAM_RADIUS) / gridStep) * gridStep;
+      const gz1 = Math.min(maxZ, chunkCenter.z + STREAM_RADIUS);
+
+      for (let gx = gx0; gx <= gx1 && extraParkTrees.length < 220; gx += gridStep) {
+        for (let gz = gz0; gz <= gz1 && extraParkTrees.length < 220; gz += gridStep) {
+          // Deterministic pseudo-random jitter per grid cell
+          const h1 = Math.sin(gx * 12.9898 + gz * 78.233) * 43758.5453;
+          const jx = (h1 - Math.floor(h1) - 0.5) * 16;
+          const h2 = Math.sin(gx * 39.346 + gz * 11.135) * 24634.6345;
+          const jz = (h2 - Math.floor(h2) - 0.5) * 16;
+          const tx = gx + jx;
+          const tz = gz + jz;
+
+          let inPark = false;
+          for (let p = 0; p < parkBuilt.activePolys.length; p++) {
+            const pk = parkBuilt.activePolys[p];
+            if (tx < pk.minX || tx > pk.maxX || tz < pk.minZ || tz > pk.maxZ) continue;
+            if (pointInPoly(tx, tz, pk.points)) {
+              inPark = true;
+              break;
+            }
+          }
+          if (!inPark) continue;
+
+          // Keep park trees strictly off water bodies and roads/sidewalks!
+          let inWater = false;
+          for (let w = 0; w < waterBuilt.activePolys.length; w++) {
+            const wb = waterBuilt.activePolys[w];
+            if (tx < wb.minX || tx > wb.maxX || tz < wb.minZ || tz > wb.maxZ) continue;
+            if (pointInPoly(tx, tz, wb.points)) {
+              inWater = true;
+              break;
+            }
+          }
+          if (inWater) continue;
+          if (spatial.isPointOnAnyRoad(tx, tz, 4.5)) continue;
+
+          const h3 = Math.sin(gx * 7.13 + gz * 19.71) * 14523.13;
+          const scale = 1.05 + (h3 - Math.floor(h3)) * 0.75;
+          extraParkTrees.push({
+            x: tx,
+            y: getTerrainHeight(tx, tz, slopeMult) - 0.34,
+            z: tz,
+            scale,
+          });
+        }
       }
     }
 
-    if (indices.length === 0) return geom;
-    geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    geom.setIndex(indices);
-    geom.computeVertexNormals();
-    return geom;
-  }, [waterPolys, terrainBounds, slopeMult]);
+    return {
+      waterGeom: waterBuilt.geom,
+      parkGeom: parkBuilt.geom,
+      beachGeom: beachBuilt.geom,
+      parkTrees: extraParkTrees,
+    };
+  }, [envPolys, terrainBounds, slopeMult, mapData, chunkCenter]);
 
   const built = useMemo(() => {
     const hFn = (x: number, z: number) => getTerrainHeight(x, z, slopeMult);
@@ -926,11 +1012,25 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     []
   );
 
+  const allTrees = useMemo(() => [...built.trees, ...parkTrees], [built.trees, parkTrees]);
+
   return (
     <group name="vancouver-road-network">
       <mesh geometry={terrainGeom} position={[terrainBounds.cx, 0, terrainBounds.cz]} receiveShadow>
         <meshStandardMaterial map={terrainTex} roughness={0.94} />
       </mesh>
+
+      {parkGeom.attributes.position && (
+        <mesh geometry={parkGeom} receiveShadow>
+          <meshStandardMaterial color="#2f7d47" roughness={0.95} />
+        </mesh>
+      )}
+
+      {beachGeom.attributes.position && (
+        <mesh geometry={beachGeom} receiveShadow>
+          <meshStandardMaterial color="#d8bf8e" roughness={0.92} />
+        </mesh>
+      )}
 
       {waterGeom.attributes.position && (
         <mesh geometry={waterGeom} receiveShadow>
@@ -984,7 +1084,7 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
         </mesh>
       )}
 
-      <InstancedTrees trees={built.trees} />
+      <InstancedTrees trees={allTrees} />
       <InstancedStreetLamps lamps={built.lamps} />
 
       {built.hydrants.map((h, idx) => (
@@ -1302,6 +1402,13 @@ const InstancedStreetLamps: React.FC<{
 }> = ({ lamps }) => {
   const poleRef = useRef<THREE.InstancedMesh>(null);
   const headRef = useRef<THREE.InstancedMesh>(null);
+  const headMatRef = useRef<THREE.MeshStandardMaterial>(null);
+
+  useFrame(() => {
+    if (headMatRef.current) {
+      headMatRef.current.emissiveIntensity = liveWorldRefs.lampEmissiveIntensity;
+    }
+  });
 
   React.useLayoutEffect(() => {
     const dummy = new THREE.Object3D();
@@ -1331,7 +1438,12 @@ const InstancedStreetLamps: React.FC<{
       </instancedMesh>
       <instancedMesh ref={headRef} args={[undefined, undefined, lamps.length]}>
         <boxGeometry args={[0.36, 0.14, 0.72]} />
-        <meshStandardMaterial color="#fef08a" emissive="#fef08a" emissiveIntensity={0.45} />
+        <meshStandardMaterial
+          ref={headMatRef}
+          color="#fef08a"
+          emissive="#fde047"
+          emissiveIntensity={0.45}
+        />
       </instancedMesh>
     </>
   );

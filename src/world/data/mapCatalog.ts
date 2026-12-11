@@ -58,11 +58,11 @@ export const STATIC_MAP_CATALOG: StaticMapDatasetEntry[] = [
   {
     id: 'vancouver-water-parks',
     category: 'environment',
-    nameZh: '溫哥華海域水道與大型公園多邊形',
+    nameZh: '溫哥華海域水道、大型公園與海灘多邊形',
     path: 'src/world/data/vancouverWaterParks.ts',
     format: 'TypeScript WGS84 Polygons',
-    recordSummary: '5 大海域水道（False Creek / English Bay / Burrard Inlet / Fraser River / Lost Lagoon）· 6 大公園',
-    sizeLabel: '5.0 KB',
+    recordSummary: '5 大海域水道 · 16 大公園綠地（含 3D 綠地與常綠樹林）· 5 處沙灘海濱',
+    sizeLabel: '9.8 KB',
     role: 'embedded',
   },
   {

@@ -1,3 +1,5 @@
+import { TimeMode } from '../world/utils/dayNightCycle';
+
 export type ControlMode = 'driving' | 'on_foot';
 
 export type TransmissionMode = 'auto' | 'manual';
@@ -7,9 +9,33 @@ export type GearValue = AutoGear | ManualGear;
 
 export type DrivingCameraMode = 'cockpit' | 'chase' | 'topdown';
 export type OnFootCameraMode = 'third_person' | 'first_person';
-export type DrivingControlScheme = 'real_pedals' | 'wasd';
+export type TouchControlsMode = 'auto' | 'always' | 'off';
 
 export type TurnSignalState = 'off' | 'left' | 'right' | 'hazard';
+
+/**
+ * Unified F-key interaction categories.
+ * Currently handles vehicle entry/exit; designed for future ATM withdrawals,
+ * shopping, pharmacy supplies, pools, police stations, and Vancouver landmarks.
+ */
+export type InteractionKind =
+  | 'vehicle_enter'
+  | 'vehicle_exit'
+  | 'atm'
+  | 'shop'
+  | 'pharmacy'
+  | 'park'
+  | 'pool'
+  | 'police'
+  | 'landmark';
+
+export interface ActiveInteractionPrompt {
+  id: string;
+  kind: InteractionKind;
+  keyHint: 'F';
+  labelZh: string;
+  detailZh?: string;
+}
 
 export interface SeatConfig {
   /** Vertical offset in meters (-0.15 to +0.20) */
@@ -33,7 +59,6 @@ export interface MirrorConfig {
 }
 
 export interface GameSettings {
-  drivingControlScheme: DrivingControlScheme;
   steeringSensitivity: number; // 0.5 .. 1.5
   mouseLookSensitivity: number; // 0.5 .. 1.8
   cameraFov: number; // 58 .. 82
@@ -41,7 +66,21 @@ export interface GameSettings {
   slopeIntensity: number; // 0.5 .. 1.5
   roadCondition: 'dry' | 'wet_rain';
   soundEnabled: boolean;
-  routeColor: '#d946ef' | '#22d3ee' | '#facc15';
+  /** Real-time day/night cycle mode (defaults to local real-world clock) */
+  timeMode: TimeMode;
+  /** Optional preview hour (0..24) used only when timeMode === 'custom' */
+  customHour: number;
+  /** Virtual on-screen controls for mobile/tablet touchscreens */
+  touchControlsMode: TouchControlsMode;
+}
+
+export interface PlayerVitals {
+  health: number; // 0 .. maxHealth
+  maxHealth: number;
+  stamina: number; // 0 .. maxStamina
+  maxStamina: number;
+  staminaExhausted: boolean;
+  money: number; // CAD cash foundation
 }
 
 export interface PlayerTelemetry {
@@ -50,6 +89,8 @@ export interface PlayerTelemetry {
   y: number;
   z: number;
   rotationY: number; // radians
+  /** Active facing/camera yaw used by rotating circular compass minimap */
+  headingYaw: number;
   elevationMeters: number;
   slopePercent: number;
 

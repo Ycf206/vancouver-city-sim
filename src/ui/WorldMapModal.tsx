@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Crosshair,
+  Car,
+  Footprints,
   LocateFixed,
   Map as MapIcon,
   Maximize,
@@ -10,37 +11,31 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { liveWorldRefs, snapToNearestRoadLane, useGameStore } from '../store/useGameStore';
+import {
+  GPS_ROUTE_COLOR,
+  snapToNearestRoadLane,
+  useGameStore,
+} from '../store/useGameStore';
 import { Vec2 } from '../types/map';
 import {
   projectGeoPolygons,
+  VANCOUVER_BEACHES,
   VANCOUVER_PARKS,
   VANCOUVER_WATER_BODIES,
 } from '../world/data/vancouverWaterParks';
 import { ensureBuildingTilesForBounds, queryLoadedBuildingAABBs } from '../world/environment/Buildings3D';
 import { AddressSearchBar } from './AddressSearchBar';
 
-const ROUTE_COLORS: Array<{ hex: '#d946ef' | '#22d3ee' | '#facc15'; label: string }> = [
-  { hex: '#d946ef', label: '霓虹紫' },
-  { hex: '#22d3ee', label: '極光青藍' },
-  { hex: '#facc15', label: '黃金路線' },
-];
-
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 22;
 
-function drawOctagon(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number) {
-  ctx.beginPath();
-  for (let i = 0; i < 8; i++) {
-    const a = (i * Math.PI) / 4 + Math.PI / 8;
-    const x = cx + Math.cos(a) * r;
-    const y = cy + Math.sin(a) * r;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  }
-  ctx.closePath();
-}
-
+/**
+ * Clean GTA-Style Full-Screen Vancouver Open-World Map:
+ * - Environment-true colors: Pacific Blue waterways, Lush Green parks, Warm Sand beaches, Urban Land & Roads.
+ * - Zero traffic clutter (all traffic lights, STOP signs, bikeways, crosswalks & AI dots removed for clean exploration).
+ * - Fixed Neon Purple (#d946ef) GPS navigation route (color selector removed).
+ * - Supports both On-Foot Ground Teleport (anywhere in parks/beaches/streets) & Road Vehicle Teleport.
+ */
 export const WorldMapModal: React.FC = () => {
   const show = useGameStore((s) => s.showWorldMapModal);
   const setShow = useGameStore((s) => s.setShowWorldMapModal);
@@ -51,19 +46,22 @@ export const WorldMapModal: React.FC = () => {
   const setRouteDestination = useGameStore((s) => s.setRouteDestination);
   const clearRoute = useGameStore((s) => s.clearRoute);
   const teleportPlayer = useGameStore((s) => s.teleportPlayer);
-  const routeColor = useGameStore((s) => s.settings.routeColor);
-  const updateSettings = useGameStore((s) => s.updateSettings);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [clickedPin, setClickedPin] = useState<Vec2 | null>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 960, h: 600 });
 
-  // Compute full City of Vancouver bounds cleanly
   const bounds = useMemo(() => {
-    let minX = -120, maxX = 120, minZ = -105, maxZ = 175;
+    let minX = -120,
+      maxX = 120,
+      minZ = -105,
+      maxZ = 175;
     if (activeMap.roads.length > 0) {
-      minX = Infinity; maxX = -Infinity; minZ = Infinity; maxZ = -Infinity;
+      minX = Infinity;
+      maxX = -Infinity;
+      minZ = Infinity;
+      maxZ = -Infinity;
       for (const r of activeMap.roads) {
         for (const p of r.points) {
           if (p.x < minX) minX = p.x;
@@ -73,7 +71,10 @@ export const WorldMapModal: React.FC = () => {
         }
       }
       const pad = Math.max(48, (maxX - minX) * 0.03);
-      minX -= pad; maxX += pad; minZ -= pad; maxZ += pad;
+      minX -= pad;
+      maxX += pad;
+      minZ -= pad;
+      maxZ += pad;
     }
     const w = Math.max(120, maxX - minX);
     const h = Math.max(120, maxZ - minZ);
@@ -108,7 +109,6 @@ export const WorldMapModal: React.FC = () => {
     [bounds]
   );
 
-  // Measure canvas container cleanly on open & resize
   useEffect(() => {
     if (!show) return;
     const measure = () => {
@@ -124,152 +124,137 @@ export const WorldMapModal: React.FC = () => {
     return () => window.removeEventListener('resize', measure);
   }, [show]);
 
-  // Reset default zoom centered cleanly on player when opening modal
   useEffect(() => {
     if (!show) return;
-    const defaultZ = bounds.w > 6000 ? 5.5 : bounds.w > 900 ? 2.4 : 1;
-    setZoom(defaultZ);
-    setCenter(
-      defaultZ > 1
-        ? clampCenter({ x: liveWorldRefs.playerPos.x, z: liveWorldRefs.playerPos.z }, defaultZ)
-        : { x: bounds.cx, z: bounds.cz }
-    );
-  }, [show, activeMap.id, bounds, clampCenter]);
+    const initialZoom = bounds.w > 6000 ? 4.2 : 1.0;
+    setZoom(initialZoom);
+    setCenter(clampCenter({ x: telemetry.x, z: telemetry.z }, initialZoom));
+  }, [show, bounds.w, clampCenter]);
 
-  // Compute exact world-to-screen mapping (uniform scale preserving true 1:1 aspect ratio!)
-  const baseScale = Math.min(canvasSize.w / bounds.w, canvasSize.h / bounds.h);
+  const baseScale = useMemo(() => {
+    return Math.min(canvasSize.w / bounds.w, canvasSize.h / bounds.h) * 0.96;
+  }, [canvasSize, bounds]);
+
   const pxPerMeter = baseScale * zoom;
 
   const worldToScreen = useCallback(
     (wx: number, wz: number): [number, number] => [
-      canvasSize.w / 2 + (wx - center.x) * pxPerMeter,
-      canvasSize.h / 2 + (wz - center.z) * pxPerMeter,
+      canvasSize.w * 0.5 + (wx - center.x) * pxPerMeter,
+      canvasSize.h * 0.5 + (wz - center.z) * pxPerMeter,
     ],
-    [canvasSize.w, canvasSize.h, center.x, center.z, pxPerMeter]
+    [canvasSize, center, pxPerMeter]
   );
 
   const clientToWorld = useCallback(
     (clientX: number, clientY: number): Vec2 | null => {
-      const cv = canvasRef.current;
-      if (!cv) return null;
-      const rect = cv.getBoundingClientRect();
+      const canvas = canvasRef.current;
+      if (!canvas) return null;
+      const rect = canvas.getBoundingClientRect();
       const sx = clientX - rect.left;
       const sy = clientY - rect.top;
       return {
-        x: center.x + (sx - rect.width / 2) / pxPerMeter,
-        z: center.z + (sy - rect.height / 2) / pxPerMeter,
+        x: center.x + (sx - canvasSize.w * 0.5) / pxPerMeter,
+        z: center.z + (sy - canvasSize.h * 0.5) / pxPerMeter,
       };
     },
-    [center.x, center.z, pxPerMeter]
+    [canvasSize, center, pxPerMeter]
   );
 
   const applyZoom = useCallback(
     (factor: number, focusWorld?: Vec2) => {
       setZoom((prevZoom) => {
-        const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number((prevZoom * factor).toFixed(3))));
-        if (Math.abs(nextZoom - prevZoom) < 0.001) return prevZoom;
-        setCenter((prevCenter) => {
-          if (nextZoom <= 1.01) return { x: bounds.cx, z: bounds.cz };
-          if (focusWorld) {
-            const ratio = prevZoom / nextZoom;
-            return clampCenter(
+        const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, prevZoom * factor));
+        if (Math.abs(nextZoom - prevZoom) < 1e-4) return prevZoom;
+        if (focusWorld) {
+          const ratio = prevZoom / nextZoom;
+          setCenter((prevC) =>
+            clampCenter(
               {
-                x: focusWorld.x + (prevCenter.x - focusWorld.x) * ratio,
-                z: focusWorld.z + (prevCenter.z - focusWorld.z) * ratio,
+                x: focusWorld.x + (prevC.x - focusWorld.x) * ratio,
+                z: focusWorld.z + (prevC.z - focusWorld.z) * ratio,
               },
               nextZoom
-            );
-          }
-          return clampCenter(prevCenter, nextZoom);
-        });
+            )
+          );
+        } else {
+          setCenter((prevC) => clampCenter(prevC, nextZoom));
+        }
         return nextZoom;
       });
     },
-    [bounds.cx, bounds.cz, clampCenter]
+    [clampCenter]
   );
 
-  // Smooth non-passive mouse-wheel zoom toward cursor!
   useEffect(() => {
     if (!show) return;
-    const el = containerRef.current;
-    if (!el) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const focus = clientToWorld(e.clientX, e.clientY);
-      applyZoom(e.deltaY < 0 ? 1.26 : 1 / 1.26, focus ?? undefined);
+      const factor = e.deltaY < 0 ? 1.28 : 1 / 1.28;
+      applyZoom(factor, focus ?? undefined);
     };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
   }, [show, clientToWorld, applyZoom]);
 
   const envPolygons = useMemo(() => {
-    if (activeMap.id !== 'vancouver-city-full' && activeMap.roads.length <= 260) {
-      return { water: [], parks: [] };
-    }
     return {
       water: projectGeoPolygons(VANCOUVER_WATER_BODIES, activeMap.origin),
       parks: projectGeoPolygons(VANCOUVER_PARKS, activeMap.origin),
+      beaches: projectGeoPolygons(VANCOUVER_BEACHES, activeMap.origin),
     };
-  }, [activeMap.id, activeMap.origin, activeMap.roads.length]);
+  }, [activeMap.origin]);
 
-  // High-speed 60 FPS DPR-scaled Canvas Renderer for ALL 17,858 City of Vancouver streets!
+  // High-FPS Environment-Colored Canvas Render (NO Traffic Clutter!)
   useEffect(() => {
     if (!show) return;
-    const cv = canvasRef.current;
-    if (!cv) return;
-    const ctx = cv.getContext('2d');
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const W = canvasSize.w;
     const H = canvasSize.h;
-    if (cv.width !== Math.floor(W * dpr) || cv.height !== Math.floor(H * dpr)) {
-      cv.width = Math.floor(W * dpr);
-      cv.height = Math.floor(H * dpr);
+    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
     }
 
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Background ocean/dark map canvas
-    ctx.fillStyle = '#09111f';
+    // Urban land base color
+    ctx.fillStyle = '#1e2835';
     ctx.fillRect(0, 0, W, H);
 
-    // Visible world bounds for instant viewport culling
-    const viewMinX = center.x - W / (2 * pxPerMeter) - 80;
-    const viewMaxX = center.x + W / (2 * pxPerMeter) + 80;
-    const viewMinZ = center.z - H / (2 * pxPerMeter) - 80;
-    const viewMaxZ = center.z + H / (2 * pxPerMeter) + 80;
-    const viewMetersW = W / pxPerMeter;
+    const viewMinX = center.x - (W * 0.55) / pxPerMeter;
+    const viewMaxX = center.x + (W * 0.55) / pxPerMeter;
+    const viewMinZ = center.z - (H * 0.55) / pxPerMeter;
+    const viewMaxZ = center.z + (H * 0.55) / pxPerMeter;
+    const viewMetersW = viewMaxX - viewMinX;
 
-    // Subtle Grid
-    const gridStep = viewMetersW > 5000 ? 1000 : viewMetersW > 1500 ? 250 : 50;
-    ctx.strokeStyle = '#142033';
-    ctx.lineWidth = 1;
-    const startGx = Math.floor(viewMinX / gridStep) * gridStep;
-    const startGz = Math.floor(viewMinZ / gridStep) * gridStep;
-    ctx.beginPath();
-    for (let gx = startGx; gx <= viewMaxX; gx += gridStep) {
-      const [sx] = worldToScreen(gx, 0);
-      ctx.moveTo(sx, 0);
-      ctx.lineTo(sx, H);
-    }
-    for (let gz = startGz; gz <= viewMaxZ; gz += gridStep) {
-      const [, sy] = worldToScreen(0, gz);
-      ctx.moveTo(0, sy);
-      ctx.lineTo(W, sy);
-    }
-    ctx.stroke();
-
-    // 0. Real Vancouver Waterways (False Creek, English Bay, Burrard Inlet, Fraser River) & Major Parks
-    if (envPolygons.parks.length > 0) {
-      ctx.fillStyle = '#0e2c22';
-      ctx.strokeStyle = '#1c4d3d';
-      ctx.lineWidth = 1;
-      for (const pk of envPolygons.parks) {
-        if (pk.points.length < 3) continue;
+    // 1. Environment Layers: Parks (Green) -> Beaches (Warm Sand) -> Water (Pacific Blue)
+    const drawPolys = (
+      polys: typeof envPolygons.parks,
+      fill: string,
+      stroke: string,
+      lineW: number,
+      drawNames = false
+    ) => {
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lineW;
+      for (const poly of polys) {
+        if (poly.points.length < 3) continue;
+        let sumX = 0,
+          sumZ = 0;
         ctx.beginPath();
-        pk.points.forEach((p, idx) => {
+        poly.points.forEach((p, idx) => {
+          sumX += p.x;
+          sumZ += p.z;
           const [sx, sy] = worldToScreen(p.x, p.z);
           if (idx === 0) ctx.moveTo(sx, sy);
           else ctx.lineTo(sx, sy);
@@ -277,27 +262,26 @@ export const WorldMapModal: React.FC = () => {
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
-      }
-    }
-    if (envPolygons.water.length > 0) {
-      ctx.fillStyle = '#0b2545';
-      ctx.strokeStyle = '#1d4f82';
-      ctx.lineWidth = 1.2;
-      for (const wb of envPolygons.water) {
-        if (wb.points.length < 3) continue;
-        ctx.beginPath();
-        wb.points.forEach((p, idx) => {
-          const [sx, sy] = worldToScreen(p.x, p.z);
-          if (idx === 0) ctx.moveTo(sx, sy);
-          else ctx.lineTo(sx, sy);
-        });
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
 
-    // 1. ALL 153,301 Real Oriented BuildingFootprint Buildings (streamed from 137 1km tiles when zoomed in < 3.4km!)
+        if (drawNames && viewMetersW < 9000) {
+          const [lx, ly] = worldToScreen(sumX / poly.points.length, sumZ / poly.points.length);
+          if (lx > -40 && lx < W + 40 && ly > -20 && ly < H + 20) {
+            ctx.save();
+            ctx.fillStyle = 'rgba(220, 252, 231, 0.88)';
+            ctx.font = '700 10.5px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(poly.name, lx, ly);
+            ctx.restore();
+          }
+        }
+      }
+    };
+
+    drawPolys(envPolygons.parks, '#1f7a48', '#33b56c', 1.2, true);
+    drawPolys(envPolygons.beaches, '#c9a774', '#e0be8b', 1.0, false);
+    drawPolys(envPolygons.water, '#1c6ea8', '#3ea3e6', 1.4, false);
+
+    // 2. Real Building Footprints (streamed cleanly when zoomed in < 3.4km)
     if (viewMetersW < 3400) {
       if (activeMap.id === 'vancouver-city-full') {
         ensureBuildingTilesForBounds(viewMinX, viewMinZ, viewMaxX, viewMaxZ).then((loadedNew) => {
@@ -305,9 +289,9 @@ export const WorldMapModal: React.FC = () => {
         });
         const tileBldgs = queryLoadedBuildingAABBs(viewMinX, viewMinZ, viewMaxX, viewMaxZ);
         if (tileBldgs.length > 0) {
-          ctx.fillStyle = '#1b2940';
-          ctx.strokeStyle = '#2d4160';
-          ctx.lineWidth = 0.65;
+          ctx.fillStyle = '#2d3a4b';
+          ctx.strokeStyle = '#3f5168';
+          ctx.lineWidth = 0.6;
           const strokeDetail = viewMetersW < 1200;
           for (let i = 0; i < tileBldgs.length; i++) {
             const b = tileBldgs[i];
@@ -329,28 +313,10 @@ export const WorldMapModal: React.FC = () => {
             }
           }
         }
-      } else if (activeMap.buildings.length > 0) {
-        ctx.fillStyle = '#1b2940';
-        ctx.strokeStyle = '#2d4160';
-        ctx.lineWidth = 0.7;
-        for (let i = 0; i < activeMap.buildings.length; i++) {
-          const b = activeMap.buildings[i];
-          const p0 = b.polygon[0];
-          if (!p0 || p0.x < viewMinX || p0.x > viewMaxX || p0.z < viewMinZ || p0.z > viewMaxZ) continue;
-          ctx.beginPath();
-          for (let k = 0; k < b.polygon.length; k++) {
-            const [sx, sy] = worldToScreen(b.polygon[k].x, b.polygon[k].z);
-            if (k === 0) ctx.moveTo(sx, sy);
-            else ctx.lineTo(sx, sy);
-          }
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-        }
       }
     }
 
-    // 2. Road Network (batched by class: Residential -> Collectors -> Arterials -> Real Green Bikeways!)
+    // 3. Clean Road & Bridge Network (NO bikeways, NO traffic signals, NO STOP signs, NO crosswalk dots!)
     const drawRoadLayer = (
       predicate: (r: (typeof activeMap.roads)[0]) => boolean,
       color: string,
@@ -390,146 +356,32 @@ export const WorldMapModal: React.FC = () => {
     const colW = Math.max(1.2, Math.min(6.8, 5.4 * pxPerMeter));
     const artW = Math.max(1.9, Math.min(10.5, 8.8 * pxPerMeter));
 
-    // Base road network (dimmed cleanly so official Vancouver Bikeways overlay pops like the OpenData map!)
-    drawRoadLayer((r) => !r.bridge && r.highway === 'residential', '#263348', resW);
-    drawRoadLayer((r) => !r.bridge && (r.highway === 'tertiary' || r.highway === 'oneway'), '#3b4c66', colW);
-    drawRoadLayer((r) => !r.bridge && (r.highway === 'primary' || r.highway === 'secondary'), '#5c708a', artW);
+    drawRoadLayer((r) => !r.bridge && r.highway === 'residential', '#425166', resW);
+    drawRoadLayer((r) => !r.bridge && (r.highway === 'tertiary' || r.highway === 'oneway'), '#5b6d85', colW);
+    drawRoadLayer((r) => !r.bridge && (r.highway === 'primary' || r.highway === 'secondary'), '#8094ad', artW);
+    drawRoadLayer((r) => Boolean(r.bridge), '#0f172a', artW + 2.4);
+    drawRoadLayer((r) => Boolean(r.bridge), '#cbd5e1', artW);
 
-    // Bridges & overpasses drawn cleanly on top of surface streets with dark casing
-    drawRoadLayer((r) => Boolean(r.bridge), '#09111f', artW + 2.4);
-    drawRoadLayer((r) => Boolean(r.bridge), '#7c93b0', artW);
-
-    // Subtle yellow centerline on arterials when zoomed in
-    if (viewMetersW < 2600) {
-      drawRoadLayer(
-        (r) => !r.oneway && (r.highway === 'primary' || r.highway === 'secondary'),
-        'rgba(245, 158, 11, 0.5)',
-        Math.max(0.8, 0.85 * pxPerMeter)
-      );
-    }
-
-    // 2B. Official City of Vancouver Bikeways Overlay (unified crisp Vancouver green — no separate subtypes!)
-    if (activeMap.bikewayLines && activeMap.bikewayLines.length > 0) {
-      const bikeW = Math.max(1.85, Math.min(5.0, 2.7 * pxPerMeter + 1.25));
-      ctx.strokeStyle = '#22c55e';
-      ctx.lineWidth = bikeW;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      for (let i = 0; i < activeMap.bikewayLines.length; i++) {
-        const bw = activeMap.bikewayLines[i];
-        if (bw.points.length < 2) continue;
-        const p0 = bw.points[0];
-        const pLast = bw.points[bw.points.length - 1];
-        if (
-          Math.max(p0.x, pLast.x) < viewMinX - 180 ||
-          Math.min(p0.x, pLast.x) > viewMaxX + 180 ||
-          Math.max(p0.z, pLast.z) < viewMinZ - 180 ||
-          Math.min(p0.z, pLast.z) > viewMaxZ + 180
-        ) {
-          continue;
-        }
-        const [sx0, sy0] = worldToScreen(p0.x, p0.z);
-        ctx.moveTo(sx0, sy0);
-        for (let k = 1; k < bw.points.length; k++) {
-          const [sx, sy] = worldToScreen(bw.points[k].x, bw.points[k].z);
-          ctx.lineTo(sx, sy);
-        }
-      }
-      ctx.stroke();
-    } else {
-      // Fallback for small preset/tester maps without separate bikewayLines
-      drawRoadLayer((r) => r.cycleway === 'lane' || r.cycleway === 'protected', '#22c55e', Math.max(2.2, colW * 1.05));
-    }
-
-    // 3. Official Vancouver Marked Crosswalks — rendered as CRISP CIRCULAR POINT DOTS (NOT lines/bars!)
-    if (viewMetersW < 4200 && activeMap.crosswalks?.length) {
-      const dotR = Math.max(2.0, Math.min(4.0, viewMetersW > 2200 ? 2.2 : 3.2));
-      for (let i = 0; i < activeMap.crosswalks.length; i++) {
-        const cw = activeMap.crosswalks[i];
-        if (cw.x < viewMinX || cw.x > viewMaxX || cw.z < viewMinZ || cw.z > viewMaxZ) continue;
-        const [sx, sy] = worldToScreen(cw.x, cw.z);
-        ctx.beginPath();
-        ctx.arc(sx, sy, dotR, 0, Math.PI * 2);
-        ctx.fillStyle = '#ffffff';
-        ctx.fill();
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 1.1;
-        ctx.stroke();
+    // Clean street name labels when zoomed in (no traffic icons)
+    if (viewMetersW < 2800) {
+      let drawn = 0;
+      const seenNames = new Set<string>();
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.85)';
+      ctx.font = '600 10px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      for (let i = 0; i < activeMap.intersections.length && drawn < 36; i += 2) {
+        const inter = activeMap.intersections[i];
+        if (inter.x < viewMinX || inter.x > viewMaxX || inter.z < viewMinZ || inter.z > viewMaxZ) continue;
+        const label = inter.streetNames[0];
+        if (!label || seenNames.has(label)) continue;
+        seenNames.add(label);
+        const [sx, sy] = worldToScreen(inter.x, inter.z);
+        ctx.fillText(label, sx, sy - 4);
+        drawn++;
       }
     }
 
-    // 4. Intersections — SEPARATED visually: Traffic Signals (circles) vs Stop Signs (red octagons) + Turn Restrictions (⊘)!
-    const showStops = viewMetersW < 2600;
-    const showLabels = viewMetersW < 3800;
-    let labelsDrawn = 0;
-
-    for (let i = 0; i < activeMap.intersections.length; i++) {
-      const inter = activeMap.intersections[i];
-      if (inter.x < viewMinX || inter.x > viewMaxX || inter.z < viewMinZ || inter.z > viewMaxZ) continue;
-
-      const isSig =
-        inter.controlType === 'traffic_signal' || inter.controlType === 'pedestrian_signal';
-      const isStop =
-        inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop';
-      const hasRestriction = Boolean(
-        (inter.leftRestrictions && Object.keys(inter.leftRestrictions).length > 0) ||
-          (inter.rightRestrictions && Object.keys(inter.rightRestrictions).length > 0)
-      );
-
-      if (isStop && !showStops) continue;
-      const [sx, sy] = worldToScreen(inter.x, inter.z);
-
-      if (isSig) {
-        const sig = liveWorldRefs.signals.get(inter.id);
-        const fill =
-          sig?.ewAspect === 'green' || sig?.ewAspect === 'flashing_green'
-            ? '#22c55e'
-            : sig?.ewAspect === 'amber'
-              ? '#f59e0b'
-              : '#10b981'; // default traffic signal green glow when outside active 3D clock range
-        const r = Math.max(2.6, Math.min(6.0, viewMetersW > 4500 ? 2.6 : 4.5));
-        ctx.beginPath();
-        ctx.arc(sx, sy, r, 0, Math.PI * 2);
-        ctx.fillStyle = fill;
-        ctx.fill();
-        ctx.strokeStyle = hasRestriction ? '#facc15' : '#0b1220';
-        ctx.lineWidth = hasRestriction ? 1.8 : 1.1;
-        ctx.stroke();
-      } else if (isStop) {
-        // Distinct RED OCTAGON for STOP signs (completely separate from Traffic Lights!)
-        const r = Math.max(2.6, Math.min(5.2, 3.8));
-        drawOctagon(ctx, sx, sy, r);
-        ctx.fillStyle = '#dc2626';
-        ctx.fill();
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 0.9;
-        ctx.stroke();
-      }
-
-      if (hasRestriction && viewMetersW < 6500) {
-        ctx.fillStyle = '#fde047';
-        ctx.font = 'bold 10px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('⊘', sx, sy - 7);
-      }
-
-      if (showLabels && labelsDrawn < 45 && (isSig || hasRestriction || viewMetersW < 750)) {
-        if (isSig || hasRestriction || i % 3 === 0) {
-          ctx.fillStyle = hasRestriction ? '#fde047' : '#e2e8f0';
-          ctx.font = '600 10.5px system-ui, sans-serif';
-          ctx.textAlign = 'left';
-          ctx.fillText(
-            `${inter.streetNames[0]}${hasRestriction ? ' (禁轉)' : ''}`,
-            sx + 7,
-            sy - 4
-          );
-          labelsDrawn++;
-        }
-      }
-    }
-
-    // 5. Glowing GPS Navigation Route Line
+    // 4. Fixed Neon Purple GPS Navigation Route
     if (activeRoute && activeRoute.points.length >= 2) {
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
@@ -539,34 +391,34 @@ export const WorldMapModal: React.FC = () => {
         if (idx === 0) ctx.moveTo(sx, sy);
         else ctx.lineTo(sx, sy);
       });
-      ctx.strokeStyle = `${routeColor}55`;
+      ctx.strokeStyle = `${GPS_ROUTE_COLOR}55`;
       ctx.lineWidth = 11;
       ctx.stroke();
 
-      ctx.strokeStyle = routeColor;
+      ctx.strokeStyle = GPS_ROUTE_COLOR;
       ctx.lineWidth = 4.5;
       ctx.stroke();
 
       const [dx, dy] = worldToScreen(activeRoute.destination.x, activeRoute.destination.z);
       ctx.beginPath();
       ctx.arc(dx, dy, 7, 0, Math.PI * 2);
-      ctx.fillStyle = routeColor;
+      ctx.fillStyle = GPS_ROUTE_COLOR;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    } else if (clickedPin) {
+      const [dx, dy] = worldToScreen(clickedPin.x, clickedPin.z);
+      ctx.beginPath();
+      ctx.arc(dx, dy, 7, 0, Math.PI * 2);
+      ctx.fillStyle = GPS_ROUTE_COLOR;
       ctx.fill();
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 2.2;
       ctx.stroke();
     }
 
-    // 6. Live AI Cars
-    ctx.fillStyle = '#facc15';
-    for (const ai of liveWorldRefs.aiCars) {
-      const [sx, sy] = worldToScreen(ai.x, ai.z);
-      ctx.beginPath();
-      ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 6b. Parked Personal Vehicle Marker (when player is exploring on foot)
+    // 5. Parked Personal Vehicle Marker (when exploring on foot)
     if (controlMode === 'on_foot') {
       const [vx, vy] = worldToScreen(telemetry.vehicleX, telemetry.vehicleZ);
       ctx.save();
@@ -580,11 +432,11 @@ export const WorldMapModal: React.FC = () => {
       ctx.restore();
     }
 
-    // 7. Active Player Arrow (Teal when walking on foot, Sky Blue when driving)
+    // 6. Active Player Arrow
     const [px, py] = worldToScreen(telemetry.x, telemetry.z);
     ctx.save();
     ctx.translate(px, py);
-    ctx.rotate(-telemetry.rotationY);
+    ctx.rotate(-telemetry.headingYaw);
     ctx.beginPath();
     ctx.moveTo(0, -10);
     ctx.lineTo(7, 7.5);
@@ -607,11 +459,11 @@ export const WorldMapModal: React.FC = () => {
     pxPerMeter,
     worldToScreen,
     activeRoute,
-    routeColor,
+    clickedPin,
     controlMode,
     telemetry.x,
     telemetry.z,
-    telemetry.rotationY,
+    telemetry.headingYaw,
     telemetry.vehicleX,
     telemetry.vehicleZ,
     telemetry.vehicleRotY,
@@ -622,7 +474,7 @@ export const WorldMapModal: React.FC = () => {
   if (!show) return null;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.button !== 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = {
       active: true,
@@ -661,7 +513,7 @@ export const WorldMapModal: React.FC = () => {
       const hit = clientToWorld(e.clientX, e.clientY);
       if (!hit) return;
       setClickedPin(hit);
-      setRouteDestination(hit, '自訂導航目標');
+      setRouteDestination(hit, '導航目標');
     }
   };
 
@@ -676,25 +528,34 @@ export const WorldMapModal: React.FC = () => {
     setCenter({ x: bounds.cx, z: bounds.cz });
   };
 
-  const handleTeleportToPin = () => {
-    const target = activeRoute?.destination || clickedPin;
+  const handleTeleportDrive = () => {
+    const target = clickedPin || activeRoute?.destination;
     if (!target) return;
     const snapped = snapToNearestRoadLane(target.x, target.z, activeMap);
-    teleportPlayer(snapped.x, snapped.z, snapped.rotationY);
+    teleportPlayer(snapped.x, snapped.z, snapped.rotationY, false);
     setShow(false);
   };
 
+  const handleTeleportWalk = () => {
+    const target = clickedPin || activeRoute?.destination;
+    if (!target) return;
+    teleportPlayer(target.x, target.z, undefined, true);
+    setShow(false);
+  };
+
+  const activeTarget = clickedPin || activeRoute?.destination;
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl h-[88vh] rounded-2xl bg-[#0b1220] border border-slate-700 shadow-2xl flex flex-col overflow-hidden text-slate-100">
+    <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4">
+      <div className="w-full max-w-5xl h-[90vh] sm:h-[88vh] rounded-2xl bg-[#0b1220] border border-slate-700 shadow-2xl flex flex-col overflow-hidden text-slate-100">
         {/* Header */}
-        <div className="px-4 py-3 bg-[#080e1a] border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-3 sm:px-4 py-2.5 sm:py-3 bg-[#080e1a] border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <MapIcon className="w-5 h-5 text-fuchsia-400" />
             <div>
-              <h2 className="text-sm font-bold">全溫哥華開放世界導航地圖 (Vancouver City Sim)</h2>
-              <p className="text-[11px] text-slate-400">
-                涵蓋溫哥華市全境 · 滾輪或 +/- 縮放、拖曳瀏覽、單擊設導航或瞬移（未來將陸續加入公園、泳池、警局、藥房與地標圖層）
+              <h2 className="text-sm font-bold">全溫哥華開放世界地圖 (Vancouver City Sim)</h2>
+              <p className="text-[11px] text-slate-400 hidden sm:block">
+                縮放／拖曳瀏覽全城 · 點擊任意地點設定霓虹紫導航路線，或直接步行／駕車傳送
               </p>
             </div>
           </div>
@@ -710,8 +571,8 @@ export const WorldMapModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Interactive 60 FPS Canvas Map */}
-        <div ref={containerRef} className="relative flex-1 bg-[#09111f] overflow-hidden">
+        {/* Interactive 60 FPS Environment-Colored Canvas Map */}
+        <div ref={containerRef} className="relative flex-1 bg-[#1e2835] overflow-hidden">
           <canvas
             ref={canvasRef}
             onPointerDown={handlePointerDown}
@@ -724,13 +585,12 @@ export const WorldMapModal: React.FC = () => {
           />
 
           {/* Floating Zoom & Pan Toolbar */}
-          <div className="absolute right-3 top-3 z-20 flex flex-col items-center gap-1 rounded-xl bg-[#0b1220] border border-slate-700 p-1.5 shadow-xl">
+          <div className="absolute right-3 top-3 z-20 flex flex-col items-center gap-1 rounded-xl bg-[#0b1220]/95 border border-slate-700 p-1.5 shadow-xl">
             <button
               onClick={() => applyZoom(1.42)}
               disabled={zoom >= MAX_ZOOM - 0.01}
               className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white flex items-center justify-center transition"
-              title="放大地圖 (+)"
-              aria-label="放大地圖"
+              title="放大地圖"
             >
               <ZoomIn className="w-4 h-4" />
             </button>
@@ -741,8 +601,7 @@ export const WorldMapModal: React.FC = () => {
               onClick={() => applyZoom(1 / 1.42)}
               disabled={zoom <= MIN_ZOOM + 0.01}
               className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white flex items-center justify-center transition"
-              title="縮小地圖 (-)"
-              aria-label="縮小地圖"
+              title="縮小地圖"
             >
               <ZoomOut className="w-4 h-4" />
             </button>
@@ -750,107 +609,82 @@ export const WorldMapModal: React.FC = () => {
             <button
               onClick={handleCenterOnPlayer}
               className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-sky-500/30 text-sky-300 hover:text-white flex items-center justify-center transition"
-              title="置中我的車輛"
-              aria-label="置中我的車輛"
+              title="置中玩家位置"
             >
               <LocateFixed className="w-4 h-4" />
             </button>
             <button
               onClick={handleResetOverview}
               className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center transition"
-              title="全溫哥華總覽 (1.0x)"
-              aria-label="全溫哥華總覽"
+              title="全溫哥華總覽"
             >
               <Maximize className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Map Legend — Official Bikeways Categories, Traffic Lights, STOP Signs & Crosswalk Point Dots */}
-          <div className="absolute left-3 bottom-3 rounded-xl bg-[#0b1220] border border-slate-700 px-3 py-2 text-[11px] flex flex-wrap items-center gap-x-3 gap-y-1.5 shadow-lg max-w-[92%]">
+          {/* Clean Environment-Only Legend (ZERO Traffic Data!) */}
+          <div className="absolute left-3 bottom-3 rounded-xl bg-[#0b1220]/95 border border-slate-700 px-3 py-2 text-[11px] flex flex-wrap items-center gap-x-3 gap-y-1.5 shadow-lg max-w-[92%]">
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-teal-400 border border-white" /> 玩家位置
             </span>
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded bg-sky-400 border border-white" /> 我的座駕
             </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-yellow-400" /> AI 車流
+            <span className="flex items-center gap-1.5 text-sky-300">
+              <span className="w-3 h-2.5 rounded bg-[#1c6ea8] border border-[#3ea3e6]" /> 水域
             </span>
             <span className="flex items-center gap-1.5 text-emerald-300">
-              <span className="w-3.5 h-1.5 rounded bg-[#22c55e]" /> 單車徑
+              <span className="w-3 h-2.5 rounded bg-[#1f7a48] border border-[#33b56c]" /> 公園綠地
             </span>
-            <span className="flex items-center gap-1.5 text-emerald-300">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-1 ring-emerald-200" /> 交通燈
+            <span className="flex items-center gap-1.5 text-amber-200">
+              <span className="w-3 h-2.5 rounded bg-[#c9a774]" /> 沙灘
             </span>
-            <span className="flex items-center gap-1.5 text-rose-300">
-              <svg width="11" height="11" viewBox="0 0 12 12" className="shrink-0">
-                <polygon
-                  points="4,0.8 8,0.8 11.2,4 11.2,8 8,11.2 4,11.2 0.8,8 0.8,4"
-                  fill="#dc2626"
-                  stroke="#ffffff"
-                  strokeWidth="1.2"
-                />
-              </svg>
-              STOP 標誌
-            </span>
-            <span className="flex items-center gap-1.5 text-slate-100">
-              <span className="w-2.5 h-2.5 rounded-full bg-white border-2 border-sky-400" /> 斑馬線 (點位)
-            </span>
-            <span className="flex items-center gap-1.5 text-yellow-300">
-              <span className="font-bold">⊘</span> 禁止左/右轉
+            <span className="flex items-center gap-1.5 text-fuchsia-300">
+              <span className="w-3.5 h-1.5 rounded bg-[#d946ef]" /> 導航路線
             </span>
           </div>
         </div>
 
-        {/* Footer Action Bar */}
-        <div className="px-4 py-2.5 bg-[#080e1a] border-t border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-3">
-            <span className="text-slate-400">導航線顏色：</span>
-            <div className="flex items-center gap-1.5">
-              {ROUTE_COLORS.map((c) => (
-                <button
-                  key={c.hex}
-                  onClick={() => updateSettings({ routeColor: c.hex })}
-                  className={`px-2 py-1 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 ${
-                    routeColor === c.hex
-                      ? 'bg-slate-800 border-white text-white'
-                      : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: c.hex }} />
-                  {c.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
+        {/* Clean Footer Action Bar (Route Color Selector Removed — Fixed Neon Purple!) */}
+        <div className="px-4 py-2.5 bg-[#080e1a] border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-slate-300">
             {activeRoute ? (
-              <>
-                <span className="text-fuchsia-300 font-semibold flex items-center gap-1.5">
-                  <Navigation className="w-3.5 h-3.5" />
-                  {activeRoute.nextTurnHint}（共 {activeRoute.totalDistanceMeters}m）
-                </span>
-                <button
-                  onClick={handleTeleportToPin}
-                  className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold flex items-center gap-1"
-                >
-                  <Crosshair className="w-3.5 h-3.5" /> 傳送至此點
-                </button>
-                <button
-                  onClick={() => {
-                    clearRoute();
-                    setClickedPin(null);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 flex items-center gap-1"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> 清除路線
-                </button>
-              </>
+              <span className="text-fuchsia-300 font-semibold flex items-center gap-1.5">
+                <Navigation className="w-3.5 h-3.5" />
+                {activeRoute.nextTurnHint}（約 {activeRoute.totalDistanceMeters}m）
+              </span>
             ) : (
-              <span className="text-slate-400">滾輪縮放、拖曳全溫哥華市，單擊道路建立彩色路線或傳送</span>
+              <span className="text-slate-400">
+                點擊地圖任意位置（公園、海灘或道路）建立導航路線或傳送
+              </span>
             )}
           </div>
+
+          {activeTarget && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                onClick={handleTeleportWalk}
+                className="px-3 py-1.5 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 font-bold flex items-center gap-1"
+              >
+                <Footprints className="w-3.5 h-3.5" /> 步行傳送至此
+              </button>
+              <button
+                onClick={handleTeleportDrive}
+                className="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold flex items-center gap-1"
+              >
+                <Car className="w-3.5 h-3.5" /> 駕車傳送至路面
+              </button>
+              <button
+                onClick={() => {
+                  clearRoute();
+                  setClickedPin(null);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> 清除
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

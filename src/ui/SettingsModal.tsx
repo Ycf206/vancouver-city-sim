@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Clock,
   CloudRain,
   Eye,
   Gamepad2,
@@ -8,12 +9,14 @@ import {
   RotateCcw,
   Settings,
   Sliders,
+  Smartphone,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { useGameStore } from '../store/useGameStore';
-import { DrivingCameraMode, OnFootCameraMode } from '../types/player';
+import { DrivingCameraMode, OnFootCameraMode, TouchControlsMode } from '../types/player';
+import { TimeMode } from '../world/utils/dayNightCycle';
 
 type SettingsTab = 'controls' | 'physics' | 'seat_mirrors' | 'keys';
 
@@ -21,6 +24,7 @@ export const SettingsModal: React.FC = () => {
   const show = useGameStore((s) => s.showSettingsModal);
   const setShow = useGameStore((s) => s.setShowSettingsModal);
   const settings = useGameStore((s) => s.settings);
+  const dayNight = useGameStore((s) => s.dayNight);
   const updateSettings = useGameStore((s) => s.updateSettings);
   const resetSettings = useGameStore((s) => s.resetSettings);
 
@@ -44,14 +48,14 @@ export const SettingsModal: React.FC = () => {
   if (!show) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
       <div className="w-full max-w-2xl max-h-[88vh] rounded-2xl bg-slate-900 border border-slate-700 shadow-2xl flex flex-col overflow-hidden text-slate-100">
         {/* Header */}
-        <div className="px-5 py-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+        <div className="px-4 sm:px-5 py-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Settings className="w-5 h-5 text-teal-400" />
             <div>
-              <h2 className="text-sm font-bold">系統設定中心 (Vancouver City Sim Settings)</h2>
+              <h2 className="text-sm font-bold">系統設定中心 (Vancouver City Sim)</h2>
               <p className="text-[11px] text-slate-400">所有設定會自動儲存於瀏覽器本地</p>
             </div>
           </div>
@@ -72,17 +76,17 @@ export const SettingsModal: React.FC = () => {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="px-5 pt-3 bg-slate-900/90 border-b border-slate-800 flex items-center gap-2">
+        <div className="px-4 sm:px-5 pt-3 bg-slate-900/90 border-b border-slate-800 flex items-center gap-1.5 sm:gap-2 overflow-x-auto">
           {([
-            ['controls', '操控與視角', Gamepad2],
-            ['physics', '地形物理與路面', Mountain],
+            ['controls', '操控與觸控', Gamepad2],
+            ['physics', '時間光暗與地形', Mountain],
             ['seat_mirrors', '車內座椅與後視鏡', Sliders],
             ['keys', '快捷鍵總覽', Keyboard],
           ] as const).map(([id, label, Icon]) => (
             <button
               key={id}
               onClick={() => setTab(id)}
-              className={`px-3 py-2 text-xs font-semibold border-b-2 flex items-center gap-1.5 transition ${
+              className={`px-3 py-2 text-xs font-semibold border-b-2 flex items-center gap-1.5 transition whitespace-nowrap ${
                 tab === id
                   ? 'border-teal-400 text-teal-300'
                   : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -95,40 +99,32 @@ export const SettingsModal: React.FC = () => {
         </div>
 
         {/* Body */}
-        <div className="p-5 overflow-y-auto space-y-5 flex-1">
+        <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
           {tab === 'controls' && (
             <>
+              {/* Mobile / Touch Virtual Controls Setting */}
               <div className="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800">
-                <div className="text-xs font-semibold text-slate-200 mb-2">
-                  車輛駕駛操控方案（下車步行一律為 WASD + Shift 奔跑 + Space 跳躍）
+                <div className="text-xs font-semibold text-teal-300 flex items-center gap-1.5 mb-2">
+                  <Smartphone className="w-4 h-4" /> 手機／平板虛擬觸控介面
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    onClick={() => updateSettings({ drivingControlScheme: 'real_pedals' })}
-                    className={`p-2.5 rounded-lg text-left border transition ${
-                      settings.drivingControlScheme === 'real_pedals'
-                        ? 'bg-teal-500/20 border-teal-400 text-teal-100'
-                        : 'bg-slate-900 border-slate-700 text-slate-400'
-                    }`}
-                  >
-                    <div className="text-xs font-bold">真實踏板模式（原版）</div>
-                    <div className="text-[10.5px] opacity-80 mt-0.5">
-                      Shift 油門 · Space 腳掣煞車 · A/D 轉向
-                    </div>
-                  </button>
-                  <button
-                    onClick={() => updateSettings({ drivingControlScheme: 'wasd' })}
-                    className={`p-2.5 rounded-lg text-left border transition ${
-                      settings.drivingControlScheme === 'wasd'
-                        ? 'bg-sky-500/20 border-sky-400 text-sky-100'
-                        : 'bg-slate-900 border-slate-700 text-slate-400'
-                    }`}
-                  >
-                    <div className="text-xs font-bold">GTA 經典 WASD 模式</div>
-                    <div className="text-[10.5px] opacity-80 mt-0.5">
-                      W 加速 · S 煞車/倒車 · A/D 轉向 · Space 急煞
-                    </div>
-                  </button>
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    ['auto', '自動偵測（推薦）'],
+                    ['always', '總是顯示觸控鍵'],
+                    ['off', '關閉（純鍵鼠）'],
+                  ] as Array<[TouchControlsMode, string]>).map(([modeId, label]) => (
+                    <button
+                      key={modeId}
+                      onClick={() => updateSettings({ touchControlsMode: modeId })}
+                      className={`py-2 px-2 rounded-lg text-xs font-semibold border transition ${
+                        settings.touchControlsMode === modeId
+                          ? 'bg-teal-500/20 border-teal-400 text-teal-100'
+                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -151,7 +147,7 @@ export const SettingsModal: React.FC = () => {
 
                 <div className="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800">
                   <div className="flex justify-between text-xs mb-2">
-                    <span className="font-semibold text-slate-200">滑鼠視角靈敏度</span>
+                    <span className="font-semibold text-slate-200">滑鼠／觸控視角靈敏度</span>
                     <span className="font-mono text-sky-400">{settings.mouseLookSensitivity.toFixed(2)}x</span>
                   </div>
                   <input
@@ -210,7 +206,7 @@ export const SettingsModal: React.FC = () => {
                 </div>
 
                 <div className="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800 space-y-2">
-                  <div className="text-xs font-semibold text-slate-200">視角模式 & 音效</div>
+                  <div className="text-xs font-semibold text-slate-200">預設視角 & 音效</div>
                   <div className="flex items-center gap-2">
                     <select
                       value={drivingCameraMode}
@@ -218,7 +214,7 @@ export const SettingsModal: React.FC = () => {
                       className="flex-1 px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
                     >
                       <option value="chase">開車：第三人稱 (GTA)</option>
-                      <option value="cockpit">開車：駕駛艙第一人稱</option>
+                      <option value="cockpit">開車：駕駛艙</option>
                       <option value="topdown">開車：高空俯視</option>
                     </select>
                     <select
@@ -248,6 +244,54 @@ export const SettingsModal: React.FC = () => {
 
           {tab === 'physics' && (
             <div className="space-y-4">
+              {/* Real-Time Day/Night Cycle Settings */}
+              <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                    <Clock className="w-4 h-4" /> 真實時間光暗系統
+                  </div>
+                  <span className="text-xs font-mono text-white px-2 py-0.5 rounded bg-slate-800">
+                    {dayNight.clockText} · {dayNight.phaseLabelZh}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {([
+                    ['realtime_local', '跟隨本機現實時間'],
+                    ['realtime_vancouver', '溫哥華現實時間'],
+                    ['custom', '手動預覽時段'],
+                  ] as Array<[TimeMode, string]>).map(([id, label]) => (
+                    <button
+                      key={id}
+                      onClick={() => updateSettings({ timeMode: id })}
+                      className={`py-2 px-2 rounded-lg text-xs font-semibold border transition ${
+                        settings.timeMode === id
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {settings.timeMode === 'custom' && (
+                  <div>
+                    <div className="flex justify-between text-xs mb-1">
+                      <span className="text-slate-300">預覽時間（24 小時制）</span>
+                      <span className="font-mono text-amber-300">{dayNight.clockText}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={23.9}
+                      step={0.25}
+                      value={settings.customHour}
+                      onChange={(e) => updateSettings({ customHour: parseFloat(e.target.value) })}
+                      className="w-full accent-amber-400"
+                    />
+                  </div>
+                )}
+              </div>
+
               <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 space-y-3">
                 <div className="flex items-center justify-between">
                   <div>
@@ -291,7 +335,7 @@ export const SettingsModal: React.FC = () => {
 
               <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800">
                 <div className="text-xs font-bold text-sky-300 flex items-center gap-1.5 mb-2">
-                  <CloudRain className="w-4 h-4" /> 路面抓地力模擬 (Road Friction)
+                  <CloudRain className="w-4 h-4" /> 路面抓地力模擬
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
@@ -367,7 +411,7 @@ export const SettingsModal: React.FC = () => {
               <div className="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
-                    <Eye className="w-3.5 h-3.5" /> 駕駛模式三面即時後視鏡（下車自動隱藏）
+                    <Eye className="w-3.5 h-3.5" /> 駕駛模式三面即時後視鏡
                   </span>
                   <div className="flex items-center gap-2">
                     <button
@@ -428,32 +472,28 @@ export const SettingsModal: React.FC = () => {
             <div className="space-y-3 text-xs">
               <div className="bg-slate-950/60 p-4 rounded-xl border border-teal-500/30 grid grid-cols-2 gap-y-2 gap-x-4">
                 <div className="col-span-2 text-teal-300 font-bold pb-1 border-b border-slate-800">
-                  🚶 通用與下車探索 (GTA On-Foot)
+                  🚶 步行探索與通用互動 (PC & Mobile)
                 </div>
-                <span className="text-slate-400">下車探索 / 靠近座駕上車</span>
-                <span className="font-mono text-teal-300 font-bold">F</span>
-                <span className="text-slate-400">步行移動（依鏡頭方向）</span>
-                <span className="font-mono text-white font-semibold">W / A / S / D 或 方向鍵</span>
-                <span className="text-slate-400">奔跑 / 跳躍</span>
-                <span className="font-mono text-emerald-300 font-bold">Shift 奔跑 · Space 跳躍</span>
+                <span className="text-slate-400">通用互動鍵（上下車／未來 ATM、購物等）</span>
+                <span className="font-mono text-teal-300 font-bold">F（手機：互動 F 鈕）</span>
+                <span className="text-slate-400">地面自由行走（依鏡頭方向）</span>
+                <span className="font-mono text-white font-semibold">W / A / S / D（手機：左搖桿）</span>
+                <span className="text-slate-400">跑步衝刺（消耗體力值）／跳躍</span>
+                <span className="font-mono text-sky-300 font-bold">Shift 跑步 · Space 跳躍</span>
                 <span className="text-slate-400">360° 旋轉視角</span>
-                <span className="font-mono text-white">滑鼠拖曳 或 Q / E</span>
-                <span className="text-slate-400">步行時呼叫座駕到附近路面</span>
+                <span className="font-mono text-white">滑鼠／單指拖曳畫面 或 Q / E</span>
+                <span className="text-slate-400">呼叫個人座駕到附近路面</span>
                 <span className="font-mono text-sky-300 font-bold">G</span>
-                <span className="text-slate-400">切換視角 / 開關大地圖 / 重設起點</span>
+                <span className="text-slate-400">切換視角 / 全城大地圖 / 重設起點</span>
                 <span className="font-mono text-fuchsia-300 font-bold">V (視角) · Tab (地圖) · R (起點)</span>
               </div>
 
               <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 grid grid-cols-2 gap-y-2 gap-x-4">
                 <div className="col-span-2 text-sky-300 font-bold pb-1 border-b border-slate-800">
-                  🚗 車輛駕駛控制
+                  🚗 車輛駕駛控制（維持原版踏板操作）
                 </div>
-                <span className="text-slate-400">油門 / 煞車</span>
-                <span className="font-mono text-emerald-300 font-bold">
-                  {settings.drivingControlScheme === 'wasd'
-                    ? 'W 油門 · S 煞車/倒車'
-                    : 'Shift 油門 · Space 腳掣'}
-                </span>
+                <span className="text-slate-400">油門 / 腳掣煞車</span>
+                <span className="font-mono text-emerald-300 font-bold">Shift 油門 · Space 煞車</span>
                 <span className="text-slate-400">左右轉向 / 手掣</span>
                 <span className="font-mono text-white font-semibold">A / D 轉向 · B 手掣</span>
                 <span className="text-slate-400">指揮燈 / 死火燈</span>

@@ -3,14 +3,16 @@ import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import { CuboidCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import { liveWorldRefs, useGameStore } from '../store/useGameStore';
+import { liveTouchInput } from './inputState';
 import { queryBridgeDeckSurface, queryRoadSemantics } from '../world/road/roadGeometry';
-import { AutoGear, ManualGear } from '../types/player';
+import { ActiveInteractionPrompt, AutoGear, ManualGear } from '../types/player';
 import { degToRad, metersToLatLng } from '../world/utils/geoProjection';
 import { getTerrainSlope } from '../world/utils/terrain';
 import { getMapSpatialIndex } from '../world/utils/spatialIndex';
 import { isInsideCityOfVancouver } from '../world/utils/vancouverBoundary';
 import {
   findVancouverParkAtLatLng,
+  isPointInParkOrBeach,
   isPointInVancouverWater,
 } from '../world/data/vancouverWaterParks';
 import { queryLoadedBuildingAABBs } from '../world/environment/Buildings3D';
@@ -31,10 +33,16 @@ const MANUAL_GEAR_MAX_KMH: Record<ManualGear, number> = {
   '5': 145,
 };
 
-const WALK_SPEED_MS = 3.5;
-const SPRINT_SPEED_MS = 7.6;
+const WALK_SPEED_MS = 3.6;
+const SPRINT_SPEED_MS = 7.7;
 const JUMP_IMPULSE_MS = 5.6;
 const FOOT_GRAVITY = 16.5;
+
+// Stamina tuning (100 max)
+const STAMINA_DRAIN_PER_SEC = 19.0;
+const STAMINA_REGEN_IDLE_PER_SEC = 16.5;
+const STAMINA_REGEN_WALK_PER_SEC = 8.5;
+const STAMINA_RECOVER_THRESHOLD = 22;
 
 function lerpAngle(current: number, target: number, alpha: number): number {
   let diff = target - current;
@@ -181,6 +189,7 @@ export const PlayerController: React.FC = () => {
   const rightTurnIndRef = useRef<THREE.MeshStandardMaterial>(null);
   const brakeLightLRef = useRef<THREE.MeshStandardMaterial>(null);
   const brakeLightRRef = useRef<THREE.MeshStandardMaterial>(null);
+  const headLightBeamRef = useRef<THREE.PointLight>(null);
   const carBeaconRef = useRef<THREE.Mesh>(null);
 
   const controlMode = useGameStore((s) => s.controlMode);
@@ -193,12 +202,10 @@ export const PlayerController: React.FC = () => {
     dragging: false,
     lastX: 0,
     lastY: 0,
-    // Driving spring-back look
     driveTargetYaw: 0,
     driveTargetPitch: 0,
     driveCurrentYaw: 0,
     driveCurrentPitch: 0,
-    // On-foot persistent 360° GTA orbit look
     footOrbitYaw: activeMap.spawn.rotationY,
     footOrbitPitch: 0.16,
   });
@@ -229,6 +236,7 @@ export const PlayerController: React.FC = () => {
     bridgeLift: 0,
     snapCameraNextFrame: true,
     lastCamSig: '',
+    lastInteractId: '',
   });
 
   const footPhysRef = useRef({
@@ -243,13 +251,14 @@ export const PlayerController: React.FC = () => {
     lastFootstepPhase: 0,
     moveSpeed: 0,
     isSprinting: false,
+    stamina: 100,
+    staminaExhausted: false,
     nearShoreline: false,
     jumpWasDown: false,
     lastSlopePercent: 0,
     lastElevation: 0,
   });
 
-  // Apply dynamic FOV from Settings
   useEffect(() => {
     if (camera instanceof THREE.PerspectiveCamera) {
       camera.fov = settings.cameraFov;
@@ -310,7 +319,7 @@ export const PlayerController: React.FC = () => {
     };
   }, [mirrorRig]);
 
-  // Unified Keyboard & Mouse Input (Context-Aware Driving <-> On-Foot GTA Controls!)
+  // Unified Keyboard & Pointer Input (Preserves original driving controls; WASD + Shift Sprint + F Interact on foot!)
   useEffect(() => {
     const isTypingInInput = (target: EventTarget | null) => {
       if (!(target instanceof HTMLElement)) return false;
@@ -333,9 +342,8 @@ export const PlayerController: React.FC = () => {
         store.setShowWorldMapModal(!store.showWorldMapModal);
         return;
       } else if (code === 'KeyF') {
-        // Universal GTA Enter / Exit Vehicle Key!
-        if (store.controlMode === 'driving') store.exitVehicle();
-        else store.enterVehicle();
+        // Universal F Interaction Key (Enter/Exit Vehicle now; future ATM / Shop / Pharmacy / Pool!)
+        store.triggerInteraction();
         return;
       } else if (code === 'KeyV') {
         store.cycleActiveCameraMode();
@@ -352,7 +360,7 @@ export const PlayerController: React.FC = () => {
         return;
       }
 
-      // Driving-specific hotkeys
+      // Driving-specific hotkeys (preserved 100%!)
       if (code === 'KeyQ' || code === 'BracketLeft') {
         store.setTurnSignal('left');
       } else if (code === 'KeyE' || code === 'BracketRight') {
@@ -405,18 +413,23 @@ export const PlayerController: React.FC = () => {
       keysRef.current[e.code] = false;
     };
 
+    // Mouse & single-finger Touch-Drag Camera Look directly on the WebGL Canvas!
     const dom = gl.domElement;
+    let activePointerId: number | null = null;
+
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button === 0 || e.button === 2) {
-        mouseLookRef.current.dragging = true;
-        mouseLookRef.current.lastX = e.clientX;
-        mouseLookRef.current.lastY = e.clientY;
-      }
+      if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
+      if (activePointerId !== null) return;
+      activePointerId = e.pointerId;
+      mouseLookRef.current.dragging = true;
+      mouseLookRef.current.lastX = e.clientX;
+      mouseLookRef.current.lastY = e.clientY;
     };
+
     const onPointerMove = (e: PointerEvent) => {
-      if (!mouseLookRef.current.dragging) return;
+      if (!mouseLookRef.current.dragging || e.pointerId !== activePointerId) return;
       const store = useGameStore.getState();
-      const sens = store.settings.mouseLookSensitivity;
+      const sens = store.settings.mouseLookSensitivity * (e.pointerType === 'touch' ? 1.25 : 1.0);
       const dx = e.clientX - mouseLookRef.current.lastX;
       const dy = e.clientY - mouseLookRef.current.lastY;
       mouseLookRef.current.lastX = e.clientX;
@@ -442,12 +455,15 @@ export const PlayerController: React.FC = () => {
         );
       }
     };
-    const onPointerUp = () => {
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerId !== activePointerId) return;
+      activePointerId = null;
       mouseLookRef.current.dragging = false;
-      // Only snap back in driving cockpit/chase look; on-foot orbit stays where you turned!
       mouseLookRef.current.driveTargetYaw = 0;
       mouseLookRef.current.driveTargetPitch = 0;
     };
+
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
 
     window.addEventListener('keydown', onKeyDown);
@@ -455,6 +471,7 @@ export const PlayerController: React.FC = () => {
     dom.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
     dom.addEventListener('contextmenu', onContextMenu);
 
     return () => {
@@ -463,6 +480,7 @@ export const PlayerController: React.FC = () => {
       dom.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
       dom.removeEventListener('contextmenu', onContextMenu);
     };
   }, [gl]);
@@ -474,7 +492,7 @@ export const PlayerController: React.FC = () => {
   const camSmoothPos = useMemo(() => new THREE.Vector3(), []);
   const camSmoothLook = useMemo(() => new THREE.Vector3(), []);
 
-  // PHASE 1 (priority -1): Vehicle physics (active when driving, parked lock when on foot) + On-Foot Character Controller!
+  // PHASE 1 (priority -1): Vehicle physics + On-Foot Exploration (with Stamina & exact ground-surface contact!)
   useFrame((_state, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const rb = rbRef.current;
@@ -486,6 +504,27 @@ export const PlayerController: React.FC = () => {
     const fPhys = footPhysRef.current;
     const st = store.settings;
     const slopeMult = st.enableHills ? st.slopeIntensity : 0;
+    const spatial = getMapSpatialIndex(store.activeMap);
+
+    // Apply any queued touch camera drag delta
+    if (liveTouchInput.cameraDeltaYaw !== 0 || liveTouchInput.cameraDeltaPitch !== 0) {
+      if (store.controlMode === 'on_foot') {
+        mouseLookRef.current.footOrbitYaw += liveTouchInput.cameraDeltaYaw;
+        mouseLookRef.current.footOrbitPitch = THREE.MathUtils.clamp(
+          mouseLookRef.current.footOrbitPitch + liveTouchInput.cameraDeltaPitch,
+          -0.48,
+          0.78
+        );
+      } else {
+        mouseLookRef.current.driveTargetYaw = THREE.MathUtils.clamp(
+          mouseLookRef.current.driveTargetYaw + liveTouchInput.cameraDeltaYaw,
+          -2.75,
+          2.75
+        );
+      }
+      liveTouchInput.cameraDeltaYaw = 0;
+      liveTouchInput.cameraDeltaPitch = 0;
+    }
 
     // Handle pending vehicle spawn / teleport / call-vehicle
     if (liveWorldRefs.pendingVehicleReset) {
@@ -494,7 +533,7 @@ export const PlayerController: React.FC = () => {
       const elev = getTerrainSlope(rst.x, rst.z, slopeMult).height;
       let initLift = 0;
       if (store.activeMap.roads.length > 0) {
-        const nearGround = getMapSpatialIndex(store.activeMap).isPointOnAnyRoad(rst.x, rst.z, 1.5);
+        const nearGround = spatial.isPointOnAnyRoad(rst.x, rst.z, 1.5);
         if (!nearGround) {
           const brHit = queryBridgeDeckSurface(rst.x, rst.z, 6.2, store.activeMap);
           if (brHit.onBridge) initLift = brHit.lift;
@@ -522,7 +561,7 @@ export const PlayerController: React.FC = () => {
       }
     }
 
-    // Handle pending On-Foot spawn right beside driver's door (nudged safely outside any building!)
+    // Handle pending On-Foot spawn right beside driver's door or exact ground teleport
     if (liveWorldRefs.pendingOnFootSpawn) {
       const sp = liveWorldRefs.pendingOnFootSpawn;
       liveWorldRefs.pendingOnFootSpawn = null;
@@ -536,10 +575,21 @@ export const PlayerController: React.FC = () => {
         liveWorldRefs.vehicleRotY
       );
       const elev = getTerrainSlope(safeFromCar.x, safeFromCar.z, slopeMult).height;
+      const onRoadOrSw = spatial.isPointOnAnyRoad(safeFromCar.x, safeFromCar.z, 2.2);
+      const spGps = metersToLatLng({ x: safeFromCar.x, z: safeFromCar.z }, store.activeMap.origin);
+      const surfOffset =
+        sp.bridgeLift > 0.1
+          ? sp.bridgeLift + 0.1
+          : onRoadOrSw
+            ? 0.13
+            : isPointInParkOrBeach(spGps.lat, spGps.lng)
+              ? -0.32
+              : -0.45;
+
       fPhys.x = safeFromCar.x;
       fPhys.z = safeFromCar.z;
       fPhys.bridgeLift = sp.bridgeLift;
-      fPhys.y = elev + sp.bridgeLift + 0.12;
+      fPhys.y = elev + surfOffset;
       fPhys.rotY = sp.rotationY;
       fPhys.vy = 0;
       fPhys.grounded = true;
@@ -549,7 +599,7 @@ export const PlayerController: React.FC = () => {
       vPhys.snapCameraNextFrame = true;
     }
 
-    // ─── VEHICLE PHYSICS (Active when driving; stationary parked body when on foot!) ───
+    // ─── VEHICLE PHYSICS ───
     const q = rb.rotation();
     tmpQuat.set(q.x, q.y, q.z, q.w);
     tmpEuler.setFromQuaternion(tmpQuat, 'YXZ');
@@ -583,6 +633,12 @@ export const PlayerController: React.FC = () => {
     const carVy = THREE.MathUtils.clamp((desiredCarY - carPos.y) * 20, -14, 14);
 
     if (store.controlMode === 'driving') {
+      // Regenerate player stamina smoothly while resting inside the vehicle
+      if (fPhys.stamina < 100) {
+        fPhys.stamina = Math.min(100, fPhys.stamina + STAMINA_REGEN_IDLE_PER_SEC * dt);
+        if (fPhys.stamina >= STAMINA_RECOVER_THRESHOLD) fPhys.staminaExhausted = false;
+      }
+
       const fx = -Math.sin(vPhys.rotY);
       const fz = -Math.cos(vPhys.rotY);
       const rx = Math.cos(vPhys.rotY);
@@ -617,24 +673,15 @@ export const PlayerController: React.FC = () => {
       vPhys.lastSlopePercent = Math.round(forwardGrade * 1000) / 10;
       vPhys.lastElevation = Math.round((carTerrain.seaLevelMeters + vPhys.bridgeLift) * 10) / 10;
 
+      // PRESERVED DRIVING CONTROLS: Shift = Gas Pedal, Spacebar = Foot Brake, A/D (←/→) = Steer, Ctrl = Clutch (+ Mobile Touch Pedals!)
       const t = store.telemetry;
-      const useWasd = st.drivingControlScheme === 'wasd';
-      const rawThrottle = useWasd
-        ? keys['KeyW'] || keys['ArrowUp']
-          ? 1
-          : 0
-        : keys['ShiftLeft'] || keys['ShiftRight']
-          ? 1
-          : 0;
-      const rawBrake = useWasd
-        ? keys['KeyS'] || keys['ArrowDown'] || keys['Space']
-          ? 1
-          : 0
-        : keys['Space']
-          ? 1
-          : 0;
-      const steerLeft = keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0;
-      const steerRight = keys['KeyD'] || keys['ArrowRight'] ? 1 : 0;
+      const kbThrottle = keys['ShiftLeft'] || keys['ShiftRight'] ? 1 : 0;
+      const kbBrake = keys['Space'] ? 1 : 0;
+      const kbSteerLeft = keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0;
+      const kbSteerRight = keys['KeyD'] || keys['ArrowRight'] ? 1 : 0;
+      const rawThrottle = Math.max(kbThrottle, liveTouchInput.throttle);
+      const rawBrake = Math.max(kbBrake, liveTouchInput.brake);
+      const steerInput = THREE.MathUtils.clamp(kbSteerLeft - kbSteerRight + liveTouchInput.steer, -1, 1);
       const clutch = keys['ControlLeft'] || keys['ControlRight'] ? 1 : 0;
       if (rawThrottle > 0 || rawBrake > 0) vPhys.userEngaged = true;
 
@@ -649,7 +696,6 @@ export const PlayerController: React.FC = () => {
         1 - Math.exp(-10.5 * dt)
       );
 
-      const steerInput = steerLeft - steerRight;
       const speedKmhAbs = Math.abs(vPhys.speedMs) * 3.6;
       const maxSteerAtSpeed = THREE.MathUtils.lerp(
         MAX_STEER,
@@ -659,7 +705,7 @@ export const PlayerController: React.FC = () => {
       const baseSteerRate =
         THREE.MathUtils.lerp(1.55, 0.72, Math.min(1, speedKmhAbs / 55)) * st.steeringSensitivity;
 
-      if (steerInput !== 0) {
+      if (Math.abs(steerInput) > 0.02) {
         vPhys.steerHoldTime = Math.min(0.45, vPhys.steerHoldTime + dt);
         const expoGain = 0.42 + (vPhys.steerHoldTime / 0.45) * 0.76;
         vPhys.steering = THREE.MathUtils.clamp(
@@ -712,21 +758,12 @@ export const PlayerController: React.FC = () => {
           }
 
           if (vPhys.brakeSmooth > 0.05) {
-            if (useWasd && vPhys.speedMs <= 0.15 && !keys['Space']) {
-              // GTA-style S reverses cleanly from standstill in WASD mode!
-              vPhys.speedMs = THREE.MathUtils.clamp(
-                vPhys.speedMs - 3.6 * gripFactor * vPhys.brakeSmooth * dt,
-                -6.5,
-                0.15
-              );
-            } else {
-              const bDec = 11.4 * gripFactor * vPhys.brakeSmooth * dt;
-              if (Math.abs(vPhys.speedMs) <= bDec) vPhys.speedMs = 0;
-              else vPhys.speedMs -= Math.sign(vPhys.speedMs) * bDec;
-            }
+            const bDec = 11.4 * gripFactor * vPhys.brakeSmooth * dt;
+            if (Math.abs(vPhys.speedMs) <= bDec) vPhys.speedMs = 0;
+            else vPhys.speedMs -= Math.sign(vPhys.speedMs) * bDec;
           } else {
             const netAccel = driveAccel + gravitySlopeAccel + passiveDrag;
-            vPhys.speedMs = THREE.MathUtils.clamp(vPhys.speedMs + netAccel * dt, -6.5, 25);
+            vPhys.speedMs = THREE.MathUtils.clamp(vPhys.speedMs + netAccel * dt, -1.2, 25);
           }
           vPhys.rpm = Math.min(6200, 880 + Math.abs(vPhys.speedMs) * 190 + vPhys.throttleSmooth * 1350);
         } else if (gear === 'R') {
@@ -820,7 +857,6 @@ export const PlayerController: React.FC = () => {
       if (store.activeMap.roads.length > 0) {
         const nextX = carPos.x + vx * dt;
         const nextZ = carPos.z + vz * dt;
-        const spatial = getMapSpatialIndex(store.activeMap);
         const surf = spatial.findNearestDrivableSurface(nextX, nextZ, 0.78, vPhys.bridgeLift);
         if (!surf.insideRoad) {
           const outVel = -(vx * surf.inwardX + vz * surf.inwardZ);
@@ -906,7 +942,7 @@ export const PlayerController: React.FC = () => {
               vx += nx * Math.max(2.2, pen * 14);
               vz += nz * Math.max(2.2, pen * 14);
               vPhys.speedMs = -Math.sign(vPhys.speedMs || 1) * Math.min(1.5, Math.abs(vPhys.speedMs) * 0.22);
-              hitSolidLabel = '溫哥華建築物';
+              hitSolidLabel = '建築物';
               break;
             }
           }
@@ -945,7 +981,7 @@ export const PlayerController: React.FC = () => {
                   vx += nx * Math.max(2.0, pen * 12);
                   vz += nz * Math.max(2.0, pen * 12);
                   vPhys.speedMs = -Math.sign(vPhys.speedMs || 1) * Math.min(1.6, Math.abs(vPhys.speedMs) * 0.25);
-                  hitSolidLabel = 'AI 車輛';
+                  hitSolidLabel = '路上車輛';
                   break;
                 }
               }
@@ -1003,7 +1039,7 @@ export const PlayerController: React.FC = () => {
       rb.setLinvel({ x: vx, y: carVy, z: vz }, true);
       rb.setAngvel({ x: 0, y: angularVelY, z: 0 }, true);
     } else {
-      // Parked vehicle stays anchored cleanly in place while player explores on foot!
+      // Parked vehicle stays anchored cleanly while player walks anywhere on Vancouver's ground!
       vPhys.speedMs = 0;
       vPhys.throttleSmooth = 0;
       vPhys.brakeSmooth = 0;
@@ -1011,18 +1047,20 @@ export const PlayerController: React.FC = () => {
       rb.setLinvel({ x: 0, y: carVy, z: 0 }, true);
       rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
 
-      // ─── GTA ON-FOOT FREE EXPLORATION PHYSICS ───
-      // Allow Q/E gentle camera yaw turning for trackpad users in addition to mouse drag!
+      // ─── GTA ON-FOOT FREE EXPLORATION (Desktop WASD + Mobile Analog Joystick + Shift Sprint w/ Stamina!) ───
       const camTurnKeys = (keys['KeyQ'] ? 1 : 0) - (keys['KeyE'] ? 1 : 0);
       if (camTurnKeys !== 0) {
         mouseLookRef.current.footOrbitYaw += camTurnKeys * 2.0 * dt;
       }
 
       const orbitYaw = mouseLookRef.current.footOrbitYaw;
-      const moveFwd = (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
-      const moveRight = (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0) - (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0);
-      const sprint = Boolean(keys['ShiftLeft'] || keys['ShiftRight']);
-      const jumpDown = Boolean(keys['Space']);
+      const kbFwd = (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
+      const kbRight = (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0) - (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0);
+      const moveFwd = THREE.MathUtils.clamp(kbFwd + liveTouchInput.moveY, -1, 1);
+      const moveRight = THREE.MathUtils.clamp(kbRight + liveTouchInput.moveX, -1, 1);
+
+      const jumpDown = Boolean(keys['Space']) || liveTouchInput.jumpQueued;
+      if (liveTouchInput.jumpQueued) liveTouchInput.jumpQueued = false;
 
       const camFwdX = -Math.sin(orbitYaw);
       const camFwdZ = -Math.cos(orbitYaw);
@@ -1031,12 +1069,37 @@ export const PlayerController: React.FC = () => {
 
       let wishX = camFwdX * moveFwd + camRightX * moveRight;
       let wishZ = camFwdZ * moveFwd + camRightZ * moveRight;
-      const wishMag = Math.hypot(wishX, wishZ);
-      const targetSpeed = wishMag > 0.01 ? (sprint ? SPRINT_SPEED_MS : WALK_SPEED_MS) : 0;
+      const rawWishMag = Math.hypot(wishX, wishZ);
+      const inputMagnitude = Math.min(1, rawWishMag);
+      const isMovingIntent = inputMagnitude > 0.06;
 
-      if (wishMag > 0.01) {
-        wishX /= wishMag;
-        wishZ /= wishMag;
+      // Shift (Desktop) or Touch Sprint hold button -> Sprint WITH Stamina consumption & recovery!
+      const sprintRequested =
+        Boolean(keys['ShiftLeft'] || keys['ShiftRight']) || liveTouchInput.sprint;
+      const canSprint = !fPhys.staminaExhausted && fPhys.stamina > 0.5;
+      const activeSprint = isMovingIntent && sprintRequested && canSprint;
+
+      if (activeSprint) {
+        fPhys.stamina = Math.max(0, fPhys.stamina - STAMINA_DRAIN_PER_SEC * dt);
+        if (fPhys.stamina <= 0.1) {
+          fPhys.stamina = 0;
+          fPhys.staminaExhausted = true;
+        }
+      } else {
+        const regenRate = isMovingIntent ? STAMINA_REGEN_WALK_PER_SEC : STAMINA_REGEN_IDLE_PER_SEC;
+        fPhys.stamina = Math.min(100, fPhys.stamina + regenRate * dt);
+        if (fPhys.staminaExhausted && fPhys.stamina >= STAMINA_RECOVER_THRESHOLD) {
+          fPhys.staminaExhausted = false;
+        }
+      }
+
+      const targetSpeed = isMovingIntent
+        ? (activeSprint ? SPRINT_SPEED_MS : WALK_SPEED_MS) * Math.max(0.35, inputMagnitude)
+        : 0;
+
+      if (isMovingIntent) {
+        wishX /= rawWishMag;
+        wishZ /= rawWishMag;
         const desiredRotY = Math.atan2(-wishX, -wishZ);
         fPhys.rotY = lerpAngle(fPhys.rotY, desiredRotY, 1 - Math.exp(-14 * dt));
       } else if (store.onFootCameraMode === 'first_person') {
@@ -1044,10 +1107,10 @@ export const PlayerController: React.FC = () => {
       }
 
       fPhys.moveSpeed = THREE.MathUtils.lerp(fPhys.moveSpeed, targetSpeed, 1 - Math.exp(-16 * dt));
-      fPhys.isSprinting = sprint && fPhys.moveSpeed > WALK_SPEED_MS + 0.8;
+      fPhys.isSprinting = activeSprint && fPhys.moveSpeed > WALK_SPEED_MS + 0.6;
 
-      let nextX = fPhys.x + wishX * fPhys.moveSpeed * dt;
-      let nextZ = fPhys.z + wishZ * fPhys.moveSpeed * dt;
+      let nextX = fPhys.x + (isMovingIntent ? wishX : 0) * fPhys.moveSpeed * dt;
+      let nextZ = fPhys.z + (isMovingIntent ? wishZ : 0) * fPhys.moveSpeed * dt;
 
       // Elevation & bridge deck tracking on foot
       const footBridge =
@@ -1063,7 +1126,7 @@ export const PlayerController: React.FC = () => {
         fPhys.bridgeLift = 0;
       }
 
-      // Soft shoreline & City of Vancouver boundary guard (skipped while walking across high bridges over False Creek!)
+      // Soft shoreline & City of Vancouver boundary guard (bridges span cleanly over water!)
       const nextLatLng = metersToLatLng({ x: nextX, z: nextZ }, store.activeMap.origin);
       const inWater = fPhys.bridgeLift < 1.8 && isPointInVancouverWater(nextLatLng.lat, nextLatLng.lng);
       const inCity =
@@ -1111,16 +1174,27 @@ export const PlayerController: React.FC = () => {
         }
       }
 
-      // Jump & ground height
+      // Exact surface-aware ground height (Bridges -> Roads/Sidewalks -> Park Lawns/Beaches -> Terrain Ground!)
       const footSlope = getTerrainSlope(nextX, nextZ, slopeMult);
-      const groundY = footSlope.height + fPhys.bridgeLift + 0.12;
+      const onRoadOrSw = fPhys.bridgeLift < 0.1 && spatial.isPointOnAnyRoad(nextX, nextZ, 2.2);
+      const surfLatLng = metersToLatLng({ x: nextX, z: nextZ }, store.activeMap.origin);
+      const surfaceOffset =
+        fPhys.bridgeLift > 0.1
+          ? fPhys.bridgeLift + 0.1
+          : onRoadOrSw
+            ? 0.13
+            : isPointInParkOrBeach(surfLatLng.lat, surfLatLng.lng)
+              ? -0.32
+              : -0.45;
+      const groundY = footSlope.height + surfaceOffset;
+
       if (jumpDown && !fPhys.jumpWasDown && fPhys.grounded) {
         fPhys.vy = JUMP_IMPULSE_MS;
         fPhys.grounded = false;
       }
       fPhys.jumpWasDown = jumpDown;
 
-      if (!fPhys.grounded || fPhys.y > groundY + 0.03) {
+      if (!fPhys.grounded || fPhys.y > groundY + 0.08) {
         fPhys.vy -= FOOT_GRAVITY * dt;
         fPhys.y += fPhys.vy * dt;
         if (fPhys.y <= groundY) {
@@ -1129,7 +1203,7 @@ export const PlayerController: React.FC = () => {
           fPhys.grounded = true;
         }
       } else {
-        fPhys.y = THREE.MathUtils.lerp(fPhys.y, groundY, 1 - Math.exp(-22 * dt));
+        fPhys.y = THREE.MathUtils.lerp(fPhys.y, groundY, 1 - Math.exp(-18 * dt));
         fPhys.vy = 0;
         fPhys.grounded = true;
       }
@@ -1160,7 +1234,7 @@ export const PlayerController: React.FC = () => {
       liveWorldRefs.avatarGrounded = fPhys.grounded;
     }
 
-    // Visual vehicle tilt, wheels, steering wheel, blinkers, and floating parked-car beacon!
+    // Visual vehicle tilt, wheels, steering wheel, blinkers, headlights, and parked-car beacon!
     if (visualTiltRef.current) {
       visualTiltRef.current.rotation.set(vPhys.pitch + vPhys.suspensionPitch, 0, vPhys.roll);
     }
@@ -1192,6 +1266,11 @@ export const PlayerController: React.FC = () => {
     if (brakeLightLRef.current) brakeLightLRef.current.emissiveIntensity = brakeGlow;
     if (brakeLightRRef.current) brakeLightRRef.current.emissiveIntensity = brakeGlow;
 
+    if (headLightBeamRef.current) {
+      headLightBeamRef.current.intensity =
+        store.controlMode === 'driving' ? liveWorldRefs.headlightIntensity * 14 : 0;
+    }
+
     if (carBeaconRef.current) {
       const showBeacon = store.controlMode === 'on_foot';
       carBeaconRef.current.visible = showBeacon;
@@ -1202,7 +1281,7 @@ export const PlayerController: React.FC = () => {
     }
   }, -1);
 
-  // PHASE 2 (priority 1): Post-physics Camera Sync, Live Mirrors (when driving), Telemetry Sync & Unified Render!
+  // PHASE 2 (priority 1): Post-physics Camera Sync, Live Mirrors, Telemetry + Stamina + F-Interaction Sync & Render!
   useFrame((_state, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const rb = rbRef.current;
@@ -1243,7 +1322,6 @@ export const PlayerController: React.FC = () => {
         liveWorldRefs.playerSteering = vPhys.steering;
         liveWorldRefs.playerBridgeLift = vPhys.bridgeLift;
 
-        // Driving look + Z/X/C quick-glance keys
         let desiredYaw = look.driveTargetYaw;
         let desiredPitch = look.driveTargetPitch;
         if (!look.dragging) {
@@ -1263,6 +1341,7 @@ export const PlayerController: React.FC = () => {
         look.driveCurrentPitch = THREE.MathUtils.lerp(look.driveCurrentPitch, desiredPitch, headAlpha);
         liveWorldRefs.headYaw = look.driveCurrentYaw;
         liveWorldRefs.headPitch = look.driveCurrentPitch;
+        liveWorldRefs.cameraYaw = vPhys.rotY + look.driveCurrentYaw;
 
         const seat = store.seat;
         const cosR = Math.cos(vPhys.rotY);
@@ -1384,11 +1463,12 @@ export const PlayerController: React.FC = () => {
           if (exteriorGroupRef.current) exteriorGroupRef.current.visible = prevExtVis;
         }
       } else {
-        // ─── ON-FOOT GTA CAMERA (3rd-Person Over-Shoulder or 1st-Person Explorer!) ───
+        // ─── ON-FOOT GTA CAMERA ───
         liveWorldRefs.playerPos.x = fPhys.x;
         liveWorldRefs.playerPos.y = fPhys.y;
         liveWorldRefs.playerPos.z = fPhys.z;
         liveWorldRefs.playerRotY = fPhys.rotY;
+        liveWorldRefs.cameraYaw = look.footOrbitYaw;
         liveWorldRefs.playerSpeedMs = fPhys.moveSpeed;
         liveWorldRefs.playerBridgeLift = fPhys.bridgeLift;
 
@@ -1405,7 +1485,6 @@ export const PlayerController: React.FC = () => {
           camera.quaternion.setFromEuler(tmpEuler);
           vPhys.snapCameraNextFrame = false;
         } else {
-          // Smooth GTA third-person over-the-shoulder orbit camera
           const dist = 4.35;
           const horizDist = Math.cos(orbitPitch) * dist;
           const vertOff = Math.sin(orbitPitch) * dist + 1.65;
@@ -1415,8 +1494,8 @@ export const PlayerController: React.FC = () => {
           const desiredCamX = fPhys.x + Math.sin(orbitYaw) * horizDist + shoulderRightX;
           const desiredCamZ = fPhys.z + Math.cos(orbitYaw) * horizDist + shoulderRightZ;
           const slopeMult = store.settings.enableHills ? store.settings.slopeIntensity : 0;
-          const camGround = getTerrainSlope(desiredCamX, desiredCamZ, slopeMult).height + fPhys.bridgeLift;
-          const desiredCamY = Math.max(camGround + 0.55, fPhys.y + vertOff);
+          const camGround = getTerrainSlope(desiredCamX, desiredCamZ, slopeMult).height + fPhys.bridgeLift - 0.35;
+          const desiredCamY = Math.max(camGround + 0.65, fPhys.y + vertOff);
 
           tmpCamPos.set(desiredCamX, desiredCamY, desiredCamZ);
           tmpLookAt.set(fPhys.x + shoulderRightX * 0.45, fPhys.y + 1.38, fPhys.z + shoulderRightZ * 0.45);
@@ -1435,7 +1514,6 @@ export const PlayerController: React.FC = () => {
         }
       }
 
-      // Periodically refresh GPS Navigation Route (works both driving AND walking!)
       if (store.activeRoute) {
         vPhys.routeTimer += dt;
         if (vPhys.routeTimer >= 0.9) {
@@ -1444,7 +1522,7 @@ export const PlayerController: React.FC = () => {
         }
       }
 
-      // Unified 10 Hz HUD Telemetry Sync
+      // Unified 10 Hz HUD Telemetry + Stamina + F-Interaction Prompt Sync
       vPhys.syncTimer += dt;
       if (vPhys.syncTimer >= 0.1) {
         vPhys.syncTimer = 0;
@@ -1467,12 +1545,40 @@ export const PlayerController: React.FC = () => {
           store.controlMode === 'driving'
             ? 0
             : Math.round(Math.hypot(activeX - carPos.x, activeZ - carPos.z) * 10) / 10;
+        const canEnter = distToVehicle <= 5.2;
+
+        // Sync stamina bar smoothly
+        store.setStamina(fPhys.stamina, fPhys.staminaExhausted);
+
+        // Compute current contextual F-key interaction target
+        let nextInteract: ActiveInteractionPrompt | null = null;
+        if (store.controlMode === 'driving') {
+          nextInteract = {
+            id: 'vehicle_exit',
+            kind: 'vehicle_exit',
+            keyHint: 'F',
+            labelZh: '下車探索',
+          };
+        } else if (canEnter) {
+          nextInteract = {
+            id: 'vehicle_enter',
+            kind: 'vehicle_enter',
+            keyHint: 'F',
+            labelZh: '上車駕駛',
+          };
+        }
+        const nextInteractId = nextInteract ? nextInteract.id : '';
+        if (nextInteractId !== vPhys.lastInteractId) {
+          vPhys.lastInteractId = nextInteractId;
+          store.setActiveInteraction(nextInteract);
+        }
 
         store.updateTelemetry({
           x: activeX,
           y: activeY,
           z: activeZ,
           rotationY: activeRotY,
+          headingYaw: liveWorldRefs.cameraYaw,
           elevationMeters:
             store.controlMode === 'driving' ? vPhys.lastElevation : fPhys.lastElevation,
           slopePercent:
@@ -1496,7 +1602,7 @@ export const PlayerController: React.FC = () => {
           isSprinting: fPhys.isSprinting,
           isGrounded: fPhys.grounded,
           distanceToVehicleMeters: distToVehicle,
-          canEnterVehicle: distToVehicle <= 5.0,
+          canEnterVehicle: canEnter,
           nearShoreline: fPhys.nearShoreline,
 
           currentRoadName: parkName || sem.road?.name || 'Vancouver City',
@@ -1575,6 +1681,16 @@ export const PlayerController: React.FC = () => {
       >
         <CuboidCollider args={[0.88, 0.46, 2.15]} position={[0, 0, 0]} />
 
+        {/* Nighttime Forward Headlight Road Illumination */}
+        <pointLight
+          ref={headLightBeamRef}
+          position={[0, 0.3, -4.6]}
+          color="#fff4cc"
+          intensity={0}
+          distance={34}
+          decay={1.6}
+        />
+
         {/* Floating Cyan Diamond Beacon above your parked car while exploring on foot */}
         <mesh ref={carBeaconRef} position={[0, 2.05, 0]} visible={false}>
           <octahedronGeometry args={[0.24, 0]} />
@@ -1593,12 +1709,10 @@ export const PlayerController: React.FC = () => {
               <boxGeometry args={[1.82, 0.56, 4.35]} />
               <meshStandardMaterial color="#f8fafc" metalness={0.52} roughness={0.26} />
             </mesh>
-            {/* Hood */}
             <mesh position={[0, 0.25, -1.45]} castShadow>
               <boxGeometry args={[1.68, 0.14, 1.38]} />
               <meshStandardMaterial color="#f1f5f9" metalness={0.52} roughness={0.26} />
             </mesh>
-            {/* Subtle Side Accent Stripe */}
             <mesh position={[0, -0.14, 0]}>
               <boxGeometry args={[1.84, 0.08, 4.28]} />
               <meshStandardMaterial color="#0ea5e9" metalness={0.6} roughness={0.3} />
@@ -1614,7 +1728,6 @@ export const PlayerController: React.FC = () => {
                   <boxGeometry args={[1.59, 0.44, 1.85]} />
                   <meshStandardMaterial color="#0f172a" metalness={0.85} roughness={0.12} />
                 </mesh>
-                {/* BC License Plate */}
                 <mesh position={[0, -0.02, 2.19]}>
                   <planeGeometry args={[0.36, 0.17]} />
                   <meshBasicMaterial color="#e0f2fe" />
@@ -1625,11 +1738,11 @@ export const PlayerController: React.FC = () => {
             {/* Headlights & Taillights */}
             <mesh position={[-0.62, 0.04, -2.18]}>
               <boxGeometry args={[0.38, 0.16, 0.05]} />
-              <meshStandardMaterial color="#fef9c3" emissive="#fef08a" emissiveIntensity={1.2} />
+              <meshStandardMaterial color="#fef9c3" emissive="#fef08a" emissiveIntensity={1.6} />
             </mesh>
             <mesh position={[0.62, 0.04, -2.18]}>
               <boxGeometry args={[0.38, 0.16, 0.05]} />
-              <meshStandardMaterial color="#fef9c3" emissive="#fef08a" emissiveIntensity={1.2} />
+              <meshStandardMaterial color="#fef9c3" emissive="#fef08a" emissiveIntensity={1.6} />
             </mesh>
             <mesh position={[-0.62, 0.06, 2.18]}>
               <boxGeometry args={[0.44, 0.16, 0.05]} />

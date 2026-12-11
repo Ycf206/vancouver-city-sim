@@ -11,39 +11,30 @@ export interface GeoPolygonDef {
 /**
  * Real City of Vancouver waterways (False Creek, English Bay, Burrard Inlet, Fraser River, Lost Lagoon).
  * Carefully traced along shorelines so Burrard, Granville, Cambie, Arthur Laing, Oak, and Knight Bridges
- * span cleanly over shimmering Pacific blue water while Granville Island & seawall roads stay dry land!
+ * span cleanly over Pacific blue water while Granville Island & seawall walkways stay dry land!
  */
 export const VANCOUVER_WATER_BODIES: GeoPolygonDef[] = [
   {
     id: 'false_creek',
     name: 'False Creek',
     coords: [
-      // Mouth at English Bay (Sunset Beach / Kits Point)
       [49.2798, -123.1445],
       [49.2775, -123.1400],
-      // Under Burrard Bridge (north shore)
       [49.2756, -123.1355],
       [49.2740, -123.1305],
-      // Under Granville Bridge (north shore along Beach Ave / Yaletown)
       [49.2738, -123.1245],
       [49.2735, -123.1185],
-      // Under Cambie Bridge (north shore along Concord Pacific / BC Place)
       [49.2742, -123.1128],
       [49.2752, -123.1065],
-      // East basin right up to Science World
       [49.2744, -123.1036],
       [49.2724, -123.1040],
-      // South shore along Olympic Village / Creekside
       [49.2718, -123.1095],
       [49.2714, -123.1155],
-      // Under Cambie Bridge (south shore)
       [49.2708, -123.1210],
       [49.2698, -123.1268],
-      // Channel north of Granville Island (keeps Granville Island dry land!)
       [49.2714, -123.1312],
       [49.2725, -123.1350],
       [49.2728, -123.1388],
-      // Under Burrard Bridge (south shore along Vanier Park / Kits Point)
       [49.2748, -123.1422],
       [49.2774, -123.1462],
     ],
@@ -119,7 +110,61 @@ export const VANCOUVER_WATER_BODIES: GeoPolygonDef[] = [
   },
 ];
 
-/** Major City of Vancouver Parks rendered with lush park-green accents on the 2D World Map */
+/** Sandy Vancouver beaches rendered in warm coastal sand in 3D & on both maps */
+export const VANCOUVER_BEACHES: GeoPolygonDef[] = [
+  {
+    id: 'english_bay_beach',
+    name: 'English Bay Beach',
+    coords: [
+      [49.2882, -123.1438],
+      [49.2874, -123.1415],
+      [49.2840, -123.1412],
+      [49.2845, -123.1436],
+    ],
+  },
+  {
+    id: 'sunset_beach',
+    name: 'Sunset Beach',
+    coords: [
+      [49.2812, -123.1418],
+      [49.2804, -123.1390],
+      [49.2775, -123.1375],
+      [49.2782, -123.1405],
+    ],
+  },
+  {
+    id: 'kitsilano_beach',
+    name: 'Kitsilano Beach',
+    coords: [
+      [49.2764, -123.1574],
+      [49.2760, -123.1512],
+      [49.2742, -123.1516],
+      [49.2746, -123.1578],
+    ],
+  },
+  {
+    id: 'jericho_beach',
+    name: 'Jericho Beach',
+    coords: [
+      [49.2746, -123.2045],
+      [49.2742, -123.1905],
+      [49.2724, -123.1908],
+      [49.2728, -123.2045],
+    ],
+  },
+  {
+    id: 'spanish_banks',
+    name: 'Spanish Banks Beach',
+    coords: [
+      [49.2782, -123.2245],
+      [49.2762, -123.2075],
+      [49.2745, -123.2082],
+      [49.2765, -123.2248],
+    ],
+  },
+];
+
+/** Complete major City of Vancouver Parks & Greenbelts rendered in 3D & environment-colored maps */
 export const VANCOUVER_PARKS: GeoPolygonDef[] = [
   {
     id: 'stanley_park',
@@ -158,20 +203,40 @@ export const VANCOUVER_PARKS: GeoPolygonDef[] = [
     id: 'kitsilano_beach_park',
     name: 'Kitsilano Beach Park',
     coords: [
-      [49.2762, -123.1580],
-      [49.2758, -123.1502],
-      [49.2725, -123.1508],
-      [49.2728, -123.1582],
+      [49.2752, -123.1582],
+      [49.2748, -123.1502],
+      [49.2720, -123.1508],
+      [49.2724, -123.1582],
+    ],
+  },
+  {
+    id: 'vanier_park',
+    name: 'Vanier Park',
+    coords: [
+      [49.2788, -123.1475],
+      [49.2772, -123.1422],
+      [49.2738, -123.1428],
+      [49.2746, -123.1482],
     ],
   },
   {
     id: 'jericho_beach_park',
     name: 'Jericho & Locarno Park',
     coords: [
-      [49.2740, -123.2085],
-      [49.2738, -123.1885],
-      [49.2695, -123.1885],
-      [49.2698, -123.2085],
+      [49.2734, -123.2085],
+      [49.2732, -123.1885],
+      [49.2688, -123.1885],
+      [49.2692, -123.2085],
+    ],
+  },
+  {
+    id: 'pacific_spirit_east',
+    name: 'Pacific Spirit / Point Grey Greenbelt',
+    coords: [
+      [49.2695, -123.2245],
+      [49.2695, -123.2140],
+      [49.2460, -123.2135],
+      [49.2460, -123.2245],
     ],
   },
   {
@@ -182,6 +247,86 @@ export const VANCOUVER_PARKS: GeoPolygonDef[] = [
       [49.2586, -123.0595],
       [49.2534, -123.0595],
       [49.2534, -123.0668],
+    ],
+  },
+  {
+    id: 'david_lam_park',
+    name: 'David Lam Park',
+    coords: [
+      [49.2734, -123.1268],
+      [49.2734, -123.1222],
+      [49.2712, -123.1225],
+      [49.2714, -123.1268],
+    ],
+  },
+  {
+    id: 'creekside_park',
+    name: 'Creekside & Olympic Village Park',
+    coords: [
+      [49.2742, -123.1050],
+      [49.2742, -123.1012],
+      [49.2710, -123.1015],
+      [49.2712, -123.1052],
+    ],
+  },
+  {
+    id: 'hastings_park',
+    name: 'Hastings Park / Sanctuary',
+    coords: [
+      [49.2862, -123.0445],
+      [49.2862, -123.0322],
+      [49.2798, -123.0322],
+      [49.2798, -123.0445],
+    ],
+  },
+  {
+    id: 'memorial_south_park',
+    name: 'Memorial South Park',
+    coords: [
+      [49.2354, -123.0890],
+      [49.2354, -123.0815],
+      [49.2298, -123.0815],
+      [49.2298, -123.0890],
+    ],
+  },
+  {
+    id: 'langara_park',
+    name: 'Langara Park & Golf Course',
+    coords: [
+      [49.2260, -123.1160],
+      [49.2260, -123.1060],
+      [49.2185, -123.1060],
+      [49.2185, -123.1160],
+    ],
+  },
+  {
+    id: 'fraserview_park',
+    name: 'Fraserview Park & Golf',
+    coords: [
+      [49.2255, -123.0635],
+      [49.2255, -123.0505],
+      [49.2155, -123.0505],
+      [49.2155, -123.0635],
+    ],
+  },
+  {
+    id: 'everett_crowley_park',
+    name: 'Everett Crowley Park',
+    coords: [
+      [49.2175, -123.0415],
+      [49.2175, -123.0325],
+      [49.2098, -123.0325],
+      [49.2098, -123.0415],
+    ],
+  },
+  {
+    id: 'musqueam_park',
+    name: 'Musqueam & Southlands Park',
+    coords: [
+      [49.2392, -123.2045],
+      [49.2392, -123.1920],
+      [49.2285, -123.1920],
+      [49.2285, -123.2045],
     ],
   },
 ];
@@ -216,12 +361,22 @@ export function isPointInVancouverWater(lat: number, lng: number): boolean {
   return false;
 }
 
-/** Returns the name of a major Vancouver park if the player is exploring inside it. */
+/** Returns the name of a major Vancouver park or beach if the player is exploring inside it. */
 export function findVancouverParkAtLatLng(lat: number, lng: number): string | null {
+  for (let i = 0; i < VANCOUVER_BEACHES.length; i++) {
+    if (pointInLatLngPoly(lat, lng, VANCOUVER_BEACHES[i].coords)) {
+      return VANCOUVER_BEACHES[i].name;
+    }
+  }
   for (let i = 0; i < VANCOUVER_PARKS.length; i++) {
     if (pointInLatLngPoly(lat, lng, VANCOUVER_PARKS[i].coords)) {
       return VANCOUVER_PARKS[i].name;
     }
   }
   return null;
+}
+
+/** Fast check for 3D ground height placement (parks / beaches sit smoothly at h - 0.32m). */
+export function isPointInParkOrBeach(lat: number, lng: number): boolean {
+  return findVancouverParkAtLatLng(lat, lng) !== null;
 }

@@ -125,9 +125,27 @@
     {
       "id": "vancouver-major-parks",
       "module": "src/world/data/vancouverWaterParks.ts",
-      "name": "溫哥華大型公園綠地多邊形",
-      "count": 6,
-      "items": ["Stanley Park", "Queen Elizabeth Park", "VanDusen Botanical Garden", "Kitsilano Beach Park", "Jericho & Locarno Park", "Trout Lake / John Hendry Park"]
+      "name": "溫哥華大型公園綠地與海灘多邊形",
+      "parksCount": 16,
+      "beachesCount": 5,
+      "items": [
+        "Stanley Park",
+        "Queen Elizabeth Park",
+        "VanDusen Botanical Garden",
+        "Kitsilano Beach Park",
+        "Vanier Park",
+        "Jericho & Locarno Park",
+        "Pacific Spirit / Point Grey Greenbelt",
+        "Trout Lake / John Hendry Park",
+        "David Lam Park",
+        "Creekside & Olympic Village Park",
+        "Hastings Park / Sanctuary",
+        "Memorial South Park",
+        "Langara Park & Golf Course",
+        "Fraserview Park & Golf",
+        "Everett Crowley Park",
+        "Musqueam & Southlands Park"
+      ]
     },
     {
       "id": "vancouver-boundary",

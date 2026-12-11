@@ -9,6 +9,7 @@ import {
 } from '../services/tomtomTraffic';
 import { RoadMapData, SignalPhaseState, Vec2 } from '../types/map';
 import {
+  ActiveInteractionPrompt,
   ControlMode,
   DrivingCameraMode,
   GameSettings,
@@ -16,6 +17,7 @@ import {
   MirrorConfig,
   OnFootCameraMode,
   PlayerTelemetry,
+  PlayerVitals,
   SeatConfig,
   TransmissionMode,
   TurnSignalState,
@@ -24,7 +26,11 @@ import { fetchCityMapWithProgress } from '../world/utils/mapLoader';
 import { computeRoadRoute, RouteResult } from '../world/utils/pathfinding';
 import { getMapSpatialIndex } from '../world/utils/spatialIndex';
 import { getTerrainHeight, setActiveElevationGrid } from '../world/utils/terrain';
+import { computeDayNightLighting, DayNightLighting } from '../world/utils/dayNightCycle';
 import { playCarDoorSound, playCollisionThud } from '../audio/soundFx';
+
+/** Fixed GPS navigation route color across 3D world, circular minimap, and full-screen map */
+export const GPS_ROUTE_COLOR = '#d946ef' as const;
 
 /**
  * Snaps any arbitrary (x, z) coordinate onto the nearest road segment's right-hand travel lane
@@ -47,7 +53,6 @@ export function snapToNearestRoadLane(
   let minD = Infinity;
 
   for (let pass = 0; pass < 2; pass++) {
-    // Pass 0 prefers surface streets within 40m; Pass 1 allows snapping directly onto Vancouver bridges!
     for (let rIdx = 0; rIdx < candidates.length; rIdx++) {
       const road = candidates[rIdx];
       if (pass === 0 && road.bridge) continue;
@@ -83,7 +88,6 @@ export function snapToNearestRoadLane(
 }
 
 const DEFAULT_SETTINGS: GameSettings = {
-  drivingControlScheme: 'real_pedals',
   steeringSensitivity: 0.95,
   mouseLookSensitivity: 1.0,
   cameraFov: 70,
@@ -91,14 +95,30 @@ const DEFAULT_SETTINGS: GameSettings = {
   slopeIntensity: 1.0,
   roadCondition: 'dry',
   soundEnabled: true,
-  routeColor: '#d946ef', // GTA Neon Purple
+  timeMode: 'realtime_local',
+  customHour: 14,
+  touchControlsMode: 'auto',
+};
+
+const DEFAULT_VITALS: PlayerVitals = {
+  health: 100,
+  maxHealth: 100,
+  stamina: 100,
+  maxStamina: 100,
+  staminaExhausted: false,
+  money: 500, // Foundational starting cash ($500 CAD)
 };
 
 function loadSettings(): GameSettings {
   try {
     const raw =
-      localStorage.getItem('vcs_settings_v1') || localStorage.getItem('vds_settings_v1');
-    if (raw) return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<GameSettings>) };
+      localStorage.getItem('vcs_settings_v2') ||
+      localStorage.getItem('vcs_settings_v1') ||
+      localStorage.getItem('vds_settings_v1');
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<GameSettings>;
+      return { ...DEFAULT_SETTINGS, ...parsed };
+    }
   } catch {
     // ignore
   }
@@ -107,7 +127,38 @@ function loadSettings(): GameSettings {
 
 function saveSettings(s: GameSettings) {
   try {
-    localStorage.setItem('vcs_settings_v1', JSON.stringify(s));
+    localStorage.setItem('vcs_settings_v2', JSON.stringify(s));
+  } catch {
+    // ignore
+  }
+}
+
+function loadVitals(): PlayerVitals {
+  try {
+    const raw = localStorage.getItem('vcs_player_vitals_v1');
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PlayerVitals>;
+      return {
+        ...DEFAULT_VITALS,
+        health:
+          typeof parsed.health === 'number'
+            ? Math.max(10, Math.min(100, parsed.health))
+            : DEFAULT_VITALS.health,
+        money: typeof parsed.money === 'number' && Number.isFinite(parsed.money) ? parsed.money : DEFAULT_VITALS.money,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_VITALS;
+}
+
+function saveVitals(v: PlayerVitals) {
+  try {
+    localStorage.setItem(
+      'vcs_player_vitals_v1',
+      JSON.stringify({ health: Math.round(v.health), money: Math.round(v.money) })
+    );
   } catch {
     // ignore
   }
@@ -120,6 +171,7 @@ function createInitialTelemetry(map: RoadMapData): PlayerTelemetry {
     y: elev + 0.66,
     z: map.spawn.z,
     rotationY: map.spawn.rotationY,
+    headingYaw: map.spawn.rotationY,
     elevationMeters: Math.round(elev * 10) / 10,
     slopePercent: 0,
 
@@ -156,11 +208,13 @@ function createInitialTelemetry(map: RoadMapData): PlayerTelemetry {
   };
 }
 
-/** Shared high-frequency mutable state read inside Three.js useFrame without React re-renders */
+/** Shared high-frequency mutable state read inside Three.js useFrame & CircularMinimap without React re-renders */
 export const liveWorldRefs = {
-  /** Active player position (car when driving, character avatar when on foot) — drives 3D world streaming & sunlight! */
+  /** Active player position (car when driving, character avatar when on foot) */
   playerPos: { x: VANCOUVER_FALLBACK_MAP.spawn.x, y: 4.5, z: VANCOUVER_FALLBACK_MAP.spawn.z },
   playerRotY: VANCOUVER_FALLBACK_MAP.spawn.rotationY,
+  /** Smooth facing/camera yaw used for rotating the circular compass radar at 60 FPS */
+  cameraYaw: VANCOUVER_FALLBACK_MAP.spawn.rotationY,
   playerSpeedMs: 0,
   playerSteering: 0,
   playerBridgeLift: 0,
@@ -178,6 +232,11 @@ export const liveWorldRefs = {
   avatarWalkCycle: 0,
   avatarMoveSpeed: 0,
   avatarGrounded: true,
+
+  /** Real-time lighting refs for 60 FPS lamp & headlight response */
+  nightFactor: 0,
+  headlightIntensity: 0,
+  lampEmissiveIntensity: 0.45,
 
   headYaw: 0,
   headPitch: 0,
@@ -205,6 +264,12 @@ export const liveWorldRefs = {
   pendingOnFootSpawn: null as { x: number; z: number; rotationY: number; bridgeLift: number } | null,
 };
 
+const initialSettings = loadSettings();
+const initialLighting = computeDayNightLighting(initialSettings.timeMode, initialSettings.customHour);
+liveWorldRefs.nightFactor = initialLighting.nightFactor;
+liveWorldRefs.headlightIntensity = initialLighting.headlightIntensity;
+liveWorldRefs.lampEmissiveIntensity = initialLighting.lampEmissiveIntensity;
+
 export interface GameStore {
   controlMode: ControlMode;
   vancouverMap: RoadMapData;
@@ -218,6 +283,10 @@ export interface GameStore {
   showWorldMapModal: boolean;
 
   settings: GameSettings;
+  vitals: PlayerVitals;
+  dayNight: DayNightLighting;
+  activeInteraction: ActiveInteractionPrompt | null;
+
   seat: SeatConfig;
   mirrors: MirrorConfig;
   telemetry: PlayerTelemetry;
@@ -234,8 +303,18 @@ export interface GameStore {
   setOpenDataLoading: (loading: boolean, status?: string) => void;
   setMapLoading: (active: boolean, progress?: number, stage?: string) => void;
   showToast: (msg: string | null) => void;
+  refreshDayNight: () => void;
 
-  // GTA Driving <-> On-Foot Exploration Actions
+  // Player Vitals (HP, Stamina, Cash)
+  setStamina: (stamina: number, exhausted: boolean) => void;
+  damagePlayer: (amount: number, reasonZh?: string) => void;
+  healPlayer: (amount: number) => void;
+  addMoney: (amount: number) => void;
+  spendMoney: (amount: number) => boolean;
+
+  // Unified F-Key Interaction System & GTA Vehicle Entry/Exit
+  setActiveInteraction: (prompt: ActiveInteractionPrompt | null) => void;
+  triggerInteraction: () => void;
   exitVehicle: () => void;
   enterVehicle: () => void;
   callVehicleNearby: () => void;
@@ -255,7 +334,7 @@ export interface GameStore {
   setRouteDestination: (target: Vec2, destinationName?: string) => void;
   refreshRouteFromCurrentPos: () => void;
   clearRoute: () => void;
-  teleportPlayer: (x: number, z: number, rotationY?: number) => void;
+  teleportPlayer: (x: number, z: number, rotationY?: number, onFootExact?: boolean) => void;
 
   // Vehicle Interior / Controls
   updateSeat: (patch: Partial<SeatConfig>) => void;
@@ -292,7 +371,17 @@ export const useGameStore = create<GameStore>((set, get) => ({
   showSettingsModal: false,
   showWorldMapModal: false,
 
-  settings: loadSettings(),
+  settings: initialSettings,
+  vitals: loadVitals(),
+  dayNight: initialLighting,
+  activeInteraction: {
+    id: 'vehicle_exit',
+    kind: 'vehicle_exit',
+    keyHint: 'F',
+    labelZh: '下車自由探索',
+    detailZh: '將載具停放於原地並步行探索',
+  },
+
   seat: { height: 0, foreAft: 0 },
   mirrors: {
     left: { yawDeg: 0, pitchDeg: 0 },
@@ -309,6 +398,102 @@ export const useGameStore = create<GameStore>((set, get) => ({
   worldToast: null,
 
   showToast: (msg) => set({ worldToast: msg }),
+
+  refreshDayNight: () => {
+    const s = get().settings;
+    const next = computeDayNightLighting(s.timeMode, s.customHour);
+    liveWorldRefs.nightFactor = next.nightFactor;
+    liveWorldRefs.headlightIntensity = next.headlightIntensity;
+    liveWorldRefs.lampEmissiveIntensity = next.lampEmissiveIntensity;
+    set({ dayNight: next });
+  },
+
+  setStamina: (stamina, staminaExhausted) =>
+    set((s) => {
+      const clamped = Math.max(0, Math.min(s.vitals.maxStamina, stamina));
+      if (
+        Math.abs(clamped - s.vitals.stamina) < 0.25 &&
+        staminaExhausted === s.vitals.staminaExhausted
+      ) {
+        return s;
+      }
+      return {
+        vitals: { ...s.vitals, stamina: clamped, staminaExhausted },
+      };
+    }),
+
+  damagePlayer: (amount, reasonZh) => {
+    if (amount <= 0) return;
+    set((s) => {
+      const nextHp = Math.max(0, s.vitals.health - amount);
+      if (nextHp <= 0) {
+        const recovered: PlayerVitals = { ...s.vitals, health: s.vitals.maxHealth };
+        saveVitals(recovered);
+        return {
+          vitals: recovered,
+          worldToast: '🏥 體徵過低，已由溫哥華緊急救援恢復滿血狀態！',
+        };
+      }
+      const nextVitals: PlayerVitals = { ...s.vitals, health: nextHp };
+      saveVitals(nextVitals);
+      return {
+        vitals: nextVitals,
+        worldToast: reasonZh ? `⚠️ ${reasonZh}（血量 -${Math.round(amount)}）` : s.worldToast,
+      };
+    });
+  },
+
+  healPlayer: (amount) => {
+    if (amount <= 0) return;
+    set((s) => {
+      const nextVitals: PlayerVitals = {
+        ...s.vitals,
+        health: Math.min(s.vitals.maxHealth, s.vitals.health + amount),
+      };
+      saveVitals(nextVitals);
+      return { vitals: nextVitals };
+    });
+  },
+
+  addMoney: (amount) =>
+    set((s) => {
+      const nextVitals: PlayerVitals = { ...s.vitals, money: Math.max(0, s.vitals.money + amount) };
+      saveVitals(nextVitals);
+      return { vitals: nextVitals };
+    }),
+
+  spendMoney: (amount) => {
+    const s = get();
+    if (amount < 0 || s.vitals.money < amount) return false;
+    const nextVitals: PlayerVitals = { ...s.vitals, money: s.vitals.money - amount };
+    saveVitals(nextVitals);
+    set({ vitals: nextVitals });
+    return true;
+  },
+
+  setActiveInteraction: (activeInteraction) => set({ activeInteraction }),
+
+  /** Unified F-key handler (Enter/Exit vehicle now; extensible to ATM / Shop / Pharmacy / Pool / Police!) */
+  triggerInteraction: () => {
+    const s = get();
+    if (s.controlMode === 'driving') {
+      s.exitVehicle();
+      return;
+    }
+
+    const prompt = s.activeInteraction;
+    if (prompt?.kind === 'vehicle_enter') {
+      s.enterVehicle();
+      return;
+    }
+    if (prompt?.kind === 'atm' || prompt?.kind === 'shop' || prompt?.kind === 'pharmacy') {
+      set({ worldToast: `互動點「${prompt.labelZh}」功能將於後續版本開放！` });
+      return;
+    }
+
+    // Fallback: attempt entering nearby vehicle or inform player of distance
+    s.enterVehicle();
+  },
 
   setDrivingCameraMode: (drivingCameraMode) => set({ drivingCameraMode }),
   setOnFootCameraMode: (onFootCameraMode) => set({ onFootCameraMode }),
@@ -337,7 +522,6 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const vx = liveWorldRefs.vehiclePos.x;
     const vz = liveWorldRefs.vehiclePos.z;
     const vRot = liveWorldRefs.vehicleRotY;
-    // Spawn on driver's left side (~1.65m outward from vehicle left door)
     const leftX = -Math.cos(vRot);
     const leftZ = Math.sin(vRot);
     const exitX = vx + leftX * 1.68;
@@ -354,7 +538,14 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
     set({
       controlMode: 'on_foot',
-      worldToast: '🚶 已下車進入自由探索模式（WASD 移動 · Shift 奔跑 · Space 跳躍 · F 上車）',
+      activeInteraction: {
+        id: 'vehicle_enter',
+        kind: 'vehicle_enter',
+        keyHint: 'F',
+        labelZh: '上車駕駛',
+        detailZh: '進入已停泊的個人座駕',
+      },
+      worldToast: '🚶 已下車探索（WASD 步行 · Shift 跑步消耗體力 · Space 跳躍 · F 互動）',
       telemetry: {
         ...s.telemetry,
         speedMs: 0,
@@ -376,9 +567,9 @@ export const useGameStore = create<GameStore>((set, get) => ({
       liveWorldRefs.playerPos.x - liveWorldRefs.vehiclePos.x,
       liveWorldRefs.playerPos.z - liveWorldRefs.vehiclePos.z
     );
-    if (dist > 5.0) {
+    if (dist > 5.2) {
       set({
-        worldToast: `車輛距離 ${Math.round(dist)}m（靠近至 5m 內按 F 上車，或按 G 呼叫車輛到身邊）`,
+        worldToast: `座駕距離 ${Math.round(dist)}m（靠近至 5m 內按 F 上車，或按 G 呼叫座駕）`,
       });
       return;
     }
@@ -388,12 +579,19 @@ export const useGameStore = create<GameStore>((set, get) => ({
     liveWorldRefs.playerPos.y = liveWorldRefs.vehiclePos.y;
     liveWorldRefs.playerPos.z = liveWorldRefs.vehiclePos.z;
     liveWorldRefs.playerRotY = liveWorldRefs.vehicleRotY;
+    liveWorldRefs.cameraYaw = liveWorldRefs.vehicleRotY;
     liveWorldRefs.playerBridgeLift = liveWorldRefs.vehicleBridgeLift;
 
     const gear: GearValue = s.telemetry.transmission === 'manual' ? '1' : 'D';
     set({
       controlMode: 'driving',
-      worldToast: '🚗 已上車駕駛（Shift 油門 / Space 煞車 / A·D 轉向 · F 下車）',
+      activeInteraction: {
+        id: 'vehicle_exit',
+        kind: 'vehicle_exit',
+        keyHint: 'F',
+        labelZh: '下車自由探索',
+      },
+      worldToast: '🚗 已上車駕駛（Shift 油門 · Space 煞車 · A/D 轉向 · F 下車）',
       telemetry: {
         ...s.telemetry,
         gear,
@@ -423,7 +621,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     };
     playCarDoorSound(true, s.settings.soundEnabled);
     set({
-      worldToast: `🚗 已將你的座駕送達附近路面（${snapped.roadName}），靠近後按 F 上車`,
+      worldToast: `🚗 已將座駕送達附近路面（${snapped.roadName}），靠近按 F 上車`,
     });
   },
 
@@ -438,6 +636,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     liveWorldRefs.playerPos.y = elev + 0.66;
     liveWorldRefs.playerPos.z = map.spawn.z;
     liveWorldRefs.playerRotY = map.spawn.rotationY;
+    liveWorldRefs.cameraYaw = map.spawn.rotationY;
     liveWorldRefs.vehiclePos.x = map.spawn.x;
     liveWorldRefs.vehiclePos.y = elev + 0.66;
     liveWorldRefs.vehiclePos.z = map.spawn.z;
@@ -465,16 +664,16 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const setLoad = (progress: number, stage: string) =>
       set({ mapLoading: { active: true, progress, stage } });
 
-    setLoad(10, '載入溫哥華市全區靜態道路網、橋樑與單車徑...');
+    setLoad(10, '載入溫哥華市全區靜態道路網、公園與海岸地形...');
     try {
       const map = await fetchCityMapWithProgress('/maps/roads/vancouver-city.json', setLoad);
       if (map?.roads?.length) {
-        setLoad(95, '建立 17,858 條溫哥華道路空間索引與 3D 地形...');
+        setLoad(95, '建立 17,858 條溫哥華道路空間索引與 3D 環境...');
         getMapSpatialIndex(map);
         const rc = map.sourceMeta?.recordCounts;
         get().setVancouverMap(
           map,
-          `已載入全溫哥華市 1:1 靜態地圖（${rc?.streets ?? map.roads.length} 條道路 · ${rc?.signals ?? 0} 交通燈 · ${rc?.stops ?? 0} STOP · ${rc?.crosswalks ?? 0} 斑馬線 · ${rc?.bikeways ?? 0} 真實單車徑 · ${(rc?.buildings ?? 0).toLocaleString()} 建築）`
+          `已載入全溫哥華市 1:1 靜態地圖（${rc?.streets ?? map.roads.length} 條道路 · ${(rc?.buildings ?? 0).toLocaleString()} 建築 · 16 大公園與海域）`
         );
         set({ mapLoading: { active: true, progress: 100, stage: '溫哥華開放世界就緒！' } });
         window.setTimeout(() => {
@@ -517,12 +716,23 @@ export const useGameStore = create<GameStore>((set, get) => ({
     set((s) => {
       const next = { ...s.settings, ...patch };
       saveSettings(next);
-      return { settings: next };
+      const nextLighting = computeDayNightLighting(next.timeMode, next.customHour);
+      liveWorldRefs.nightFactor = nextLighting.nightFactor;
+      liveWorldRefs.headlightIntensity = nextLighting.headlightIntensity;
+      liveWorldRefs.lampEmissiveIntensity = nextLighting.lampEmissiveIntensity;
+      return { settings: next, dayNight: nextLighting };
     }),
 
   resetSettings: () => {
     saveSettings(DEFAULT_SETTINGS);
-    set({ settings: DEFAULT_SETTINGS });
+    const nextLighting = computeDayNightLighting(
+      DEFAULT_SETTINGS.timeMode,
+      DEFAULT_SETTINGS.customHour
+    );
+    liveWorldRefs.nightFactor = nextLighting.nightFactor;
+    liveWorldRefs.headlightIntensity = nextLighting.headlightIntensity;
+    liveWorldRefs.lampEmissiveIntensity = nextLighting.lampEmissiveIntensity;
+    set({ settings: DEFAULT_SETTINGS, dayNight: nextLighting });
   },
 
   toggleSemanticOverlay: () => set((s) => ({ showSemanticOverlay: !s.showSemanticOverlay })),
@@ -551,7 +761,10 @@ export const useGameStore = create<GameStore>((set, get) => ({
       liveWorldRefs.playerPos.z - s.activeRoute.destination.z
     );
     if (distToGoal < 9) {
-      set({ activeRoute: null, worldToast: `📍 已抵達目的地：${s.activeRoute.destinationName || '導航終點'}` });
+      set({
+        activeRoute: null,
+        worldToast: `📍 已抵達目的地：${s.activeRoute.destinationName || '導航終點'}`,
+      });
       return;
     }
     const updated = computeRoadRoute(
@@ -565,11 +778,48 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   clearRoute: () => set({ activeRoute: null }),
 
-  teleportPlayer: (x, z, rotationY) => {
+  teleportPlayer: (x, z, rotationY, onFootExact = false) => {
     const s = get();
     const rot = rotationY ?? s.telemetry.rotationY;
     const gear: GearValue = s.telemetry.transmission === 'manual' ? '1' : 'D';
     liveWorldRefs.lastTeleportAt = Date.now();
+
+    if (onFootExact) {
+      // Teleport player directly onto ANY ground coordinate (parks, beaches, plazas, streets) on foot!
+      const nearestRoad = snapToNearestRoadLane(x, z, s.activeMap);
+      liveWorldRefs.pendingVehicleReset = {
+        x: nearestRoad.x,
+        z: nearestRoad.z,
+        rotationY: nearestRoad.rotationY,
+        gear,
+        alsoMovePlayer: false,
+      };
+      liveWorldRefs.pendingOnFootSpawn = {
+        x,
+        z,
+        rotationY: rot,
+        bridgeLift: 0,
+      };
+      set({
+        controlMode: 'on_foot',
+        worldToast: '🚶 已步行傳送至指定地面位置（座駕已停放於附近路面）',
+        telemetry: {
+          ...s.telemetry,
+          x,
+          z,
+          rotationY: rot,
+          headingYaw: rot,
+          vehicleX: nearestRoad.x,
+          vehicleZ: nearestRoad.z,
+          vehicleRotY: nearestRoad.rotationY,
+          speedKmh: 0,
+          speedMs: 0,
+          handbrake: true,
+        },
+      });
+      return;
+    }
+
     liveWorldRefs.pendingVehicleReset = {
       x,
       z,
@@ -595,6 +845,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         x,
         z,
         rotationY: rot,
+        headingYaw: rot,
         vehicleX: x,
         vehicleZ: z,
         vehicleRotY: rot,
@@ -679,6 +930,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         x: spawn.x,
         z: spawn.z,
         rotationY: spawn.rotationY,
+        headingYaw: spawn.rotationY,
         vehicleX: spawn.x,
         vehicleZ: spawn.z,
         vehicleRotY: spawn.rotationY,
@@ -710,12 +962,19 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }),
   setTrafficFlowState: (trafficFlow) => set({ trafficFlow }),
 
-  registerCollision: (_otherLabel) => {
+  registerCollision: (otherLabel) => {
     const s = get();
     if (s.controlMode === 'on_foot') return;
+    const speedKmh = Math.abs(liveWorldRefs.playerSpeedMs) * 3.6;
     const speedImpact = Math.max(0.35, Math.min(1.4, Math.abs(liveWorldRefs.playerSpeedMs) / 6));
     liveWorldRefs.impactShake = Math.max(liveWorldRefs.impactShake, 0.2 * speedImpact);
     liveWorldRefs.collisionKnockbackAt = Date.now();
     playCollisionThud(speedImpact, s.settings.soundEnabled);
+
+    // High-speed crashes slightly reduce player HP for grounded GTA feel
+    if (speedKmh > 30) {
+      const dmg = Math.min(18, Math.round((speedKmh - 26) * 0.32));
+      get().damagePlayer(dmg, `高速碰撞 ${otherLabel}`);
+    }
   },
 }));
