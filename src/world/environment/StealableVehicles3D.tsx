@@ -3,7 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import { RoadMapData } from '../../types/map';
 import { StealableVehicleDef, VehicleKind } from '../../types/player';
 import { getMapSpatialIndex } from '../utils/spatialIndex';
-import { getTerrainHeight } from '../utils/terrain';
+import { getTerrainSlope } from '../utils/terrain';
 import { liveWorldRefs, useGameStore } from '../../store/useGameStore';
 import { StaticVehicleWheels, VehicleBodyMesh } from './VehicleModels3D';
 
@@ -113,11 +113,20 @@ export const StealableVehicles3D: React.FC<StealableVehicles3DProps> = ({ mapDat
       {streetCars
         .filter((c) => !takenSet.has(c.id))
         .map((c) => {
-          const y = getTerrainHeight(c.x, c.z, slopeMult) + 0.66;
+          const sl = getTerrainSlope(c.x, c.z, slopeMult);
+          const fx = -Math.sin(c.rotationY);
+          const fz = -Math.cos(c.rotationY);
+          const rx = Math.cos(c.rotationY);
+          const rz = -Math.sin(c.rotationY);
+          const pitch = Math.atan(fx * sl.dhdx + fz * sl.dhdz);
+          const roll = -Math.atan(rx * sl.dhdx + rz * sl.dhdz) * 0.65;
+          const y = sl.height + 0.66;
           return (
             <group key={c.id} position={[c.x, y, c.z]} rotation={[0, c.rotationY, 0]}>
-              <VehicleBodyMesh kind={c.kind} color={c.color} brakeGlow={0.35} />
-              <StaticVehicleWheels />
+              <group rotation={[pitch, 0, roll]}>
+                <VehicleBodyMesh kind={c.kind} color={c.color} brakeGlow={0.35} />
+                <StaticVehicleWheels />
+              </group>
             </group>
           );
         })}

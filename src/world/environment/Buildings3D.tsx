@@ -743,6 +743,7 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
 
     for (const b of chunkBuildings) {
       let minElev = Infinity;
+      let maxElev = -Infinity;
       let cx: number;
       let cz: number;
       let w: number;
@@ -757,9 +758,13 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
         if (isBuildingClearedForLandmark(cx, cz, mapData.origin, Math.max(b.width, b.depth) * 0.5)) {
           continue;
         }
+        const hc = getTerrainHeight(cx, cz, slopeMult);
+        minElev = hc;
+        maxElev = hc;
         for (const p of b.polygon) {
           const h = getTerrainHeight(p.x, p.z, slopeMult);
           if (h < minElev) minElev = h;
+          if (h > maxElev) maxElev = h;
         }
       } else {
         let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -770,6 +775,7 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
           if (p.z > maxZ) maxZ = p.z;
           const h = getTerrainHeight(p.x, p.z, slopeMult);
           if (h < minElev) minElev = h;
+          if (h > maxElev) maxElev = h;
         }
         cx = (minX + maxX) / 2;
         cz = (minZ + maxZ) / 2;
@@ -784,10 +790,13 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
       const zInfo = queryZoningAt(cx, cz, mapData.origin);
       const app = pickBuildingAppearance(zInfo?.kind ?? null, b.height, w, d, cx, cz);
 
-      const baseElev = Number.isFinite(minElev) ? minElev - 2.4 : -2.4;
+      // Anchor foundation 3.2m below lowest downhill corner AND extend full height cleanly above highest uphill corner!
+      const safeMin = Number.isFinite(minElev) ? minElev : 0;
+      const safeMax = Number.isFinite(maxElev) ? maxElev : safeMin;
+      const baseElev = safeMin - 3.2;
       const effHeight = b.height + app.heightBoost;
-      const totalH = effHeight + 2.8;
-      const topY = baseElev + totalH;
+      const topY = safeMax + effHeight + 0.4;
+      const totalH = Math.max(3.6, topY - baseElev);
 
       const box = new THREE.BoxGeometry(w, totalH, d);
       const uv = box.attributes.uv;
@@ -858,9 +867,9 @@ export const Buildings3D: React.FC<Buildings3DProps> = ({ mapData }) => {
         pushRoof(app.roofColor, false, flatRoof);
       }
 
-      // 3D Street-Level Protruding Commercial Storefront Awning Canopy!
+      // 3D Street-Level Protruding Commercial Storefront Awning Canopy (anchored cleanly above uphill sidewalk!)
       if (app.awningColor && effHeight >= 5.5) {
-        const awningY = (Number.isFinite(minElev) ? minElev : 0) + 3.85;
+        const awningY = safeMax + 3.65;
         if (awningY < topY - 1.0) {
           const awning = new THREE.BoxGeometry(w + 1.05, 0.34, d + 1.05);
           if (Math.abs(rotY) > 0.005) awning.rotateY(rotY);

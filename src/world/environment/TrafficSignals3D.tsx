@@ -129,8 +129,9 @@ const SignalizedIntersection: React.FC<{
   inter: IntersectionNode;
   phaseOffset: number;
   baseY: number;
+  slopeMult: number;
   spatial: MapSpatialIndex;
-}> = ({ inter, phaseOffset, baseY, spatial }) => {
+}> = ({ inter, phaseOffset, baseY, slopeMult, spatial }) => {
   const registerCollision = useGameStore((s) => s.registerCollision);
   const bulbsRef = useRef<SignalBulbRefs>({
     ewRed: [],
@@ -266,6 +267,7 @@ const SignalizedIntersection: React.FC<{
 
         const relX = chosenX - inter.x;
         const relZ = chosenZ - inter.z;
+        const poleDy = getTerrainHeight(chosenX, chosenZ, slopeMult) + 0.19 - baseY;
         const shareShaft = out.some(
           (prev) => Math.hypot(prev.polePos[0] - relX, prev.polePos[2] - relZ) < 1.2
         );
@@ -281,7 +283,7 @@ const SignalizedIntersection: React.FC<{
           key: `far_right_${i}`,
           dir,
           axis,
-          polePos: [relX, 0, relZ],
+          polePos: [relX, poleDy, relZ],
           rotY,
           armLen,
           shareShaft,
@@ -302,11 +304,12 @@ const SignalizedIntersection: React.FC<{
     for (const f of fallbacks) {
       const placed = spatial.pushOffRoads(inter.x + f.sx * offX, inter.z + f.sz * offZ, inter.x, inter.z, 1.0, 14);
       if (placed.clear) {
+        const poleDy = getTerrainHeight(placed.x, placed.z, slopeMult) + 0.19 - baseY;
         out.push({
           key: f.key,
           dir: f.dir,
           axis: f.axis,
-          polePos: [placed.x - inter.x, 0, placed.z - inter.z],
+          polePos: [placed.x - inter.x, poleDy, placed.z - inter.z],
           rotY: f.rotY,
           armLen: 5.2,
           shareShaft: false,
@@ -314,7 +317,7 @@ const SignalizedIntersection: React.FC<{
       }
     }
     return out;
-  }, [inter, spatial]);
+  }, [inter, spatial, slopeMult, baseY]);
 
   const getRestrictionSignKind = (dir: 'EB' | 'WB' | 'NB' | 'SB'): RoadSignKind | null => {
     const lr = inter.leftRestrictions?.[dir];
@@ -458,8 +461,9 @@ const SignalizedIntersection: React.FC<{
 const StopSignIntersection: React.FC<{
   inter: IntersectionNode;
   baseY: number;
+  slopeMult: number;
   spatial: MapSpatialIndex;
-}> = ({ inter, baseY, spatial }) => {
+}> = ({ inter, baseY, slopeMult, spatial }) => {
   const stopTex = useMemo(() => getStopSignTexture(), []);
   const registerCollision = useGameStore((s) => s.registerCollision);
 
@@ -494,14 +498,15 @@ const StopSignIntersection: React.FC<{
 
       // Plane front (+Z) faces outward along (arm.outTx, arm.outTz) directly toward oncoming driver!
       const rotY = Math.atan2(arm.outTx, arm.outTz);
+      const poleDy = getTerrainHeight(placed.x, placed.z, slopeMult) + 0.19 - baseY;
       out.push({
         key: `stop_${i}`,
-        pos: [placed.x - inter.x, 0, placed.z - inter.z],
+        pos: [placed.x - inter.x, poleDy, placed.z - inter.z],
         rotY,
       });
     }
     return out;
-  }, [inter, spatial]);
+  }, [inter, spatial, slopeMult, baseY]);
 
   return (
     <group position={[inter.x, baseY, inter.z]}>
@@ -602,13 +607,20 @@ export const TrafficSignals3D: React.FC<TrafficSignals3DProps> = ({ mapData }) =
               inter={inter}
               phaseOffset={offset}
               baseY={baseY}
+              slopeMult={slopeMult}
               spatial={spatial}
             />
           );
         }
         if (inter.controlType === 'all_way_stop' || inter.controlType === 'two_way_stop') {
           return (
-            <StopSignIntersection key={inter.id} inter={inter} baseY={baseY} spatial={spatial} />
+            <StopSignIntersection
+              key={inter.id}
+              inter={inter}
+              baseY={baseY}
+              slopeMult={slopeMult}
+              spatial={spatial}
+            />
           );
         }
         return null;

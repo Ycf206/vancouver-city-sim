@@ -1,12 +1,11 @@
 import {
+  getSkyTrainTrackDeckY,
   ProjectedSkyTrainLine,
   ProjectedSkyTrainNetwork,
   sampleSkyTrainLineAt,
-  SKYTRAIN_PLATFORM_HEIGHT,
   SKYTRAIN_TRACK_OFFSET,
   SkyTrainLineId,
 } from './vancouverSkytrain';
-import { getTerrainHeight } from '../utils/terrain';
 
 export type TrainDoorPhase = 'cruising' | 'doors_opening' | 'boarding' | 'doors_closing';
 
@@ -22,6 +21,8 @@ export interface LiveSkyTrainState {
   y: number;
   z: number;
   rotY: number;
+  /** Smooth slope pitch matching hilly Vancouver elevated guideways (radians) */
+  pitch: number;
   speedMs: number;
   phase: TrainDoorPhase;
   /** 0 = fully closed, 1 = wide open sliding doors */
@@ -227,8 +228,22 @@ export function evaluateTrainAtTime(
 
   const wx = sample.x + sideX;
   const wz = sample.z + sideZ;
-  const wy = getTerrainHeight(wx, wz, slopeMult) + SKYTRAIN_PLATFORM_HEIGHT + 1.38;
+  const deckY = getSkyTrainTrackDeckY(line, sample.segIdx, sample.segT, slopeMult, sample.x, sample.z);
+  const wy = deckY + 1.53; // Floor (-1.13) sits cleanly at deckY + 0.40 (~0.25m flush with platform!)
   const rotY = activeSeg.direction === 1 ? sample.rotY : sample.rotY + Math.PI;
+
+  // Compute smooth forward slope pitch along the elevated track (0 while level at station platforms!)
+  let pitch = 0;
+  if (activeSeg.kind === 'travel') {
+    const aheadDist = Math.max(0, Math.min(line.totalLengthMeters, dist + activeSeg.direction * 9));
+    const behindDist = Math.max(0, Math.min(line.totalLengthMeters, dist - activeSeg.direction * 9));
+    const sA = sampleSkyTrainLineAt(line, aheadDist);
+    const sB = sampleSkyTrainLineAt(line, behindDist);
+    const yA = getSkyTrainTrackDeckY(line, sA.segIdx, sA.segT, slopeMult, sA.x, sA.z);
+    const yB = getSkyTrainTrackDeckY(line, sB.segIdx, sB.segT, slopeMult, sB.x, sB.z);
+    const span = Math.max(1, Math.abs(aheadDist - behindDist));
+    pitch = Math.atan2(yA - yB, span);
+  }
 
   const nextSt = line.stations[activeSeg.nextStationIdx];
   const terminusNameEn =
@@ -246,6 +261,7 @@ export function evaluateTrainAtTime(
     y: wy,
     z: wz,
     rotY,
+    pitch,
     speedMs,
     phase,
     doorOpenRatio,

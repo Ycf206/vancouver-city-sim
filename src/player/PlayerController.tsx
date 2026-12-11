@@ -59,6 +59,33 @@ function lerpAngle(current: number, target: number, alpha: number): number {
 }
 
 /**
+ * Returns the leveled concrete surface Y (including smooth 4.8m front driveway ramp)
+ * whenever the player or car is on a hospital's ambulance parking apron on a sloped Vancouver lot!
+ */
+function queryHospitalApronSurfaceY(wx: number, wz: number, fallbackGroundY: number): number | null {
+  const aprons = liveWorldRefs.hospitalAprons;
+  for (let i = 0; i < aprons.length; i++) {
+    const ap = aprons[i];
+    if (Math.abs(wx - ap.cx) > 36 || Math.abs(wz - ap.cz) > 36) continue;
+    const dx = wx - ap.cx;
+    const dz = wz - ap.cz;
+    const cosY = Math.cos(ap.yaw);
+    const sinY = Math.sin(ap.yaw);
+    const lx = dx * cosY - dz * sinY;
+    const lz = dx * sinY + dz * cosY;
+    if (Math.abs(lx) <= ap.halfW && lz >= ap.minZ && lz <= ap.maxZ) {
+      return ap.topY;
+    }
+    // Smooth 4.8m front driveway ramp transitioning cleanly from street to apron
+    if (Math.abs(lx) <= ap.halfW && lz > ap.maxZ && lz <= ap.maxZ + 4.8) {
+      const t = (lz - ap.maxZ) / 4.8;
+      return ap.topY * (1 - t) + Math.min(ap.topY, fallbackGroundY) * t;
+    }
+  }
+  return null;
+}
+
+/**
  * Resolves circle-vs-oriented-box solid collisions against all loaded Vancouver buildings,
  * returning pushed-out XZ coordinates so on-foot characters glide smoothly along walls!
  */
@@ -618,11 +645,27 @@ export const PlayerController: React.FC = () => {
             : isPointInParkOrBeach(spGps.lat, spGps.lng)
               ? -0.32
               : -0.45;
+      let spawnY = elev + surfOffset;
+      // Snap spawn cleanly onto exact slope-adaptive SkyTrain concourse/platform or hospital parking apron!
+      const spSky = querySkyTrainWalkSurface(
+        safeFromCar.x,
+        safeFromCar.z,
+        spawnY,
+        slopeMult,
+        store.activeMap.origin,
+        store.unlockedGateStationId
+      );
+      if (spSky.onSurface) {
+        spawnY = spSky.surfaceWorldY;
+      } else if (sp.bridgeLift <= 0.1) {
+        const hospY = queryHospitalApronSurfaceY(safeFromCar.x, safeFromCar.z, spawnY);
+        if (hospY !== null) spawnY = hospY;
+      }
 
       fPhys.x = safeFromCar.x;
       fPhys.z = safeFromCar.z;
       fPhys.bridgeLift = sp.bridgeLift;
-      fPhys.y = elev + surfOffset;
+      fPhys.y = spawnY;
       fPhys.rotY = sp.rotationY;
       fPhys.vy = 0;
       fPhys.grounded = true;
@@ -678,7 +721,13 @@ export const PlayerController: React.FC = () => {
         carSurfOffset = isPointInParkOrBeach(carLatLng.lat, carLatLng.lng) ? 0.28 : 0.12;
       }
     }
-    const desiredCarY = carTerrain.height + carSurfOffset;
+    let desiredCarY = carTerrain.height + carSurfOffset;
+    if (vPhys.bridgeLift <= 0.1) {
+      const hospCarY = queryHospitalApronSurfaceY(carPos.x, carPos.z, carTerrain.height);
+      if (hospCarY !== null) {
+        desiredCarY = Math.max(desiredCarY, hospCarY + 0.58);
+      }
+    }
     const carVy = THREE.MathUtils.clamp((desiredCarY - carPos.y) * 20, -14, 14);
 
     if (store.deathRespawn.active || store.skytrainRideState.active) {
@@ -1292,13 +1341,14 @@ export const PlayerController: React.FC = () => {
           fPhys.bridgeLift = 0;
         }
 
-        // Elevation-aware SkyTrain walkable concourse, fare gates, stairs, elevated island platform & walkable tracks!
+        // Elevation-aware SkyTrain walkable concourse, ramps, fare gates, stairs, elevated island platform & walkable tracks!
         const curFootTerrainH = getTerrainHeight(fPhys.x, fPhys.z, slopeMult);
         const currentRelY = fPhys.y - curFootTerrainH;
         const skySurf = querySkyTrainWalkSurface(
           nextX,
           nextZ,
-          currentRelY,
+          fPhys.y,
+          slopeMult,
           store.activeMap.origin,
           store.unlockedGateStationId
         );
@@ -1403,22 +1453,17 @@ export const PlayerController: React.FC = () => {
           }
         }
 
-        // Exact surface-aware ground height (SkyTrain Stairs/Platform/Tracks -> Bridges -> Roads/Sidewalks -> Beaches -> Terrain!)
+        // Exact surface-aware ground height (SkyTrain Ramp/Concourse/Stairs/Platform/Tracks -> Hospital Apron -> Bridges -> Roads/Sidewalks -> Beaches -> Terrain!)
         const footSlope = getTerrainSlope(nextX, nextZ, slopeMult);
         let groundY: number;
-        if (skySurf.onSurface && skySurf.station) {
-          const stBaseY = getTerrainHeight(skySurf.station.x, skySurf.station.z, slopeMult);
-          groundY =
-            skySurf.zone === 'concourse'
-              ? Math.max(footSlope.height + 0.08, stBaseY + skySurf.heightOffset)
-              : stBaseY + skySurf.heightOffset;
+        if (skySurf.onSurface) {
+          groundY = skySurf.surfaceWorldY;
         } else {
           const onRoadOrSw =
-            fPhys.bridgeLift < 0.1 && !skySurf.onSurface && spatial.isPointOnAnyRoad(nextX, nextZ, 2.2);
+            fPhys.bridgeLift < 0.1 && spatial.isPointOnAnyRoad(nextX, nextZ, 2.2);
           const surfLatLng = metersToLatLng({ x: nextX, z: nextZ }, store.activeMap.origin);
-          const surfaceOffset = skySurf.onSurface
-            ? skySurf.heightOffset
-            : fPhys.bridgeLift > 0.1
+          const surfaceOffset =
+            fPhys.bridgeLift > 0.1
               ? fPhys.bridgeLift + 0.1
               : onRoadOrSw
                 ? 0.13
@@ -1426,6 +1471,10 @@ export const PlayerController: React.FC = () => {
                   ? -0.32
                   : -0.45;
           groundY = footSlope.height + surfaceOffset;
+          if (fPhys.bridgeLift < 0.1) {
+            const hospY = queryHospitalApronSurfaceY(nextX, nextZ, groundY);
+            if (hospY !== null) groundY = Math.max(groundY, hospY);
+          }
         }
 
         if (jumpDown && !fPhys.jumpWasDown && fPhys.grounded) {
@@ -1858,11 +1907,11 @@ export const PlayerController: React.FC = () => {
           }
         } else {
           const slopeMultNow = store.settings.enableHills ? store.settings.slopeIntensity : 0;
-          const activeRelY = activeY - getTerrainHeight(activeX, activeZ, slopeMultNow);
           const sky = querySkyTrainWalkSurface(
             activeX,
             activeZ,
-            activeRelY,
+            activeY,
+            slopeMultNow,
             store.activeMap.origin,
             store.unlockedGateStationId
           );

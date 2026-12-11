@@ -4,12 +4,14 @@ import { useFrame } from '@react-three/fiber';
 import { RoadMapData } from '../../types/map';
 import {
   getProjectedSkyTrainNetwork,
+  getSkyTrainStationElevations,
+  getSkyTrainTrackDeckY,
   ProjectedSkyTrainNetwork,
   ProjectedSkyTrainStation,
   SKYTRAIN_LINES,
-  SKYTRAIN_PLATFORM_HEIGHT,
   SKYTRAIN_TRACK_OFFSET,
   SkyTrainLineId,
+  SkyTrainStationElevations,
 } from '../data/vancouverSkytrain';
 import {
   computeLiveStationBoardRows,
@@ -254,7 +256,8 @@ const LiveSkyTrainMesh: React.FC<{
     if (!near) return;
 
     grp.position.set(tr.x, tr.y, tr.z);
-    grp.rotation.set(0, tr.rotY, 0);
+    grp.rotation.order = 'YXZ';
+    grp.rotation.set(tr.pitch, tr.rotY, 0);
 
     // Slide all 12 double door leaves smoothly open (0 -> ±0.88m) along the car body!
     const slideOffset = tr.doorOpenRatio * 0.88;
@@ -464,178 +467,201 @@ const SkyTrainStationMesh: React.FC<{
   network: ProjectedSkyTrainNetwork;
   trainCounts: Record<SkyTrainLineId, number>;
   headways: Record<SkyTrainLineId, number>;
-  baseY: number;
+  elev: SkyTrainStationElevations;
   gateUnlocked: boolean;
-}> = ({ st, network, trainCounts, headways, baseY, gateUnlocked }) => {
+}> = ({ st, network, trainCounts, headways, elev, gateUnlocked }) => {
   const signTex = useMemo(() => getStationSignTexture(st), [st]);
   const lineColor = SKYTRAIN_LINES[st.lines[0]].color;
   const stairSteps = 22;
+  const stairRise = Math.max(2.0, elev.platformY - elev.concourseY);
+  const rampDrop = Math.max(0.35, elev.concourseY - (elev.rampEndGroundY - 0.55));
+  const rampLen = Math.hypot(5.2, rampDrop);
+  const rampPitch = Math.atan2(rampDrop, 5.2);
+  const platPierH = Math.max(4.0, elev.platformY - elev.pierBottomY);
 
   return (
-    <group position={[st.x, baseY, st.z]} rotation={[0, st.yaw, 0]}>
-      {/* ─── 1. GROUND CONCOURSE PLAZA (lx -5.8..+5.8, lz +37.8..+48.5, grounded skirt for slopes!) ─── */}
-      <mesh position={[0, -1.24, 43.2]} receiveShadow>
-        <boxGeometry args={[12.0, 2.8, 11.4]} />
-        <meshStandardMaterial color="#cbd5e1" roughness={0.82} />
-      </mesh>
+    <group position={[st.x, 0, st.z]} rotation={[0, st.yaw, 0]}>
+      {/* ─── 1. SLOPE-ADAPTIVE GROUND CONCOURSE PLAZA (Anchored at `elev.concourseY` — NEVER sunk on hills!) ─── */}
+      <group position={[0, elev.concourseY, 0]}>
+        {/* Deep concrete retaining foundation plinth extending 4.8m down so downhill embankments never float */}
+        <mesh position={[0, -2.4, 43.2]} receiveShadow castShadow>
+          <boxGeometry args={[12.2, 4.8, 11.4]} />
+          <meshStandardMaterial color="#cbd5e1" roughness={0.82} />
+        </mesh>
+        {/* Darker architectural retaining wall trim around foundation skirt */}
+        <mesh position={[0, -2.6, 43.2]}>
+          <boxGeometry args={[12.35, 4.2, 11.55]} />
+          <meshStandardMaterial color="#64748b" roughness={0.9} />
+        </mesh>
 
-      {/* Entrance Arch Portal at lz = +48.2 */}
-      <group position={[0, 0, 48.2]}>
-        <mesh position={[-5.2, 2.2, 0]} castShadow>
-          <boxGeometry args={[0.45, 4.4, 0.45]} />
-          <meshStandardMaterial color="#1e293b" metalness={0.5} roughness={0.4} />
+        {/* Smooth Concrete Pedestrian Entry Ramp tapering cleanly from `concourseY` (lz +48.8) down into street/terrain (lz +54.0)! */}
+        <mesh
+          position={[0, -rampDrop * 0.5 - 0.14, 51.4]}
+          rotation={[rampPitch, 0, 0]}
+          receiveShadow
+        >
+          <boxGeometry args={[11.8, 0.36, rampLen]} />
+          <meshStandardMaterial color="#cbd5e1" roughness={0.85} />
         </mesh>
-        <mesh position={[5.2, 2.2, 0]} castShadow>
-          <boxGeometry args={[0.45, 4.4, 0.45]} />
-          <meshStandardMaterial color="#1e293b" metalness={0.5} roughness={0.4} />
-        </mesh>
-        <mesh position={[0, 4.4, 0]} castShadow>
-          <boxGeometry args={[11.0, 1.5, 0.55]} />
-          <meshStandardMaterial color="#0f172a" roughness={0.4} />
-        </mesh>
-        <mesh position={[0, 4.4, 0.3]}>
-          <planeGeometry args={[9.4, 1.35]} />
-          <meshBasicMaterial map={signTex} />
-        </mesh>
-        <mesh position={[0, 4.4, -0.3]} rotation={[0, Math.PI, 0]}>
-          <planeGeometry args={[9.4, 1.35]} />
-          <meshBasicMaterial map={signTex} />
-        </mesh>
-      </group>
 
-      {/* Live 3D Ground Arrival Info Display Board (left side of concourse!) */}
-      <group position={[-4.8, 0, 43.0]} rotation={[0, Math.PI / 2, 0]}>
-        <mesh position={[-1.6, 1.4, 0]}>
-          <cylinderGeometry args={[0.08, 0.08, 2.8, 8]} />
-          <meshStandardMaterial color="#334155" metalness={0.7} />
-        </mesh>
-        <mesh position={[1.6, 1.4, 0]}>
-          <cylinderGeometry args={[0.08, 0.08, 2.8, 8]} />
-          <meshStandardMaterial color="#334155" metalness={0.7} />
-        </mesh>
-        <StationScheduleBoard3D
-          st={st}
-          network={network}
-          trainCounts={trainCounts}
-          headways={headways}
-          position={[0, 2.25, 0]}
-          width={3.8}
-          height={1.4}
-          doubleSided={true}
-        />
-      </group>
-
-      {/* ─── 2. TWO COMPASS CARD VENDING MACHINES (CVM / 售票機 at lx = +4.6, lz = +41.8 & +44.2) ─── */}
-      {[41.8, 44.2].map((mz, idx) => (
-        <group key={`cvm_${idx}`} position={[4.6, 0.16, mz]} rotation={[0, -Math.PI / 2, 0]}>
-          <mesh position={[0, 1.05, 0]} castShadow>
-            <boxGeometry args={[1.15, 2.1, 0.72]} />
-            <meshStandardMaterial color="#005DAA" metalness={0.35} roughness={0.35} />
+        {/* Entrance Arch Portal at lz = +48.2 */}
+        <group position={[0, 0, 48.2]}>
+          <mesh position={[-5.2, 2.2, 0]} castShadow>
+            <boxGeometry args={[0.45, 4.4, 0.45]} />
+            <meshStandardMaterial color="#1e293b" metalness={0.5} roughness={0.4} />
           </mesh>
-          <mesh position={[0, 1.3, 0.37]}>
-            <planeGeometry args={[0.72, 0.56]} />
-            <meshStandardMaterial
-              color="#38bdf8"
-              emissive="#0ea5e9"
-              emissiveIntensity={1.5}
-              roughness={0.15}
-            />
+          <mesh position={[5.2, 2.2, 0]} castShadow>
+            <boxGeometry args={[0.45, 4.4, 0.45]} />
+            <meshStandardMaterial color="#1e293b" metalness={0.5} roughness={0.4} />
           </mesh>
-          <mesh position={[0, 0.72, 0.37]}>
-            <boxGeometry args={[0.78, 0.22, 0.06]} />
-            <meshStandardMaterial color="#0f172a" metalness={0.6} roughness={0.3} />
+          <mesh position={[0, 4.4, 0]} castShadow>
+            <boxGeometry args={[11.0, 1.5, 0.55]} />
+            <meshStandardMaterial color="#0f172a" roughness={0.4} />
           </mesh>
-          <mesh position={[0, 1.88, 0.37]}>
-            <boxGeometry args={[1.05, 0.24, 0.04]} />
-            <meshStandardMaterial color="#f8fafc" emissive="#e0f2fe" emissiveIntensity={0.4} />
+          <mesh position={[0, 4.4, 0.3]}>
+            <planeGeometry args={[9.4, 1.35]} />
+            <meshBasicMaterial map={signTex} />
+          </mesh>
+          <mesh position={[0, 4.4, -0.3]} rotation={[0, Math.PI, 0]}>
+            <planeGeometry args={[9.4, 1.35]} />
+            <meshBasicMaterial map={signTex} />
           </mesh>
         </group>
-      ))}
 
-      {/* ─── 3. COMPASS FARE GATES (閘機 across lx = -3.15..+3.15, lz = +37.8) ─── */}
-      {[-3.15, -1.05, 1.05, 3.15].map((gx, idx) => (
-        <group key={`gate_${idx}`} position={[gx, 0.16, 37.8]}>
-          <mesh position={[0, 0.54, 0]} castShadow>
-            <boxGeometry args={[0.34, 1.08, 1.45]} />
-            <meshStandardMaterial color="#94a3b8" metalness={0.72} roughness={0.28} />
+        {/* Live 3D Ground Arrival Info Display Board (left side of concourse!) */}
+        <group position={[-4.8, 0, 43.0]} rotation={[0, Math.PI / 2, 0]}>
+          <mesh position={[-1.6, 1.4, 0]}>
+            <cylinderGeometry args={[0.08, 0.08, 2.8, 8]} />
+            <meshStandardMaterial color="#334155" metalness={0.7} />
           </mesh>
-          <mesh position={[0, 1.09, 0.45]}>
-            <boxGeometry args={[0.24, 0.04, 0.24]} />
-            <meshStandardMaterial
-              color={gateUnlocked ? '#22c55e' : '#38bdf8'}
-              emissive={gateUnlocked ? '#22c55e' : '#0284c7'}
-              emissiveIntensity={1.8}
-            />
+          <mesh position={[1.6, 1.4, 0]}>
+            <cylinderGeometry args={[0.08, 0.08, 2.8, 8]} />
+            <meshStandardMaterial color="#334155" metalness={0.7} />
           </mesh>
-          <mesh position={[0, 0.92, 0.74]}>
-            <boxGeometry args={[0.22, 0.12, 0.04]} />
-            <meshStandardMaterial
-              color={gateUnlocked ? '#22c55e' : '#ef4444'}
-              emissive={gateUnlocked ? '#22c55e' : '#dc2626'}
-              emissiveIntensity={2.2}
-            />
-          </mesh>
-          {idx < 3 && (
-            <group position={[1.05, 0.56, 0]}>
-              <mesh
-                position={[gateUnlocked ? -0.74 : -0.42, 0, 0]}
-                rotation={[0, gateUnlocked ? -1.15 : 0, 0]}
-              >
-                <boxGeometry args={[0.8, 0.76, 0.06]} />
-                <meshStandardMaterial
-                  color={gateUnlocked ? '#4ade80' : '#f87171'}
-                  emissive={gateUnlocked ? '#16a34a' : '#dc2626'}
-                  emissiveIntensity={0.45}
-                  transparent
-                  opacity={0.74}
-                />
-              </mesh>
-              <mesh
-                position={[gateUnlocked ? 0.74 : 0.42, 0, 0]}
-                rotation={[0, gateUnlocked ? 1.15 : 0, 0]}
-              >
-                <boxGeometry args={[0.8, 0.76, 0.06]} />
-                <meshStandardMaterial
-                  color={gateUnlocked ? '#4ade80' : '#f87171'}
-                  emissive={gateUnlocked ? '#16a34a' : '#dc2626'}
-                  emissiveIntensity={0.45}
-                  transparent
-                  opacity={0.74}
-                />
-              </mesh>
-            </group>
-          )}
+          <StationScheduleBoard3D
+            st={st}
+            network={network}
+            trainCounts={trainCounts}
+            headways={headways}
+            position={[0, 2.25, 0]}
+            width={3.8}
+            height={1.4}
+            doubleSided={true}
+          />
         </group>
-      ))}
 
-      {/* ─── 4. WALKABLE 22-STEP STAIRCASE (lx -3.4..+3.4, lz climbs +37.5 -> +22.0) ─── */}
-      <group>
-        {Array.from({ length: stairSteps }).map((_, i) => {
-          const t = (i + 0.5) / stairSteps;
-          const sz = 37.5 - t * 15.5;
-          const sy = 0.16 + t * (SKYTRAIN_PLATFORM_HEIGHT - 0.16);
-          return (
-            <mesh key={`step_${i}`} position={[0, sy - 0.14, sz]} castShadow receiveShadow>
-              <boxGeometry args={[6.8, 0.28, 0.85]} />
-              <meshStandardMaterial color={i % 2 === 0 ? '#94a3b8' : '#cbd5e1'} roughness={0.85} />
+        {/* ─── 2. TWO COMPASS CARD VENDING MACHINES (CVM / 售票機 at lx = +4.6, lz = +41.8 & +44.2) ─── */}
+        {[41.8, 44.2].map((mz, idx) => (
+          <group key={`cvm_${idx}`} position={[4.6, 0, mz]} rotation={[0, -Math.PI / 2, 0]}>
+            <mesh position={[0, 1.05, 0]} castShadow>
+              <boxGeometry args={[1.15, 2.1, 0.72]} />
+              <meshStandardMaterial color="#005DAA" metalness={0.35} roughness={0.35} />
             </mesh>
-          );
-        })}
-        {/* Inclined Steel Handrails */}
-        {[-3.35, 3.35].map((rx, idx) => (
-          <mesh
-            key={`rail_${idx}`}
-            position={[rx, SKYTRAIN_PLATFORM_HEIGHT * 0.5 + 0.95, 29.75]}
-            rotation={[Math.atan2(SKYTRAIN_PLATFORM_HEIGHT - 0.16, 15.5), 0, 0]}
-          >
-            <boxGeometry args={[0.12, 0.12, 16.6]} />
-            <meshStandardMaterial color="#334155" metalness={0.75} roughness={0.28} />
-          </mesh>
+            <mesh position={[0, 1.3, 0.37]}>
+              <planeGeometry args={[0.72, 0.56]} />
+              <meshStandardMaterial
+                color="#38bdf8"
+                emissive="#0ea5e9"
+                emissiveIntensity={1.5}
+                roughness={0.15}
+              />
+            </mesh>
+            <mesh position={[0, 0.72, 0.37]}>
+              <boxGeometry args={[0.78, 0.22, 0.06]} />
+              <meshStandardMaterial color="#0f172a" metalness={0.6} roughness={0.3} />
+            </mesh>
+            <mesh position={[0, 1.88, 0.37]}>
+              <boxGeometry args={[1.05, 0.24, 0.04]} />
+              <meshStandardMaterial color="#f8fafc" emissive="#e0f2fe" emissiveIntensity={0.4} />
+            </mesh>
+          </group>
         ))}
+
+        {/* ─── 3. COMPASS FARE GATES (閘機 across lx = -3.15..+3.15, lz = +37.8) ─── */}
+        {[-3.15, -1.05, 1.05, 3.15].map((gx, idx) => (
+          <group key={`gate_${idx}`} position={[gx, 0, 37.8]}>
+            <mesh position={[0, 0.54, 0]} castShadow>
+              <boxGeometry args={[0.34, 1.08, 1.45]} />
+              <meshStandardMaterial color="#94a3b8" metalness={0.72} roughness={0.28} />
+            </mesh>
+            <mesh position={[0, 1.09, 0.45]}>
+              <boxGeometry args={[0.24, 0.04, 0.24]} />
+              <meshStandardMaterial
+                color={gateUnlocked ? '#22c55e' : '#38bdf8'}
+                emissive={gateUnlocked ? '#22c55e' : '#0284c7'}
+                emissiveIntensity={1.8}
+              />
+            </mesh>
+            <mesh position={[0, 0.92, 0.74]}>
+              <boxGeometry args={[0.22, 0.12, 0.04]} />
+              <meshStandardMaterial
+                color={gateUnlocked ? '#22c55e' : '#ef4444'}
+                emissive={gateUnlocked ? '#22c55e' : '#dc2626'}
+                emissiveIntensity={2.2}
+              />
+            </mesh>
+            {idx < 3 && (
+              <group position={[1.05, 0.56, 0]}>
+                <mesh
+                  position={[gateUnlocked ? -0.74 : -0.42, 0, 0]}
+                  rotation={[0, gateUnlocked ? -1.15 : 0, 0]}
+                >
+                  <boxGeometry args={[0.8, 0.76, 0.06]} />
+                  <meshStandardMaterial
+                    color={gateUnlocked ? '#4ade80' : '#f87171'}
+                    emissive={gateUnlocked ? '#16a34a' : '#dc2626'}
+                    emissiveIntensity={0.45}
+                    transparent
+                    opacity={0.74}
+                  />
+                </mesh>
+                <mesh
+                  position={[gateUnlocked ? 0.74 : 0.42, 0, 0]}
+                  rotation={[0, gateUnlocked ? 1.15 : 0, 0]}
+                >
+                  <boxGeometry args={[0.8, 0.76, 0.06]} />
+                  <meshStandardMaterial
+                    color={gateUnlocked ? '#4ade80' : '#f87171'}
+                    emissive={gateUnlocked ? '#16a34a' : '#dc2626'}
+                    emissiveIntensity={0.45}
+                    transparent
+                    opacity={0.74}
+                  />
+                </mesh>
+              </group>
+            )}
+          </group>
+        ))}
+
+        {/* ─── 4. WALKABLE 22-STEP STAIRCASE (climbs dynamically from `concourseY` -> `platformY`!) ─── */}
+        <group>
+          {Array.from({ length: stairSteps }).map((_, i) => {
+            const t = (i + 0.5) / stairSteps;
+            const sz = 37.5 - t * 15.5;
+            const sy = t * stairRise;
+            return (
+              <mesh key={`step_${i}`} position={[0, sy - 0.14, sz]} castShadow receiveShadow>
+                <boxGeometry args={[6.8, 0.28, 0.85]} />
+                <meshStandardMaterial color={i % 2 === 0 ? '#94a3b8' : '#cbd5e1'} roughness={0.85} />
+              </mesh>
+            );
+          })}
+          {/* Inclined Steel Handrails dynamically matching exact staircase angle */}
+          {[-3.35, 3.35].map((rx, idx) => (
+            <mesh
+              key={`rail_${idx}`}
+              position={[rx, stairRise * 0.5 + 0.95, 29.75]}
+              rotation={[Math.atan2(stairRise, 15.5), 0, 0]}
+            >
+              <boxGeometry args={[0.12, 0.12, Math.hypot(15.5, stairRise) + 0.4]} />
+              <meshStandardMaterial color="#334155" metalness={0.75} roughness={0.28} />
+            </mesh>
+          ))}
+        </group>
       </group>
 
-      {/* ─── 5. CENTER ISLAND ELEVATED PLATFORM + FULL-LENGTH TWIN TRACK DECKS (y = +6.0m) ─── */}
-      <group position={[0, SKYTRAIN_PLATFORM_HEIGHT, 0]}>
+      {/* ─── 5. CENTER ISLAND ELEVATED PLATFORM + FULL-LENGTH TWIN TRACK DECKS (Anchored at exact `elev.platformY`!) ─── */}
+      <group position={[0, elev.platformY, 0]}>
         {/* Full-length twin station guideway beds & rails (ensures terminus & interchange trains sit cleanly on rails!) */}
         {[-SKYTRAIN_TRACK_OFFSET, SKYTRAIN_TRACK_OFFSET].map((tx, ti) => (
           <group key={`st_track_${ti}`} position={[tx, -0.15, 0]}>
@@ -673,10 +699,10 @@ const SkyTrainStationMesh: React.FC<{
             <meshBasicMaterial color="#facc15" />
           </mesh>
         ))}
-        {/* Support Piers under Island Platform */}
+        {/* Deep Support Piers under Island Platform reaching solidly into hillside ground */}
         {[-15, 0, 15].map((pz, i) => (
-          <mesh key={`pier_${i}`} position={[0, -SKYTRAIN_PLATFORM_HEIGHT / 2 - 0.25, pz]} castShadow>
-            <cylinderGeometry args={[0.78, 0.92, SKYTRAIN_PLATFORM_HEIGHT, 10]} />
+          <mesh key={`pier_${i}`} position={[0, -platPierH / 2 - 0.25, pz]} castShadow>
+            <cylinderGeometry args={[0.78, 0.94, platPierH, 10]} />
             <meshStandardMaterial color="#64748b" roughness={0.88} />
           </mesh>
         ))}
@@ -851,8 +877,8 @@ export const SkyTrain3D: React.FC<SkyTrain3DProps> = ({ mapData }) => {
 
           if (Math.hypot(mx - center.x, mz - center.z) > TRACK_STREAM_RADIUS) continue;
 
-          const y0 = getTerrainHeight(x0, z0, slopeMult) + SKYTRAIN_PLATFORM_HEIGHT - 0.15;
-          const y1 = getTerrainHeight(x1, z1, slopeMult) + SKYTRAIN_PLATFORM_HEIGHT - 0.15;
+          const y0 = getSkyTrainTrackDeckY(line, i, t0, slopeMult, x0, z0);
+          const y1 = getSkyTrainTrackDeckY(line, i, t1, slopeMult, x1, z1);
           const sdx = x1 - x0;
           const sdz = z1 - z0;
           const horizLen = Math.hypot(sdx, sdz);
@@ -862,7 +888,7 @@ export const SkyTrain3D: React.FC<SkyTrain3DProps> = ({ mapData }) => {
 
           const gndM = getTerrainHeight(mx, mz, slopeMult);
           const my = (y0 + y1) * 0.5;
-          const pillarH = Math.max(3.5, my - gndM + 1.2);
+          const pillarH = Math.max(5.5, my - gndM + 4.2);
 
           spans.push({
             key: `tr_${line.id}_${i}_${s}`,
@@ -873,7 +899,7 @@ export const SkyTrain3D: React.FC<SkyTrain3DProps> = ({ mapData }) => {
             yaw,
             pitch,
             color: line.meta.color,
-            pillarY: gndM + pillarH * 0.5 - 0.8,
+            pillarY: my - pillarH * 0.5 - 0.6,
             pillarH,
           });
         }
@@ -887,7 +913,7 @@ export const SkyTrain3D: React.FC<SkyTrain3DProps> = ({ mapData }) => {
       .filter((st) => Math.hypot(st.x - center.x, st.z - center.z) <= STATION_STREAM_RADIUS)
       .map((st) => ({
         st,
-        baseY: getTerrainHeight(st.x, st.z, slopeMult),
+        elev: getSkyTrainStationElevations(st, slopeMult),
       }));
   }, [network, center, slopeMult]);
 
@@ -942,14 +968,14 @@ export const SkyTrain3D: React.FC<SkyTrain3DProps> = ({ mapData }) => {
       ))}
 
       {/* 2. Walkable Island-Platform Stations with Live 3D Arrival Boards, Compass CVM, Gates & Stairs */}
-      {visibleStations.map(({ st, baseY }) => (
+      {visibleStations.map(({ st, elev }) => (
         <SkyTrainStationMesh
           key={st.id}
           st={st}
           network={network}
           trainCounts={trainCounts}
           headways={headways}
-          baseY={baseY}
+          elev={elev}
           gateUnlocked={unlockedGateStationId === st.id}
         />
       ))}

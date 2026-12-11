@@ -61,6 +61,7 @@ interface HospitalLayout {
   cz: number;
   yaw: number;
   baseY: number;
+  rampDrop: number;
   isMain: boolean;
   ambulances: StealableVehicleDef[];
 }
@@ -100,8 +101,9 @@ export const Hospitals3D: React.FC<Hospitals3DProps> = ({ mapData }) => {
           ? snapToNearestRoadLane(h.x, h.z, mapData)
           : { x: h.x, z: h.z + 18, rotationY: 0, roadName: 'Vancouver St' };
       const yaw = nearestRoad.rotationY;
-      const baseY = getTerrainHeight(h.x, h.z, slopeMult);
       const isMain = h.medicalType === 'hospital';
+      const mainW = isMain ? 26 : 18;
+      const mainD = isMain ? 14 : 11;
 
       // Local-to-world helper rotated by yaw (Three.js rotateY(yaw))
       const cosY = Math.cos(yaw);
@@ -110,6 +112,23 @@ export const Hospitals3D: React.FC<Hospitals3DProps> = ({ mapData }) => {
         x: h.x + lx * cosY + lz * sinY,
         z: h.z - lx * sinY + lz * cosY,
       });
+
+      // Sample terrain across the ENTIRE hospital complex & front parking apron so uphill doors/curbs NEVER sink!
+      const halfLotW = (mainW + 4) * 0.5;
+      const lotFrontZ = 6.2 + (mainD + 14.5) * 0.5;
+      const lotBackZ = 6.2 - (mainD + 14.5) * 0.5;
+      let maxLotH = getTerrainHeight(h.x, h.z, slopeMult);
+      for (const lx of [-halfLotW, 0, halfLotW]) {
+        for (const lz of [lotBackZ, 0, 8, lotFrontZ]) {
+          const p = toWorld(lx, lz);
+          const hh = getTerrainHeight(p.x, p.z, slopeMult);
+          if (hh > maxLotH) maxLotH = hh;
+        }
+      }
+      const baseY = maxLotH + 0.06;
+      const rampEndPt = toWorld(0, lotFrontZ + 4.8);
+      const rampEndH = getTerrainHeight(rampEndPt.x, rampEndPt.z, slopeMult);
+      const rampDrop = Math.max(0.3, baseY + 0.2 - (rampEndH - 0.5));
 
       // Park 3 BC Ambulances outside main hospitals (2 at UPCCs) in the front parking apron!
       const ambSlots = isMain ? [-6.2, 0.0, 6.2] : [-3.4, 3.4];
@@ -132,18 +151,33 @@ export const Hospitals3D: React.FC<Hospitals3DProps> = ({ mapData }) => {
         cz: h.z,
         yaw,
         baseY,
+        rampDrop,
         isMain,
         ambulances,
       };
     });
   }, [mapData, slopeMult]);
 
-  // Register active hospital ambulances into liveWorldRefs.stealableVehicles (merged cleanly with street cars!)
+  // Register active hospital ambulances & leveled parking aprons into liveWorldRefs!
   useEffect(() => {
     const takenSet = new Set(takenVehicleIds);
     const hospitalAmbs = allLayouts.flatMap((l) => l.ambulances).filter((a) => !takenSet.has(a.id));
     const nonAmb = liveWorldRefs.stealableVehicles.filter((v) => !v.id.startsWith('amb_'));
     liveWorldRefs.stealableVehicles = [...nonAmb, ...hospitalAmbs];
+
+    liveWorldRefs.hospitalAprons = allLayouts.map((l) => {
+      const mainW = l.isMain ? 26 : 18;
+      const mainD = l.isMain ? 14 : 11;
+      return {
+        cx: l.cx,
+        cz: l.cz,
+        yaw: l.yaw,
+        halfW: (mainW + 4) * 0.5,
+        minZ: 6.2 - (mainD + 14.5) * 0.5,
+        maxZ: 6.2 + (mainD + 14.5) * 0.5,
+        topY: l.baseY + 0.2,
+      };
+    });
   }, [allLayouts, takenVehicleIds]);
 
   const visibleLayouts = useMemo(() => {
@@ -157,20 +191,32 @@ export const Hospitals3D: React.FC<Hospitals3DProps> = ({ mapData }) => {
   return (
     <group name="vancouver-hospitals-3d">
       {visibleLayouts.map((layout) => {
-        const { hospital, cx, cz, yaw, baseY, isMain, ambulances } = layout;
+        const { hospital, cx, cz, yaw, baseY, rampDrop, isMain, ambulances } = layout;
         const mainW = isMain ? 26 : 18;
         const mainH = isMain ? 22 : 12;
         const mainD = isMain ? 14 : 11;
         const signTex = getHospitalSignTexture(hospital.shortName, isMain);
+        const lotFrontZ = 6.2 + (mainD + 14.5) * 0.5;
+        const rampLen = Math.hypot(4.8, rampDrop);
+        const rampPitch = Math.atan2(rampDrop, 4.8);
 
         return (
           <group key={hospital.id}>
-            {/* Hospital Complex + Front Parking Apron */}
+            {/* Hospital Complex + Front Parking Apron + Deep Slope-Retaining Concrete Plinth */}
             <group position={[cx, baseY, cz]} rotation={[0, yaw, 0]}>
-              {/* Paved Concrete Hospital Ground & Ambulance Parking Apron */}
-              <mesh position={[0, 0.08, 6.2]} receiveShadow>
-                <boxGeometry args={[mainW + 4, 0.24, mainD + 14.5]} />
+              {/* Deep 5.2m concrete retaining foundation + paved ambulance parking lot (top flush at y = +0.20, zero float!) */}
+              <mesh position={[0, -2.4, 6.2]} receiveShadow castShadow>
+                <boxGeometry args={[mainW + 4, 5.2, mainD + 14.5]} />
                 <meshStandardMaterial color="#4b5563" roughness={0.9} />
+              </mesh>
+              {/* Smooth Front Driveway Entry Ramp tapering down cleanly into adjacent sloped street/terrain */}
+              <mesh
+                position={[0, 0.2 - rampDrop * 0.5 - 0.14, lotFrontZ + 2.4]}
+                rotation={[rampPitch, 0, 0]}
+                receiveShadow
+              >
+                <boxGeometry args={[mainW + 3.6, 0.36, rampLen]} />
+                <meshStandardMaterial color="#64748b" roughness={0.88} />
               </mesh>
               {/* Parking Lot White Stall Lines */}
               {[-9.2, -3.1, 3.1, 9.2].map((sx, idx) => (
@@ -278,11 +324,11 @@ export const Hospitals3D: React.FC<Hospitals3DProps> = ({ mapData }) => {
               <CuboidCollider args={[mainW / 2, mainH / 2, mainD / 2]} />
             </RigidBody>
 
-            {/* Parked Stealable BC Ambulances in Front Hospital Parking Lot! */}
+            {/* Parked Stealable BC Ambulances seated cleanly ON TOP of the leveled concrete parking apron! */}
             {ambulances
               .filter((amb) => !takenSet.has(amb.id))
               .map((amb) => {
-                const ambY = getTerrainHeight(amb.x, amb.z, slopeMult) + 0.78;
+                const ambY = baseY + 0.78;
                 return (
                   <group
                     key={amb.id}

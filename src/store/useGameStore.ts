@@ -43,6 +43,7 @@ import {
 import { findNearestRespawnHospital } from '../world/data/vancouverHospitals';
 import {
   getProjectedSkyTrainNetwork,
+  getSkyTrainStationElevations,
   SKYTRAIN_LINES,
   SKYTRAIN_PLATFORM_HEIGHT,
   SkyTrainLineId,
@@ -379,6 +380,16 @@ export const liveWorldRefs = {
   cyclists: [] as Array<{ id: string; x: number; z: number; rotY: number }>,
   /** Active stealable parked street cars & hospital BC ambulances registered by 3D scene */
   stealableVehicles: [] as StealableVehicleDef[],
+  /** Leveled concrete hospital parking aprons + entry ramps so players & cars never sink on sloped hospital lots */
+  hospitalAprons: [] as Array<{
+    cx: number;
+    cz: number;
+    yaw: number;
+    halfW: number;
+    minZ: number;
+    maxZ: number;
+    topY: number;
+  }>,
   /** Live 60 FPS positions, speeds, station stops & door states of all 3D SkyTrain trains */
   skytrainTrains: [] as LiveSkyTrainState[],
   skytrainSimTimeSec: 0,
@@ -1290,14 +1301,17 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
     window.setTimeout(() => {
       const latest = get();
-      // Place player cleanly on the destination station's elevated island platform (+6.0m above ground)!
+      // Place player cleanly on the destination station's exact slope-adaptive elevated island platform!
       const platPt = stationLocalToWorld(0, 0, dest);
+      const slopeMult = latest.settings.enableHills ? latest.settings.slopeIntensity : 0;
+      const stElev = getSkyTrainStationElevations(dest, slopeMult);
+      const platLift = stElev.platformY - getTerrainHeight(platPt.x, platPt.z, slopeMult);
       liveWorldRefs.lastTeleportAt = Date.now();
       liveWorldRefs.pendingOnFootSpawn = {
         x: platPt.x,
         z: platPt.z,
         rotationY: dest.yaw,
-        bridgeLift: SKYTRAIN_PLATFORM_HEIGHT,
+        bridgeLift: platLift,
       };
 
       if (latest.settings.timeMode === 'gta_cycle') {
@@ -1575,6 +1589,11 @@ export const useGameStore = create<GameStore>((set, get) => ({
     const exitPt = st
       ? stationLocalToWorld(train.trackSide * 2.1, 0, st)
       : { x: train.x, z: train.z };
+    const slopeMult = s.settings.enableHills ? s.settings.slopeIntensity : 0;
+    const exitLift = st
+      ? getSkyTrainStationElevations(st, slopeMult).platformY -
+        getTerrainHeight(exitPt.x, exitPt.z, slopeMult)
+      : SKYTRAIN_PLATFORM_HEIGHT;
 
     playCarDoorSound(false, s.settings.soundEnabled);
     liveWorldRefs.lastTeleportAt = Date.now();
@@ -1582,7 +1601,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
       x: exitPt.x,
       z: exitPt.z,
       rotationY: st ? st.yaw : train.rotY,
-      bridgeLift: SKYTRAIN_PLATFORM_HEIGHT,
+      bridgeLift: exitLift,
     };
     set({
       ridingTrainId: null,
