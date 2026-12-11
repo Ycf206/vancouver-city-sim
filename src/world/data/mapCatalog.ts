@@ -66,6 +66,17 @@ export const STATIC_MAP_CATALOG: StaticMapDatasetEntry[] = [
     role: 'embedded',
   },
   {
+    id: 'vancouver-zoning',
+    category: 'environment',
+    nameZh: '溫哥華官方土地用途分區 (Zoning Districts API)',
+    path: '/maps/zoning/vancouver-zoning.json + opendata.vancouver.ca API',
+    format: '1,637 多邊形 (8 大用途類別)',
+    recordSummary:
+      '來自 City of Vancouver Open Data zoning-districts-and-labels API，即時驅動 3D 建築風格（玻璃摩天樓、商舖遮雨棚、Gastown 紅磚、3D 斜頂獨立屋、工業波紋倉庫）與地面環境材質',
+    sizeLabel: '208.5 KB',
+    role: 'primary',
+  },
+  {
     id: 'vancouver-skytrain',
     category: 'environment',
     nameZh: '溫哥華市天車站、高架路軌與 TransLink 班距頻率',

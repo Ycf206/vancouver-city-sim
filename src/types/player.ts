@@ -44,6 +44,8 @@ export type InteractionKind =
   | 'skytrain_ticket_machine'
   | 'skytrain_fare_gate'
   | 'skytrain_board'
+  | 'skytrain_board_live'
+  | 'skytrain_exit_live'
   | 'atm'
   | 'shop'
   | 'pharmacy'
@@ -51,6 +53,17 @@ export type InteractionKind =
   | 'pool'
   | 'police'
   | 'landmark';
+
+export interface ActiveTrainRideStatus {
+  trainId: string;
+  lineNameZh: string;
+  lineColor: string;
+  terminusNameEn: string;
+  nextStationNameZh: string;
+  stoppedStationNameZh: string | null;
+  doorsOpen: boolean;
+  dwellRemainingSec: number;
+}
 
 export interface ActiveInteractionPrompt {
   id: string;
@@ -124,6 +137,7 @@ export interface DeathRespawnState {
   hospitalName: string;
   hospitalAddress: string;
   feeCad: number;
+  reasonZh?: string;
 }
 
 export interface RideHistoryEntry {
@@ -159,6 +173,7 @@ export interface DataOverlayLayers {
   crosswalks: boolean;
   hospitals: boolean;
   skytrain: boolean;
+  zoning: boolean;
   bridges: boolean;
 }
 
@@ -206,4 +221,6 @@ export interface PlayerTelemetry {
   currentSpeedLimitKmh: number;
   nearestIntersectionName: string | null;
   currentAreaName: string | null;
+  currentZoningDistrict: string | null;
+  currentZoningNameZh: string | null;
 }

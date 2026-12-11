@@ -161,7 +161,13 @@ export const CircularMinimap: React.FC<CircularMinimapProps> = ({ compact = fals
 
           // Subtle architectural building blocks
           if (spanR <= 260) {
-            const bldgs = queryLoadedBuildingAABBs(viewMinX, viewMinZ, viewMaxX, viewMaxZ);
+            const bldgs = queryLoadedBuildingAABBs(
+              viewMinX,
+              viewMinZ,
+              viewMaxX,
+              viewMaxZ,
+              activeMap.origin
+            );
             if (bldgs.length > 0) {
               ctx.fillStyle = '#252f3d';
               for (let i = 0; i < bldgs.length; i++) {

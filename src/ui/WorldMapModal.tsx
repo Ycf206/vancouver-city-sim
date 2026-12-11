@@ -14,6 +14,12 @@ import {
 } from '../world/data/vancouverWaterParks';
 import { getProjectedHospitals } from '../world/data/vancouverHospitals';
 import { getProjectedSkyTrainNetwork, SKYTRAIN_LINES } from '../world/data/vancouverSkytrain';
+import {
+  ensureVancouverZoningLoaded,
+  LAND_USE_META,
+  queryZoningPolygonsInBounds,
+  subscribeZoningUpdates,
+} from '../world/data/vancouverZoning';
 import { ensureBuildingTilesForBounds, queryLoadedBuildingAABBs } from '../world/environment/Buildings3D';
 
 const MIN_ZOOM = 1;
@@ -158,6 +164,12 @@ export const WorldMapModal: React.FC = () => {
   const [center, setCenter] = useState<Vec2>({ x: 0, z: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const [bldgTileTick, setBldgTileTick] = useState(0);
+  const [zoningTick, setZoningTick] = useState(0);
+
+  useEffect(() => {
+    void ensureVancouverZoningLoaded();
+    return subscribeZoningUpdates(() => setZoningTick((t) => t + 1));
+  }, []);
 
   const dragRef = useRef({
     active: false,
@@ -372,12 +384,63 @@ export const WorldMapModal: React.FC = () => {
     drawPolys(envPolygons.beaches, '#8c7a5d', '#a89472', 0.9);
     drawPolys(envPolygons.water, '#0d4a73', '#237db8', 1.5);
 
+    // 1.5. Optional City of Vancouver Official Zoning Districts Land-Use Color Overlay
+    if (dataOverlayLayers.zoning) {
+      const zPolys = queryZoningPolygonsInBounds(
+        viewMinX,
+        viewMinZ,
+        viewMaxX,
+        viewMaxZ,
+        activeMap.origin
+      );
+      ctx.save();
+      for (let i = 0; i < zPolys.length; i++) {
+        const { poly, offsetX, offsetZ } = zPolys[i];
+        const ring = poly.ring;
+        if (ring.length < 6) continue;
+        const color = LAND_USE_META[poly.kind].mapColor;
+        ctx.beginPath();
+        for (let k = 0; k < ring.length; k += 2) {
+          const [sx, sy] = worldToScreen(ring[k] + offsetX, ring[k + 1] + offsetZ);
+          if (k === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        }
+        ctx.closePath();
+        ctx.globalAlpha = 0.28;
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.globalAlpha = 0.7;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.0;
+        ctx.stroke();
+
+        // Crisp district code label when polygon spans >= 56px on screen
+        const pw = (poly.maxX - poly.minX) * pxPerMeter;
+        const ph = (poly.maxZ - poly.minZ) * pxPerMeter;
+        if (pw >= 56 && ph >= 28) {
+          const [cxS, cyS] = worldToScreen(
+            (poly.minX + poly.maxX) * 0.5 + offsetX,
+            (poly.minZ + poly.maxZ) * 0.5 + offsetZ
+          );
+          ctx.globalAlpha = 0.92;
+          ctx.font = 'bold 10px ui-monospace, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#090d14';
+          ctx.fillText(poly.district, cxS + 1, cyS + 1);
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(poly.district, cxS, cyS);
+        }
+      }
+      ctx.restore();
+    }
+
     // 2. Real Building Footprints (streamed cleanly when zoomed in < 3.6km)
     if (viewMetersW < 3600 && activeMap.id === 'vancouver-city-full') {
       ensureBuildingTilesForBounds(viewMinX, viewMinZ, viewMaxX, viewMaxZ).then((loadedNew) => {
         if (loadedNew) setBldgTileTick((t) => t + 1);
       });
-      const tileBldgs = queryLoadedBuildingAABBs(viewMinX, viewMinZ, viewMaxX, viewMaxZ);
+      const tileBldgs = queryLoadedBuildingAABBs(viewMinX, viewMinZ, viewMaxX, viewMaxZ, activeMap.origin);
       if (tileBldgs.length > 0) {
         ctx.fillStyle = '#222c3a';
         ctx.strokeStyle = '#314054';
@@ -770,6 +833,7 @@ export const WorldMapModal: React.FC = () => {
     telemetry.vehicleZ,
     telemetry.vehicleRotY,
     bldgTileTick,
+    zoningTick,
     envPolygons,
     hospitalPois,
     skytrainNet,

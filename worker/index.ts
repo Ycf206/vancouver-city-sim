@@ -280,6 +280,48 @@ export default {
       }
     }
 
+    if (url.pathname === '/api/vancouver-zoning') {
+      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') || '20')));
+      const offset = Math.max(0, Number(url.searchParams.get('offset') || '0'));
+      const lat = url.searchParams.get('lat');
+      const lng = url.searchParams.get('lng');
+
+      const upstreamParams = new URLSearchParams({
+        limit: String(limit),
+        offset: String(offset),
+      });
+      if (lat && lng && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+        upstreamParams.set(
+          'where',
+          `within_distance(geo_point_2d, geom'POINT(${Number(lng).toFixed(5)} ${Number(lat).toFixed(5)})', 1200m)`
+        );
+      }
+
+      const upstreamUrl = `https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/zoning-districts-and-labels/records?${upstreamParams.toString()}`;
+      try {
+        const upstream = await fetch(upstreamUrl, {
+          cf: { cacheTtl: 86400, cacheEverything: true },
+        } as RequestInit);
+        const text = await upstream.text();
+        return new Response(text, {
+          status: upstream.status,
+          headers: {
+            'Content-Type': 'application/json',
+            'Cache-Control': upstream.ok ? 'public, max-age=3600, s-maxage=86400' : 'no-store',
+            'X-Vancouver-Zoning-Proxy': 'cloudflare-worker',
+          },
+        });
+      } catch (err) {
+        return new Response(
+          JSON.stringify({ error: 'Failed to reach Vancouver Zoning Open Data API', detail: String(err) }),
+          {
+            status: 502,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
+      }
+    }
+
     return env.ASSETS.fetch(request);
   },
 };

@@ -10,6 +10,7 @@ import {
 import { RoadMapData, SignalPhaseState, Vec2 } from '../types/map';
 import {
   ActiveInteractionPrompt,
+  ActiveTrainRideStatus,
   ActiveVehicleState,
   BackpackItem,
   CompassHistoryEntry,
@@ -47,6 +48,7 @@ import {
   SkyTrainLineId,
   stationLocalToWorld,
 } from '../world/data/vancouverSkytrain';
+import { LiveSkyTrainState } from '../world/data/skytrainSim';
 import {
   fetchTransLinkSkyTrainSchedule,
   getDefaultTransLinkSchedule,
@@ -144,6 +146,7 @@ const DEFAULT_DATA_OVERLAY_LAYERS: DataOverlayLayers = {
   crosswalks: false,
   hospitals: false,
   skytrain: false,
+  zoning: false,
   bridges: false,
 };
 
@@ -324,6 +327,8 @@ function createInitialTelemetry(map: RoadMapData): PlayerTelemetry {
     currentSpeedLimitKmh: 50,
     nearestIntersectionName: null,
     currentAreaName: null,
+    currentZoningDistrict: null,
+    currentZoningNameZh: null,
   };
 }
 
@@ -374,6 +379,9 @@ export const liveWorldRefs = {
   cyclists: [] as Array<{ id: string; x: number; z: number; rotY: number }>,
   /** Active stealable parked street cars & hospital BC ambulances registered by 3D scene */
   stealableVehicles: [] as StealableVehicleDef[],
+  /** Live 60 FPS positions, speeds, station stops & door states of all 3D SkyTrain trains */
+  skytrainTrains: [] as LiveSkyTrainState[],
+  skytrainSimTimeSec: 0,
 
   pendingVehicleReset: null as {
     x: number;
@@ -416,6 +424,8 @@ export interface GameStore {
   unlockedGateStationId: string | null;
   skytrainSchedule: TransLinkScheduleState;
   skytrainRideState: SkyTrainRideState;
+  ridingTrainId: string | null;
+  ridingTrainStatus: ActiveTrainRideStatus | null;
   activeVehicle: ActiveVehicleState;
   takenVehicleIds: string[];
   deathRespawn: DeathRespawnState;
@@ -490,6 +500,9 @@ export interface GameStore {
   topUpCompassCard: (amountCad: number) => boolean;
   tapCompassFareGate: (stationId: string, stationNameZh: string) => boolean;
   rideSkyTrainToStation: (destStationId: string, lineId: SkyTrainLineId) => void;
+  boardLiveSkyTrain: (trainId: string) => void;
+  exitLiveSkyTrain: () => void;
+  updateRidingTrainStatus: (status: ActiveTrainRideStatus | null) => void;
 
   // GPS Navigation & Teleport
   setRouteDestination: (target: Vec2, destinationName?: string) => void;
@@ -544,6 +557,8 @@ export const useGameStore = create<GameStore>((set, get) => ({
   unlockedGateStationId: null,
   skytrainSchedule: getDefaultTransLinkSchedule(initialLighting.hoursFloat),
   skytrainRideState: { active: false, fromName: '', toName: '', lineNameZh: '', lineColor: '#005DAA' },
+  ridingTrainId: null,
+  ridingTrainStatus: null,
   activeVehicle: {
     kind: 'sedan',
     color: '#f8fafc',
@@ -622,7 +637,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
     });
   },
 
-  triggerHospitalRespawn: (_reasonZh) => {
+  triggerHospitalRespawn: (reasonZh) => {
     const s = get();
     if (s.deathRespawn.active) return;
 
@@ -636,6 +651,8 @@ export const useGameStore = create<GameStore>((set, get) => ({
     // Close modals and show GTA-style WASTED / Hospital Rescue screen
     set({
       vitals: deadVitals,
+      ridingTrainId: null,
+      ridingTrainStatus: null,
       showWorldMapModal: false,
       showPhoneModal: false,
       showBackpackModal: false,
@@ -646,6 +663,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         hospitalName: nearest.chineseName,
         hospitalAddress: nearest.address,
         feeCad,
+        reasonZh,
       },
     });
 
@@ -691,7 +709,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         controlMode: 'on_foot',
         activeRoute: null,
         vitals: nextVitals,
-        deathRespawn: { active: false, hospitalName: '', hospitalAddress: '', feeCad: 0 },
+        deathRespawn: { active: false, hospitalName: '', hospitalAddress: '', feeCad: 0, reasonZh: undefined },
         worldToast:
           feeCad > 0
             ? `已於最近醫院「${nearest.chineseName}」出院（醫療費 -$${feeCad} CAD）`
@@ -752,7 +770,20 @@ export const useGameStore = create<GameStore>((set, get) => ({
       return;
     }
 
+    if (s.ridingTrainId) {
+      s.exitLiveSkyTrain();
+      return;
+    }
+
     const prompt = s.activeInteraction;
+    if (prompt?.kind === 'skytrain_board_live' && prompt.targetId) {
+      s.boardLiveSkyTrain(prompt.targetId);
+      return;
+    }
+    if (prompt?.kind === 'skytrain_exit_live') {
+      s.exitLiveSkyTrain();
+      return;
+    }
     if (prompt?.kind === 'vehicle_hijack' && prompt.targetId) {
       const targetVeh = liveWorldRefs.stealableVehicles.find((v) => v.id === prompt.targetId);
       if (targetVeh) {
@@ -1102,6 +1133,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         crosswalks: enabled,
         hospitals: enabled,
         skytrain: enabled,
+        zoning: enabled,
         bridges: enabled,
       },
     }),
@@ -1258,8 +1290,8 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
     window.setTimeout(() => {
       const latest = get();
-      // Place player cleanly on the destination station's elevated platform (+6.0m above ground)!
-      const platPt = stationLocalToWorld(1.5, 0, dest);
+      // Place player cleanly on the destination station's elevated island platform (+6.0m above ground)!
+      const platPt = stationLocalToWorld(0, 0, dest);
       liveWorldRefs.lastTeleportAt = Date.now();
       liveWorldRefs.pendingOnFootSpawn = {
         x: platPt.x,
@@ -1498,6 +1530,69 @@ export const useGameStore = create<GameStore>((set, get) => ({
       },
     });
   },
+
+  boardLiveSkyTrain: (trainId) => {
+    const s = get();
+    const train = liveWorldRefs.skytrainTrains.find((t) => t.id === trainId);
+    if (!train) return;
+    if (train.doorOpenRatio < 0.35 || !train.stoppedStationId) {
+      set({ worldToast: '請等候列車停穩並開啟車門後再上車！' });
+      return;
+    }
+    playCarDoorSound(true, s.settings.soundEnabled);
+    set({
+      controlMode: 'on_foot',
+      ridingTrainId: train.id,
+      activeSkyTrainStationId: null,
+      ridingTrainStatus: {
+        trainId: train.id,
+        lineNameZh: train.lineNameZh,
+        lineColor: train.lineColor,
+        terminusNameEn: train.terminusNameEn,
+        nextStationNameZh: train.nextStationNameZh,
+        stoppedStationNameZh: train.stoppedStationNameZh,
+        doorsOpen: true,
+        dwellRemainingSec: Math.ceil(train.dwellRemainingSec),
+      },
+      worldToast: `已登上 ${train.lineNameZh}（往 ${train.terminusNameEn}），到站開門時可走下車或按 [F] 下車`,
+    });
+  },
+
+  exitLiveSkyTrain: () => {
+    const s = get();
+    if (!s.ridingTrainId) return;
+    const train = liveWorldRefs.skytrainTrains.find((t) => t.id === s.ridingTrainId);
+    if (!train) {
+      set({ ridingTrainId: null, ridingTrainStatus: null });
+      return;
+    }
+    if (!train.stoppedStationId || train.doorOpenRatio < 0.35) {
+      set({ worldToast: '列車行駛中車門已關閉，請等候到達下一站並開門後下車！' });
+      return;
+    }
+    const net = getProjectedSkyTrainNetwork(s.activeMap.origin);
+    const st = net.stationById.get(train.stoppedStationId);
+    const exitPt = st
+      ? stationLocalToWorld(train.trackSide * 2.1, 0, st)
+      : { x: train.x, z: train.z };
+
+    playCarDoorSound(false, s.settings.soundEnabled);
+    liveWorldRefs.lastTeleportAt = Date.now();
+    liveWorldRefs.pendingOnFootSpawn = {
+      x: exitPt.x,
+      z: exitPt.z,
+      rotationY: st ? st.yaw : train.rotY,
+      bridgeLift: SKYTRAIN_PLATFORM_HEIGHT,
+    };
+    set({
+      ridingTrainId: null,
+      ridingTrainStatus: null,
+      unlockedGateStationId: train.stoppedStationId,
+      worldToast: `已於「${train.stoppedStationNameZh}」下車，可走下樓梯出站`,
+    });
+  },
+
+  updateRidingTrainStatus: (ridingTrainStatus) => set({ ridingTrainStatus }),
 
   updateSeat: (patch) => set((s) => ({ seat: { ...s.seat, ...patch } })),
   resetSeat: () => set({ seat: { height: 0, foreAft: 0 } }),

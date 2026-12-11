@@ -58,6 +58,8 @@ export const GameHUD: React.FC = () => {
   const vitals = useGameStore((s) => s.vitals);
   const deathRespawn = useGameStore((s) => s.deathRespawn);
   const skytrainRideState = useGameStore((s) => s.skytrainRideState);
+  const ridingTrainStatus = useGameStore((s) => s.ridingTrainStatus);
+  const exitLiveSkyTrain = useGameStore((s) => s.exitLiveSkyTrain);
   const activeVehicle = useGameStore((s) => s.activeVehicle);
   const toggleVehicleSiren = useGameStore((s) => s.toggleVehicleSiren);
   const dayNight = useGameStore((s) => s.dayNight);
@@ -234,7 +236,9 @@ export const GameHUD: React.FC = () => {
               WASTED
             </div>
             <div className="text-sm font-bold text-white tracking-wide">
-              生命值歸零 · 正在送往最近醫院急救
+              {deathRespawn.reasonZh
+                ? `${deathRespawn.reasonZh} · 正在送往最近醫院急救`
+                : '生命值歸零 · 正在送往最近醫院急救'}
             </div>
             <div className="pt-1 text-xs font-semibold text-emerald-300">
               {deathRespawn.hospitalName}
@@ -301,6 +305,43 @@ export const GameHUD: React.FC = () => {
         )}
       </div>
 
+      {/* LIVE SKYTRAIN IN-CABIN STATUS PILL (GTA minimal translucent bottom-center bar) */}
+      {ridingTrainStatus && (
+        <div className="fixed left-1/2 -translate-x-1/2 bottom-16 z-35 select-none">
+          <div
+            className="px-4 py-2 rounded-lg bg-black/84 border border-white/15 shadow-2xl backdrop-blur-md flex items-center gap-3 text-xs text-white"
+            style={{ borderLeft: `4px solid ${ridingTrainStatus.lineColor}` }}
+          >
+            <TrainFront className="w-4 h-4 shrink-0" style={{ color: ridingTrainStatus.lineColor }} />
+            <div className="leading-tight">
+              <div className="font-black flex items-center gap-2">
+                <span>{ridingTrainStatus.lineNameZh}</span>
+                <span className="text-[11px] font-semibold text-sky-300">
+                  往 {ridingTrainStatus.terminusNameEn}
+                </span>
+              </div>
+              <div className="text-[11px] text-zinc-300 mt-0.5">
+                {ridingTrainStatus.stoppedStationNameZh
+                  ? `已停靠：${ridingTrainStatus.stoppedStationNameZh}`
+                  : `下一站：${ridingTrainStatus.nextStationNameZh}`}
+              </div>
+            </div>
+            {ridingTrainStatus.doorsOpen ? (
+              <button
+                onClick={exitLiveSkyTrain}
+                className="ml-1 px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-black font-black text-[11px] transition animate-pulse"
+              >
+                開門中 · [F] 下車 ({ridingTrainStatus.dwellRemainingSec}s)
+              </button>
+            ) : (
+              <span className="ml-1 px-2 py-1 rounded bg-white/10 text-zinc-300 font-mono text-[10.5px] font-bold">
+                行駛中 · 車門鎖定
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* CONTEXTUAL FLOATING INTERACTION PROMPT (NO BOTTOM FOOTER BAR!) */}
       {!showTouchControls && (
         <div className="fixed left-1/2 -translate-x-1/2 bottom-6 z-30 flex items-center gap-2">
@@ -323,7 +364,7 @@ export const GameHUD: React.FC = () => {
             </button>
           )}
 
-          {controlMode === 'on_foot' && !telemetry.canEnterVehicle && (
+          {controlMode === 'on_foot' && !ridingTrainStatus && !telemetry.canEnterVehicle && (
             <button
               onClick={callVehicleNearby}
               className="px-3.5 py-1.5 rounded bg-black/72 hover:bg-black/90 border border-white/20 text-zinc-200 text-xs font-semibold shadow-xl flex items-center gap-2 backdrop-blur-sm transition"

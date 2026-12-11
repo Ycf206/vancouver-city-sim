@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Ban,
   Bike,
+  Building2,
   Cross,
   Database,
   Eye,
@@ -27,6 +28,11 @@ import {
   stationLocalToWorld,
   VANCOUVER_SKYTRAIN_STATIONS,
 } from '../world/data/vancouverSkytrain';
+import {
+  ensureVancouverZoningLoaded,
+  getZoningDatasetState,
+  subscribeZoningUpdates,
+} from '../world/data/vancouverZoning';
 
 type InspectorTab = 'layers' | 'nearby' | 'catalog';
 
@@ -53,6 +59,12 @@ export const TrafficDataPanel: React.FC = () => {
   const skytrainSchedule = useGameStore((s) => s.skytrainSchedule);
 
   const [tab, setTab] = useState<InspectorTab>('layers');
+  const [zoningMeta, setZoningMeta] = useState(() => getZoningDatasetState());
+
+  useEffect(() => {
+    void ensureVancouverZoningLoaded();
+    return subscribeZoningUpdates(() => setZoningMeta(getZoningDatasetState()));
+  }, []);
 
   const stats = useMemo(() => {
     const speedBuckets = new Map<number, number>();
@@ -281,6 +293,16 @@ export const TrafficDataPanel: React.FC = () => {
       Icon: TrainFront,
     },
     {
+      key: 'zoning',
+      label: '土地用途分區 (Zoning Districts)',
+      countText: `${(zoningMeta.totalZones || 1637).toLocaleString()} 區`,
+      detail: zoningMeta.apiSynced
+        ? 'Vancouver Open Data API 即時同步 · 驅動 3D 建築與地面環境'
+        : '官方土地分區（市中心／商業／古蹟／獨立屋／公寓／工業／農林）',
+      dotColor: '#8b5cf6',
+      Icon: Building2,
+    },
+    {
       key: 'bridges',
       label: '橋樑與高架橋 (Bridges)',
       countText: `${stats.bridgeCount.toLocaleString()} 段`,
@@ -317,7 +339,7 @@ export const TrafficDataPanel: React.FC = () => {
       {/* Tabs */}
       <div className="px-3 pt-2 bg-black/35 border-b border-white/10 flex items-center gap-1.5 text-xs">
         {([
-          ['layers', `地圖圖層 (${activeCount}/10)`],
+          ['layers', `地圖圖層 (${activeCount}/11)`],
           ['nearby', '周邊即時資料'],
           ['catalog', '所有資料清單'],
         ] as const).map(([id, label]) => (
@@ -433,8 +455,8 @@ export const TrafficDataPanel: React.FC = () => {
                       best = st;
                     }
                   }
-                  const entrance = stationLocalToWorld(10.5, 14.5, best);
-                  teleportPlayer(entrance.x, entrance.z, best.yaw, true);
+                  const entrance = stationLocalToWorld(0, 44.5, best);
+                  teleportPlayer(entrance.x, entrance.z, best.yaw + Math.PI, true);
                   setShowWorldMapModal(false);
                   toggle();
                 }}
@@ -485,6 +507,12 @@ export const TrafficDataPanel: React.FC = () => {
                 <div className="grid grid-cols-2 gap-y-1 gap-x-2 text-[11px]">
                   <span className="text-zinc-400">街名</span>
                   <span className="font-bold text-white truncate">{nearbyInfo.closestRoad.name}</span>
+                  <span className="text-zinc-400">土地用途分區</span>
+                  <span className="font-bold text-violet-300 truncate">
+                    {telemetry.currentZoningDistrict
+                      ? `${telemetry.currentZoningDistrict} · ${telemetry.currentZoningNameZh}`
+                      : '載入中...'}
+                  </span>
                   <span className="text-zinc-400">限速</span>
                   <span className="font-mono font-bold text-amber-300">
                     {nearbyInfo.closestRoad.speedLimitKmh} km/h

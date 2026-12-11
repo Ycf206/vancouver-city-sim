@@ -487,8 +487,8 @@ export const SettingsModal: React.FC = () => {
                 <span className="font-mono text-sky-300 font-bold">G</span>
                 <span className="text-slate-400">手機（含 BC Geocoder 召車）／個人背包</span>
                 <span className="font-mono text-amber-300 font-bold">M (手機) · B (背包)</span>
-                <span className="text-slate-400">切換視角 / 全城大地圖 / 重設起點</span>
-                <span className="font-mono text-fuchsia-300 font-bold">V (視角) · Tab (地圖) · R (起點)</span>
+                <span className="text-slate-400">切換視角 / 全城大地圖</span>
+                <span className="font-mono text-fuchsia-300 font-bold">V (視角) · Tab (地圖)</span>
               </div>
 
               <div className="bg-slate-950/60 p-4 rounded-xl border border-slate-800 grid grid-cols-2 gap-y-2 gap-x-4">

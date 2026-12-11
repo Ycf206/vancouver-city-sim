@@ -395,17 +395,17 @@ export function sampleSkyTrainLineAt(
 }
 
 /**
- * Station Local Geometry Layout Constants (shared identically between SkyTrain3D meshes AND PlayerController walkable stairs/platform & F-key prompts!).
+ * Unified Vancouver SkyTrain Station Geometry & Walkable Track Layout:
  * Local frame is centered at station (x, z) rotated by `station.yaw`:
- *  - Local Z = along track/platform axis (-24m .. +24m)
- *  - Local X = perpendicular to track (+X = Concourse / Entrance / Stairs / Fare Gates side)
- *  - Platform deck: local X in [-4.5, +4.5], local Z in [-24, +24], elevation = terrain + 6.0m
- *  - Walkable Stairs: local X in [+4.5, +12.5], local Z in [-10, +6] (climbs linearly from terrain+0.15 at Z=+6 up to terrain+6.0 at Z=-10!)
- *  - Ground Concourse: local X in [+4.5, +15.5], local Z in [+6, +18], elevation = terrain + 0.15m
- *  - Fare Gates line: local X in [+5.0, +12.5], local Z = +6.6m (blocks entry to stairs until Compass Card tapped!)
- *  - Compass Ticket Machines (CVM): local X = +13.5m, local Z = +11.5m (ground concourse)
+ *  - Twin Elevated Tracks: lx = -4.85m (Track A, Dir +1) and lx = +4.85m (Track B, Dir -1) at y = +6.0m
+ *  - Center Island Platform: lx in [-3.45, +3.45], lz in [-22, +22], y = +6.0m (10cm flush with train doors!)
+ *  - Walkable Staircase (between tracks at +Z end): lx in [-3.45, +3.45], lz climbs from +37.5 (+0.16m) -> +22.0 (+6.0m)
+ *  - Compass Fare Gates: lx in [-3.45, +3.45], lz = +37.8m (blocks stairs until tapped open with [F])
+ *  - Ground Concourse Plaza & Entrance Arch: lx in [-5.8, +5.8], lz in [+37.8, +48.5], y = +0.16m
+ *  - Compass Card Vending Machines (CVM): lx = +4.5m, lz = +41.8m & +44.2m
  */
 export const SKYTRAIN_PLATFORM_HEIGHT = 6.0;
+export const SKYTRAIN_TRACK_OFFSET = 4.85;
 
 export function worldToStationLocal(
   wx: number,
@@ -438,9 +438,10 @@ export function stationLocalToWorld(
 
 export interface SkyTrainSurfaceQuery {
   onSurface: boolean;
-  zone: 'none' | 'concourse' | 'stairs' | 'platform';
+  zone: 'none' | 'concourse' | 'stairs' | 'platform' | 'track';
   station: ProjectedSkyTrainStation | null;
   heightOffset: number;
+  localZ: number;
   nearTicketMachine: boolean;
   nearFareGate: boolean;
   onBoardingZone: boolean;
@@ -448,65 +449,41 @@ export interface SkyTrainSurfaceQuery {
 }
 
 /**
- * Queries whether an on-foot player at (wx, wz) is standing on a SkyTrain concourse,
- * climbing the walkable stairs, standing on the elevated platform, or near a Compass CVM / Fare Gate!
+ * Elevation-aware query for ALL walkable SkyTrain surfaces:
+ * - Ground Concourse, Compass CVM & Fare Gates (ground level only!)
+ * - Walkable Staircase climbing smoothly from concourse (+0.16m) up to platform (+6.0m)
+ * - Center Island Elevated Platform (+6.0m, only when already elevated so walking underneath on ground is 100% free!)
+ * - Elevated Twin Concrete Guideway Tracks (+5.85m, walkable along all 3 Vancouver lines between stations!)
  */
 export function querySkyTrainWalkSurface(
   wx: number,
   wz: number,
+  currentRelY: number,
   origin: LatLng,
   unlockedStationId: string | null
 ): SkyTrainSurfaceQuery {
   const net = getProjectedSkyTrainNetwork(origin);
+
+  // 1. Check nearby SkyTrain stations (Concourse -> Fare Gates -> Walkable Stairs -> Elevated Platform)
   for (let i = 0; i < net.stations.length; i++) {
     const st = net.stations[i];
-    if (Math.abs(wx - st.x) > 36 || Math.abs(wz - st.z) > 36) continue;
+    if (Math.abs(wx - st.x) > 60 || Math.abs(wz - st.z) > 60) continue;
     const { lx, lz } = worldToStationLocal(wx, wz, st);
-    if (lx < -7 || lx > 18 || lz < -26 || lz > 22) continue;
+    if (lx < -8.5 || lx > 8.5 || lz < -25 || lz > 52) continue;
 
     const gateOpen = unlockedStationId === st.id;
-    const nearTicketMachine = lx >= 10.5 && lx <= 16.5 && lz >= 8.0 && lz <= 15.0;
-    const nearFareGate = lx >= 4.5 && lx <= 12.8 && lz >= 4.8 && lz <= 9.2;
+    const atGroundLevel = currentRelY < 2.6;
+    const nearTicketMachine = atGroundLevel && lx >= 1.0 && lx <= 6.8 && lz >= 39.2 && lz <= 47.0;
+    const nearFareGate = atGroundLevel && lx >= -4.8 && lx <= 4.8 && lz >= 35.5 && lz <= 41.2;
 
-    // 1. Elevated Boarding Platform (-4.6 <= lx <= 5.2, -24 <= lz <= 24)
-    if (lx >= -4.6 && lx <= 5.2 && lz >= -24 && lz <= 24) {
-      return {
-        onSurface: true,
-        zone: 'platform',
-        station: st,
-        heightOffset: SKYTRAIN_PLATFORM_HEIGHT,
-        nearTicketMachine: false,
-        nearFareGate: false,
-        onBoardingZone: true,
-        blockedByClosedGate: false,
-      };
-    }
-
-    // 2. Walkable Upper Landing + Inclined Staircase (lx in [4.5, 12.6], lz in [-11.5, +6.2])
-    if (lx >= 4.5 && lx <= 12.6 && lz >= -11.5 && lz <= 6.2) {
-      // Closed fare gate blocks climbing up from lz ~ 5.2..6.2 when not unlocked
-      const blockedByClosedGate = !gateOpen && lz >= 4.6 && lz <= 6.2;
-      // Linearly interpolate elevation from ground concourse (lz = +6.0 -> +0.16m) to platform (lz = -9.5 -> +6.0m)
-      const climbT = Math.max(0, Math.min(1, (6.0 - lz) / 15.5));
-      return {
-        onSurface: true,
-        zone: 'stairs',
-        station: st,
-        heightOffset: 0.16 + climbT * (SKYTRAIN_PLATFORM_HEIGHT - 0.16),
-        nearTicketMachine: false,
-        nearFareGate,
-        onBoardingZone: false,
-        blockedByClosedGate,
-      };
-    }
-
-    // 3. Ground Concourse Plaza (lx in [4.5, 16.5], lz in [6.2, 18.5])
-    if (lx >= 4.5 && lx <= 16.5 && lz > 6.2 && lz <= 18.5) {
+    // 1a. Ground Concourse Plaza (lx in [-5.8, +5.8], lz in [37.8, 48.8])
+    if (atGroundLevel && lx >= -6.0 && lx <= 6.0 && lz >= 37.8 && lz <= 49.0) {
       return {
         onSurface: true,
         zone: 'concourse',
         station: st,
         heightOffset: 0.16,
+        localZ: lz,
         nearTicketMachine,
         nearFareGate,
         onBoardingZone: false,
@@ -514,12 +491,65 @@ export function querySkyTrainWalkSurface(
       };
     }
 
+    // 1b. Walkable Staircase (lx in [-3.6, +3.6], lz in [21.6, 37.8])
+    if (lx >= -3.65 && lx <= 3.65 && lz >= 21.6 && lz < 37.8) {
+      const climbT = Math.max(0, Math.min(1, (37.5 - lz) / 15.5));
+      const stairY = 0.16 + climbT * (SKYTRAIN_PLATFORM_HEIGHT - 0.16);
+      // Only lock onto staircase if player's current height is near the step height (so walking under stairs at ground level is NEVER blocked!)
+      if (Math.abs(currentRelY - stairY) <= 2.35 || (lz >= 35.0 && atGroundLevel)) {
+        const blockedByClosedGate = !gateOpen && lz >= 35.8 && lz <= 37.8 && atGroundLevel;
+        return {
+          onSurface: true,
+          zone: 'stairs',
+          station: st,
+          heightOffset: stairY,
+          localZ: lz,
+          nearTicketMachine: false,
+          nearFareGate,
+          onBoardingZone: false,
+          blockedByClosedGate,
+        };
+      }
+    }
+
+    // 1c. Elevated Center Island Platform (lx in [-3.65, +3.65], lz in [-22.6, +22.6], ONLY when elevated!)
+    if (currentRelY >= 3.2 && lx >= -3.7 && lx <= 3.7 && lz >= -22.6 && lz <= 22.6) {
+      return {
+        onSurface: true,
+        zone: 'platform',
+        station: st,
+        heightOffset: SKYTRAIN_PLATFORM_HEIGHT,
+        localZ: lz,
+        nearTicketMachine: false,
+        nearFareGate: false,
+        onBoardingZone: true,
+        blockedByClosedGate: false,
+      };
+    }
+
+    // 1d. Station Twin Track Guideways (covers full 46m platform length including terminus ends!)
+    if (currentRelY >= 3.2 && Math.abs(lx) <= SKYTRAIN_TRACK_OFFSET + 1.9 && lz >= -23.2 && lz <= 23.2) {
+      return {
+        onSurface: true,
+        zone: 'track',
+        station: st,
+        heightOffset: SKYTRAIN_PLATFORM_HEIGHT - 0.12,
+        localZ: lz,
+        nearTicketMachine: false,
+        nearFareGate: false,
+        onBoardingZone: false,
+        blockedByClosedGate: false,
+      };
+    }
+
+    // Nearby ground interaction fallback right next to concourse edge
     if (nearTicketMachine || nearFareGate) {
       return {
         onSurface: false,
         zone: 'none',
         station: st,
         heightOffset: 0.14,
+        localZ: lz,
         nearTicketMachine,
         nearFareGate,
         onBoardingZone: false,
@@ -528,11 +558,51 @@ export function querySkyTrainWalkSurface(
     }
   }
 
+  // 2. Walkable Elevated SkyTrain Track Guideways (permitted when player is up at track level >= +3.2m!)
+  if (currentRelY >= 3.2) {
+    const trackDeckHalfW = SKYTRAIN_TRACK_OFFSET + 1.85; // Covers both twin tracks & walkway seamlessly!
+    for (let li = 0; li < net.lines.length; li++) {
+      const pts = net.lines[li].points;
+      for (let k = 0; k < pts.length - 1; k++) {
+        const a = pts[k];
+        const b = pts[k + 1];
+        const minX = Math.min(a.x, b.x) - 10;
+        const maxX = Math.max(a.x, b.x) + 10;
+        const minZ = Math.min(a.z, b.z) - 10;
+        const maxZ = Math.max(a.z, b.z) + 10;
+        if (wx < minX || wx > maxX || wz < minZ || wz > maxZ) continue;
+
+        const abx = b.x - a.x;
+        const abz = b.z - a.z;
+        const lenSq = abx * abx + abz * abz;
+        if (lenSq < 1) continue;
+        const t = Math.max(0, Math.min(1, ((wx - a.x) * abx + (wz - a.z) * abz) / lenSq));
+        const px = a.x + abx * t;
+        const pz = a.z + abz * t;
+        const dist = Math.hypot(wx - px, wz - pz);
+        if (dist <= trackDeckHalfW) {
+          return {
+            onSurface: true,
+            zone: 'track',
+            station: null,
+            heightOffset: SKYTRAIN_PLATFORM_HEIGHT - 0.12,
+            localZ: 0,
+            nearTicketMachine: false,
+            nearFareGate: false,
+            onBoardingZone: false,
+            blockedByClosedGate: false,
+          };
+        }
+      }
+    }
+  }
+
   return {
     onSurface: false,
     zone: 'none',
     station: null,
     heightOffset: 0,
+    localZ: 0,
     nearTicketMachine: false,
     nearFareGate: false,
     onBoardingZone: false,

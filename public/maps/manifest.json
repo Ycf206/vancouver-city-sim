@@ -98,6 +98,27 @@
       "status": "active"
     },
     {
+      "id": "vancouver-zoning-districts",
+      "category": "environment",
+      "name": "溫哥華官方土地用途分區 (City of Vancouver Open Data API)",
+      "path": "/maps/zoning/vancouver-zoning.json",
+      "apiSource": "https://opendata.vancouver.ca/api/explore/v2.1/catalog/datasets/zoning-districts-and-labels/records",
+      "format": "Compact Packed Zoning Polygons JSON (v1)",
+      "sizeBytes": 213504,
+      "status": "active",
+      "records": 1637,
+      "landUseCategories": {
+        "downtown_core": 19,
+        "commercial": 184,
+        "historic": 5,
+        "comprehensive": 905,
+        "residential_house": 188,
+        "residential_multi": 266,
+        "industrial": 68,
+        "agricultural": 2
+      }
+    },
+    {
       "id": "point-grey-sector",
       "category": "regions",
       "name": "Point Grey 分區高細節離線備援地圖",

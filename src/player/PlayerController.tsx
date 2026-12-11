@@ -7,7 +7,7 @@ import { liveTouchInput } from './inputState';
 import { queryBridgeDeckSurface, queryRoadSemantics } from '../world/road/roadGeometry';
 import { ActiveInteractionPrompt, AutoGear, ManualGear } from '../types/player';
 import { degToRad, metersToLatLng } from '../world/utils/geoProjection';
-import { getTerrainSlope } from '../world/utils/terrain';
+import { getTerrainHeight, getTerrainSlope } from '../world/utils/terrain';
 import { getMapSpatialIndex } from '../world/utils/spatialIndex';
 import { isInsideCityOfVancouver } from '../world/utils/vancouverBoundary';
 import {
@@ -15,10 +15,15 @@ import {
   isPointInParkOrBeach,
   isPointInVancouverWater,
 } from '../world/data/vancouverWaterParks';
-import { querySkyTrainWalkSurface } from '../world/data/vancouverSkytrain';
+import {
+  querySkyTrainWalkSurface,
+  SKYTRAIN_PLATFORM_HEIGHT,
+  worldToStationLocal,
+} from '../world/data/vancouverSkytrain';
+import { queryZoningAt } from '../world/data/vancouverZoning';
 import { queryLoadedBuildingAABBs } from '../world/environment/Buildings3D';
 import { VehicleBodyMesh } from '../world/environment/VehicleModels3D';
-import { playFootstepSound, playTurnSignalTick } from '../audio/soundFx';
+import { playCollisionThud, playFootstepSound, playTurnSignalTick } from '../audio/soundFx';
 import { PlayerAvatarMesh } from './PlayerAvatarMesh';
 
 const WHEELBASE = 2.68;
@@ -68,7 +73,7 @@ function resolveFootBuildingCollisions(
 
   const bldgBoxes =
     activeMap.id === 'vancouver-city-full'
-      ? queryLoadedBuildingAABBs(x - 24, z - 24, x + 24, z + 24)
+      ? queryLoadedBuildingAABBs(x - 24, z - 24, x + 24, z + 24, activeMap.origin)
       : activeMap.buildings.map((b) => {
           let minX = Infinity,
             maxX = -Infinity,
@@ -262,6 +267,11 @@ export const PlayerController: React.FC = () => {
     jumpWasDown: false,
     lastSlopePercent: 0,
     lastElevation: 0,
+    ridingCarZ: 0,
+    ridingBoardedAt: 0,
+    trainExitedAt: 0,
+    prevRidingTrainId: null as string | null,
+    lastRidingStatusSig: '',
   });
 
   useEffect(() => {
@@ -363,9 +373,6 @@ export const PlayerController: React.FC = () => {
         return;
       } else if (code === 'KeyV') {
         store.cycleActiveCameraMode();
-        return;
-      } else if (code === 'KeyR') {
-        store.resetToCitySpawn();
         return;
       }
 
@@ -950,7 +957,7 @@ export const PlayerController: React.FC = () => {
         const bldgBoxes = onHighBridgeDeck
           ? []
           : store.activeMap.id === 'vancouver-city-full'
-            ? queryLoadedBuildingAABBs(nextX - 24, nextZ - 24, nextX + 24, nextZ + 24)
+            ? queryLoadedBuildingAABBs(nextX - 24, nextZ - 24, nextX + 24, nextZ + 24, store.activeMap.origin)
             : store.activeMap.buildings.map((b) => {
                 let minX = Infinity,
                   maxX = -Infinity,
@@ -1111,7 +1118,16 @@ export const PlayerController: React.FC = () => {
       rb.setLinvel({ x: 0, y: carVy, z: 0 }, true);
       rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
 
-      // ─── GTA ON-FOOT FREE EXPLORATION (Auto-Align Forward Camera + WASD + Mobile Joystick + Stamina!) ───
+      // Track live SkyTrain board/exit state transitions for smooth walk-in/walk-out grace timers
+      if (fPhys.prevRidingTrainId && !store.ridingTrainId) {
+        fPhys.trainExitedAt = performance.now();
+        fPhys.lastRidingStatusSig = '';
+      } else if (!fPhys.prevRidingTrainId && store.ridingTrainId) {
+        fPhys.ridingBoardedAt = performance.now();
+      }
+      fPhys.prevRidingTrainId = store.ridingTrainId;
+
+      // ─── GTA ON-FOOT FREE EXPLORATION & LIVE SKYTRAIN RIDING ───
       const camTurnKeys = (keys['KeyQ'] ? 1 : 0) - (keys['KeyE'] ? 1 : 0);
       if (camTurnKeys !== 0) {
         mouseLookRef.current.lastManualLookAt = performance.now();
@@ -1133,216 +1149,330 @@ export const PlayerController: React.FC = () => {
       const moveFwd = THREE.MathUtils.clamp(kbFwd + (modalBlocksMove ? 0 : liveTouchInput.moveY), -1, 1);
       const moveRight = THREE.MathUtils.clamp(kbRight + (modalBlocksMove ? 0 : liveTouchInput.moveX), -1, 1);
 
-      // Freeze movement basis while holding S so camera smoothly swings behind the character without spinning!
-      if (moveFwd < -0.15) {
-        if (mouseLookRef.current.reverseBasisYaw === null) {
-          mouseLookRef.current.reverseBasisYaw = mouseLookRef.current.footOrbitYaw;
+      const ridingTrain = store.ridingTrainId
+        ? liveWorldRefs.skytrainTrains.find((tr) => tr.id === store.ridingTrainId) || null
+        : null;
+
+      if (ridingTrain) {
+        const hasWalkIntent = Math.hypot(moveFwd, moveRight) > 0.25;
+        const doorsOpenNow = Boolean(ridingTrain.stoppedStationId && ridingTrain.doorOpenRatio >= 0.45);
+        if (doorsOpenNow && hasWalkIntent && performance.now() - fPhys.ridingBoardedAt > 1100) {
+          // Walk straight out onto the station platform when the doors slide open!
+          store.exitLiveSkyTrain();
+        } else {
+          fPhys.x = ridingTrain.x + Math.sin(ridingTrain.rotY) * fPhys.ridingCarZ;
+          fPhys.z = ridingTrain.z + Math.cos(ridingTrain.rotY) * fPhys.ridingCarZ;
+          fPhys.y = ridingTrain.y - 1.13;
+          fPhys.rotY = ridingTrain.rotY;
+          fPhys.vy = 0;
+          fPhys.grounded = true;
+          fPhys.moveSpeed = 0;
+          fPhys.isSprinting = false;
+          fPhys.bridgeLift = SKYTRAIN_PLATFORM_HEIGHT;
+          if (
+            !mouseLookRef.current.dragging &&
+            camTurnKeys === 0 &&
+            performance.now() - mouseLookRef.current.lastManualLookAt > 900
+          ) {
+            mouseLookRef.current.footOrbitYaw = lerpAngle(
+              mouseLookRef.current.footOrbitYaw,
+              ridingTrain.rotY,
+              1 - Math.exp(-3.2 * dt)
+            );
+          }
+          if (fPhys.stamina < 100) {
+            fPhys.stamina = Math.min(100, fPhys.stamina + STAMINA_REGEN_IDLE_PER_SEC * dt);
+            if (fPhys.stamina >= STAMINA_RECOVER_THRESHOLD) fPhys.staminaExhausted = false;
+          }
+          liveWorldRefs.avatarPos.x = fPhys.x;
+          liveWorldRefs.avatarPos.y = fPhys.y;
+          liveWorldRefs.avatarPos.z = fPhys.z;
+          liveWorldRefs.avatarRotY = fPhys.rotY;
+          liveWorldRefs.avatarWalkCycle = fPhys.walkCycle;
+          liveWorldRefs.avatarMoveSpeed = 0;
+          liveWorldRefs.avatarGrounded = true;
         }
       } else {
-        mouseLookRef.current.reverseBasisYaw = null;
-      }
-
-      const moveBasisYaw = mouseLookRef.current.reverseBasisYaw ?? mouseLookRef.current.footOrbitYaw;
-
-      const jumpDown = Boolean(keys['Space']) || liveTouchInput.jumpQueued;
-      if (liveTouchInput.jumpQueued) liveTouchInput.jumpQueued = false;
-
-      const camFwdX = -Math.sin(moveBasisYaw);
-      const camFwdZ = -Math.cos(moveBasisYaw);
-      const camRightX = Math.cos(moveBasisYaw);
-      const camRightZ = -Math.sin(moveBasisYaw);
-
-      let wishX = camFwdX * moveFwd + camRightX * moveRight;
-      let wishZ = camFwdZ * moveFwd + camRightZ * moveRight;
-      const rawWishMag = Math.hypot(wishX, wishZ);
-      const inputMagnitude = Math.min(1, rawWishMag);
-      const isMovingIntent = inputMagnitude > 0.06;
-
-      // Shift (Desktop) or Touch Sprint hold button -> Sprint WITH Stamina consumption & recovery!
-      const sprintRequested =
-        Boolean(keys['ShiftLeft'] || keys['ShiftRight']) || liveTouchInput.sprint;
-      const canSprint = !fPhys.staminaExhausted && fPhys.stamina > 0.5;
-      const activeSprint = isMovingIntent && sprintRequested && canSprint;
-
-      if (activeSprint) {
-        fPhys.stamina = Math.max(0, fPhys.stamina - STAMINA_DRAIN_PER_SEC * dt);
-        if (fPhys.stamina <= 0.1) {
-          fPhys.stamina = 0;
-          fPhys.staminaExhausted = true;
+        // Freeze movement basis while holding S so camera smoothly swings behind the character without spinning!
+        if (moveFwd < -0.15) {
+          if (mouseLookRef.current.reverseBasisYaw === null) {
+            mouseLookRef.current.reverseBasisYaw = mouseLookRef.current.footOrbitYaw;
+          }
+        } else {
+          mouseLookRef.current.reverseBasisYaw = null;
         }
-      } else {
-        const regenRate = isMovingIntent ? STAMINA_REGEN_WALK_PER_SEC : STAMINA_REGEN_IDLE_PER_SEC;
-        fPhys.stamina = Math.min(100, fPhys.stamina + regenRate * dt);
-        if (fPhys.staminaExhausted && fPhys.stamina >= STAMINA_RECOVER_THRESHOLD) {
-          fPhys.staminaExhausted = false;
+
+        const moveBasisYaw = mouseLookRef.current.reverseBasisYaw ?? mouseLookRef.current.footOrbitYaw;
+
+        const jumpDown = Boolean(keys['Space']) || liveTouchInput.jumpQueued;
+        if (liveTouchInput.jumpQueued) liveTouchInput.jumpQueued = false;
+
+        const camFwdX = -Math.sin(moveBasisYaw);
+        const camFwdZ = -Math.cos(moveBasisYaw);
+        const camRightX = Math.cos(moveBasisYaw);
+        const camRightZ = -Math.sin(moveBasisYaw);
+
+        let wishX = camFwdX * moveFwd + camRightX * moveRight;
+        let wishZ = camFwdZ * moveFwd + camRightZ * moveRight;
+        const rawWishMag = Math.hypot(wishX, wishZ);
+        const inputMagnitude = Math.min(1, rawWishMag);
+        const isMovingIntent = inputMagnitude > 0.06;
+
+        // Shift (Desktop) or Touch Sprint hold button -> Sprint WITH Stamina consumption & recovery!
+        const sprintRequested =
+          Boolean(keys['ShiftLeft'] || keys['ShiftRight']) || liveTouchInput.sprint;
+        const canSprint = !fPhys.staminaExhausted && fPhys.stamina > 0.5;
+        const activeSprint = isMovingIntent && sprintRequested && canSprint;
+
+        if (activeSprint) {
+          fPhys.stamina = Math.max(0, fPhys.stamina - STAMINA_DRAIN_PER_SEC * dt);
+          if (fPhys.stamina <= 0.1) {
+            fPhys.stamina = 0;
+            fPhys.staminaExhausted = true;
+          }
+        } else {
+          const regenRate = isMovingIntent ? STAMINA_REGEN_WALK_PER_SEC : STAMINA_REGEN_IDLE_PER_SEC;
+          fPhys.stamina = Math.min(100, fPhys.stamina + regenRate * dt);
+          if (fPhys.staminaExhausted && fPhys.stamina >= STAMINA_RECOVER_THRESHOLD) {
+            fPhys.staminaExhausted = false;
+          }
         }
-      }
 
-      const targetSpeed = isMovingIntent
-        ? (activeSprint ? SPRINT_SPEED_MS : WALK_SPEED_MS) * Math.max(0.35, inputMagnitude)
-        : 0;
+        const targetSpeed = isMovingIntent
+          ? (activeSprint ? SPRINT_SPEED_MS : WALK_SPEED_MS) * Math.max(0.35, inputMagnitude)
+          : 0;
 
-      if (isMovingIntent) {
-        wishX /= rawWishMag;
-        wishZ /= rawWishMag;
-        const desiredRotY = Math.atan2(-wishX, -wishZ);
-        fPhys.rotY = lerpAngle(fPhys.rotY, desiredRotY, 1 - Math.exp(-14 * dt));
+        if (isMovingIntent) {
+          wishX /= rawWishMag;
+          wishZ /= rawWishMag;
+          const desiredRotY = Math.atan2(-wishX, -wishZ);
+          fPhys.rotY = lerpAngle(fPhys.rotY, desiredRotY, 1 - Math.exp(-14 * dt));
 
-        // Automatically turn camera smoothly toward the character's forward facing direction while walking!
-        if (
-          store.onFootCameraMode === 'third_person' &&
-          !mouseLookRef.current.dragging &&
-          camTurnKeys === 0 &&
-          performance.now() - mouseLookRef.current.lastManualLookAt > 120
-        ) {
-          const isPureSideways = Math.abs(moveRight) > 0.15 && Math.abs(moveFwd) < 0.25;
-          const alignRate = moveFwd < -0.15 ? 4.4 : isPureSideways ? 2.6 : 4.8;
-          mouseLookRef.current.footOrbitYaw = lerpAngle(
-            mouseLookRef.current.footOrbitYaw,
-            fPhys.rotY,
-            1 - Math.exp(-alignRate * dt)
-          );
-          mouseLookRef.current.footOrbitPitch = THREE.MathUtils.lerp(
-            mouseLookRef.current.footOrbitPitch,
-            0.17,
-            1 - Math.exp(-0.9 * dt)
-          );
+          // Automatically turn camera smoothly toward the character's forward facing direction while walking!
+          if (
+            store.onFootCameraMode === 'third_person' &&
+            !mouseLookRef.current.dragging &&
+            camTurnKeys === 0 &&
+            performance.now() - mouseLookRef.current.lastManualLookAt > 120
+          ) {
+            const isPureSideways = Math.abs(moveRight) > 0.15 && Math.abs(moveFwd) < 0.25;
+            const alignRate = moveFwd < -0.15 ? 4.4 : isPureSideways ? 2.6 : 4.8;
+            mouseLookRef.current.footOrbitYaw = lerpAngle(
+              mouseLookRef.current.footOrbitYaw,
+              fPhys.rotY,
+              1 - Math.exp(-alignRate * dt)
+            );
+            mouseLookRef.current.footOrbitPitch = THREE.MathUtils.lerp(
+              mouseLookRef.current.footOrbitPitch,
+              0.17,
+              1 - Math.exp(-0.9 * dt)
+            );
+          }
+        } else if (store.onFootCameraMode === 'first_person') {
+          fPhys.rotY = mouseLookRef.current.footOrbitYaw;
         }
-      } else if (store.onFootCameraMode === 'first_person') {
-        fPhys.rotY = mouseLookRef.current.footOrbitYaw;
-      }
 
-      fPhys.moveSpeed = THREE.MathUtils.lerp(fPhys.moveSpeed, targetSpeed, 1 - Math.exp(-16 * dt));
-      fPhys.isSprinting = activeSprint && fPhys.moveSpeed > WALK_SPEED_MS + 0.6;
+        fPhys.moveSpeed = THREE.MathUtils.lerp(fPhys.moveSpeed, targetSpeed, 1 - Math.exp(-16 * dt));
+        fPhys.isSprinting = activeSprint && fPhys.moveSpeed > WALK_SPEED_MS + 0.6;
 
-      let nextX = fPhys.x + (isMovingIntent ? wishX : 0) * fPhys.moveSpeed * dt;
-      let nextZ = fPhys.z + (isMovingIntent ? wishZ : 0) * fPhys.moveSpeed * dt;
+        let nextX = fPhys.x + (isMovingIntent ? wishX : 0) * fPhys.moveSpeed * dt;
+        let nextZ = fPhys.z + (isMovingIntent ? wishZ : 0) * fPhys.moveSpeed * dt;
 
-      // Elevation & bridge deck tracking on foot
-      const footBridge =
-        store.activeMap.roads.length > 0
-          ? queryBridgeDeckSurface(nextX, nextZ, fPhys.bridgeLift, store.activeMap)
-          : { onBridge: false, road: null, lift: 0, slopeX: 0, slopeZ: 0, distToCenter: Infinity, halfW: 0 };
+        // Elevation & bridge deck tracking on foot
+        const footBridge =
+          store.activeMap.roads.length > 0
+            ? queryBridgeDeckSurface(nextX, nextZ, fPhys.bridgeLift, store.activeMap)
+            : { onBridge: false, road: null, lift: 0, slopeX: 0, slopeZ: 0, distToCenter: Infinity, halfW: 0 };
 
-      if (footBridge.onBridge) {
-        fPhys.bridgeLift = THREE.MathUtils.lerp(fPhys.bridgeLift, footBridge.lift, 1 - Math.exp(-18 * dt));
-      } else if (fPhys.bridgeLift > 0.02) {
-        fPhys.bridgeLift = THREE.MathUtils.lerp(fPhys.bridgeLift, 0, 1 - Math.exp(-14 * dt));
-      } else {
-        fPhys.bridgeLift = 0;
-      }
+        if (footBridge.onBridge) {
+          fPhys.bridgeLift = THREE.MathUtils.lerp(fPhys.bridgeLift, footBridge.lift, 1 - Math.exp(-18 * dt));
+        } else if (fPhys.bridgeLift > 0.02) {
+          fPhys.bridgeLift = THREE.MathUtils.lerp(fPhys.bridgeLift, 0, 1 - Math.exp(-14 * dt));
+        } else {
+          fPhys.bridgeLift = 0;
+        }
 
-      // SkyTrain walkable concourse, locked fare gate guard, staircase climb & elevated platform!
-      const skySurf = querySkyTrainWalkSurface(
-        nextX,
-        nextZ,
-        store.activeMap.origin,
-        store.unlockedGateStationId
-      );
-      if (skySurf.blockedByClosedGate) {
-        nextX = fPhys.x;
-        nextZ = fPhys.z;
-      }
-
-      // Soft shoreline & City of Vancouver boundary guard (bridges & SkyTrain platforms span cleanly!)
-      const nextLatLng = metersToLatLng({ x: nextX, z: nextZ }, store.activeMap.origin);
-      const inWater =
-        fPhys.bridgeLift < 1.8 && !skySurf.onSurface && isPointInVancouverWater(nextLatLng.lat, nextLatLng.lng);
-      const inCity =
-        store.activeMap.id !== 'vancouver-city-full' ||
-        isInsideCityOfVancouver(nextLatLng.lat, nextLatLng.lng);
-
-      if (inWater || !inCity) {
-        nextX = fPhys.x;
-        nextZ = fPhys.z;
-        fPhys.nearShoreline = inWater;
-      } else {
-        fPhys.nearShoreline = false;
-      }
-
-      // Solid OBB collisions against all 153k Vancouver buildings + parked personal vehicle
-      if (!skySurf.onSurface) {
-        const bldgSafe = resolveFootBuildingCollisions(
+        // Elevation-aware SkyTrain walkable concourse, fare gates, stairs, elevated island platform & walkable tracks!
+        const curFootTerrainH = getTerrainHeight(fPhys.x, fPhys.z, slopeMult);
+        const currentRelY = fPhys.y - curFootTerrainH;
+        const skySurf = querySkyTrainWalkSurface(
           nextX,
           nextZ,
-          0.38,
-          store.activeMap,
-          fPhys.bridgeLift > 2.6
+          currentRelY,
+          store.activeMap.origin,
+          store.unlockedGateStationId
         );
-        nextX = bldgSafe.x;
-        nextZ = bldgSafe.z;
-      }
+        if (skySurf.blockedByClosedGate && skySurf.station) {
+          const prevLocal = worldToStationLocal(fPhys.x, fPhys.z, skySurf.station);
+          // Block ONLY when entering inward from concourse; exiting down stairs out of station is always allowed!
+          if (prevLocal.lz >= 37.2) {
+            nextX = fPhys.x;
+            nextZ = fPhys.z;
+          }
+        }
 
-      const carSafe = resolveFootCarCollision(
-        nextX,
-        nextZ,
-        0.38,
-        carPos.x,
-        carPos.z,
-        vPhys.rotY
-      );
-      nextX = carSafe.x;
-      nextZ = carSafe.z;
+        // Soft shoreline & City of Vancouver boundary guard (bridges & SkyTrain platforms/tracks span cleanly!)
+        const nextLatLng = metersToLatLng({ x: nextX, z: nextZ }, store.activeMap.origin);
+        const inWater =
+          fPhys.bridgeLift < 1.8 && !skySurf.onSurface && isPointInVancouverWater(nextLatLng.lat, nextLatLng.lng);
+        const inCity =
+          store.activeMap.id !== 'vancouver-city-full' ||
+          isInsideCityOfVancouver(nextLatLng.lat, nextLatLng.lng);
 
-      // Exact surface-aware ground height (SkyTrain Stairs/Platform -> Bridges -> Roads/Sidewalks -> Beaches -> Terrain!)
-      const footSlope = getTerrainSlope(nextX, nextZ, slopeMult);
-      const onRoadOrSw = fPhys.bridgeLift < 0.1 && !skySurf.onSurface && spatial.isPointOnAnyRoad(nextX, nextZ, 2.2);
-      const surfLatLng = metersToLatLng({ x: nextX, z: nextZ }, store.activeMap.origin);
-      const surfaceOffset = skySurf.onSurface
-        ? skySurf.heightOffset
-        : fPhys.bridgeLift > 0.1
-          ? fPhys.bridgeLift + 0.1
-          : onRoadOrSw
-            ? 0.13
-            : isPointInParkOrBeach(surfLatLng.lat, surfLatLng.lng)
-              ? -0.32
-              : -0.45;
-      const groundY = footSlope.height + surfaceOffset;
+        if (inWater || !inCity) {
+          nextX = fPhys.x;
+          nextZ = fPhys.z;
+          fPhys.nearShoreline = inWater;
+        } else {
+          fPhys.nearShoreline = false;
+        }
 
-      if (jumpDown && !fPhys.jumpWasDown && fPhys.grounded) {
-        fPhys.vy = JUMP_IMPULSE_MS;
-        fPhys.grounded = false;
-      }
-      fPhys.jumpWasDown = jumpDown;
+        // Solid OBB collisions against Vancouver buildings (cleared around landmarks!) & parked car (same height only!)
+        if (!skySurf.onSurface) {
+          const bldgSafe = resolveFootBuildingCollisions(
+            nextX,
+            nextZ,
+            0.38,
+            store.activeMap,
+            fPhys.bridgeLift > 2.6 || currentRelY > 3.2
+          );
+          nextX = bldgSafe.x;
+          nextZ = bldgSafe.z;
+        }
 
-      if (!fPhys.grounded || fPhys.y > groundY + 0.08) {
-        fPhys.vy -= FOOT_GRAVITY * dt;
-        fPhys.y += fPhys.vy * dt;
-        if (fPhys.y <= groundY) {
-          fPhys.y = groundY;
+        if (Math.abs(fPhys.y - carPos.y) < 2.4) {
+          const carSafe = resolveFootCarCollision(
+            nextX,
+            nextZ,
+            0.38,
+            carPos.x,
+            carPos.z,
+            vPhys.rotY
+          );
+          nextX = carSafe.x;
+          nextZ = carSafe.z;
+        }
+
+        // Live SkyTrain physical walk-in boarding, closed-door barrier & fatal moving-train track collision!
+        if (!store.deathRespawn.active && liveWorldRefs.skytrainTrains.length > 0) {
+          const trains = liveWorldRefs.skytrainTrains;
+          for (let ti = 0; ti < trains.length; ti++) {
+            const tr = trains[ti];
+            if (Math.abs(tr.x - nextX) > 22 || Math.abs(tr.z - nextZ) > 22) continue;
+            // Only interact vertically when player is up at elevated platform/track height (never hits ground pedestrians below!)
+            if (Math.abs(fPhys.y - (tr.y - 1.13)) >= 2.35) continue;
+
+            const cosT = Math.cos(tr.rotY);
+            const sinT = -Math.sin(tr.rotY);
+            const rdx = nextX - tr.x;
+            const rdz = nextZ - tr.z;
+            const u = rdx * cosT + rdz * sinT;
+            const v = -rdx * sinT + rdz * cosT;
+
+            if (tr.speedMs > 1.8) {
+              // Struck by a moving SkyTrain on the tracks -> instant fatal impact & hospital respawn!
+              if (Math.abs(u) < 1.56 && Math.abs(v) < 18.0) {
+                liveWorldRefs.impactShake = 0.48;
+                playCollisionThud(1.5, st.soundEnabled);
+                store.damagePlayer(999, '遭行駛中的天車列車撞擊');
+                break;
+              }
+            } else if (tr.stoppedStationId && tr.doorOpenRatio >= 0.45) {
+              // Train is stopped at platform with sliding doors wide open -> walk straight in through any of the 3 doorways!
+              if (Math.abs(u) < 1.55 && Math.abs(v) < 17.7) {
+                const inDoorway =
+                  Math.abs(v + 12) < 1.65 || Math.abs(v) < 1.65 || Math.abs(v - 12) < 1.65;
+                if (inDoorway && performance.now() - fPhys.trainExitedAt > 1200) {
+                  fPhys.ridingCarZ = v < -6 ? -12 : v > 6 ? 12 : 0;
+                  fPhys.ridingBoardedAt = performance.now();
+                  store.boardLiveSkyTrain(tr.id);
+                  break;
+                } else {
+                  // Solid cabin wall between doors -> gently glide along exterior toward doorway
+                  const pushU = (u >= 0 ? 1 : -1) * 1.58;
+                  nextX = tr.x + pushU * cosT - v * sinT;
+                  nextZ = tr.z + pushU * sinT + v * cosT;
+                }
+              }
+            } else if (Math.abs(u) < 1.58 && Math.abs(v) < 17.9) {
+              // Train stopped/braking with doors closed -> wait outside solid closed doors!
+              const pushU = (u >= 0 ? 1 : -1) * 1.6;
+              nextX = tr.x + pushU * cosT - v * sinT;
+              nextZ = tr.z + pushU * sinT + v * cosT;
+            }
+          }
+        }
+
+        // Exact surface-aware ground height (SkyTrain Stairs/Platform/Tracks -> Bridges -> Roads/Sidewalks -> Beaches -> Terrain!)
+        const footSlope = getTerrainSlope(nextX, nextZ, slopeMult);
+        let groundY: number;
+        if (skySurf.onSurface && skySurf.station) {
+          const stBaseY = getTerrainHeight(skySurf.station.x, skySurf.station.z, slopeMult);
+          groundY =
+            skySurf.zone === 'concourse'
+              ? Math.max(footSlope.height + 0.08, stBaseY + skySurf.heightOffset)
+              : stBaseY + skySurf.heightOffset;
+        } else {
+          const onRoadOrSw =
+            fPhys.bridgeLift < 0.1 && !skySurf.onSurface && spatial.isPointOnAnyRoad(nextX, nextZ, 2.2);
+          const surfLatLng = metersToLatLng({ x: nextX, z: nextZ }, store.activeMap.origin);
+          const surfaceOffset = skySurf.onSurface
+            ? skySurf.heightOffset
+            : fPhys.bridgeLift > 0.1
+              ? fPhys.bridgeLift + 0.1
+              : onRoadOrSw
+                ? 0.13
+                : isPointInParkOrBeach(surfLatLng.lat, surfLatLng.lng)
+                  ? -0.32
+                  : -0.45;
+          groundY = footSlope.height + surfaceOffset;
+        }
+
+        if (jumpDown && !fPhys.jumpWasDown && fPhys.grounded) {
+          fPhys.vy = JUMP_IMPULSE_MS;
+          fPhys.grounded = false;
+        }
+        fPhys.jumpWasDown = jumpDown;
+
+        if (!fPhys.grounded || fPhys.y > groundY + 0.08) {
+          fPhys.vy -= FOOT_GRAVITY * dt;
+          fPhys.y += fPhys.vy * dt;
+          if (fPhys.y <= groundY) {
+            fPhys.y = groundY;
+            fPhys.vy = 0;
+            fPhys.grounded = true;
+          }
+        } else {
+          fPhys.y = THREE.MathUtils.lerp(fPhys.y, groundY, 1 - Math.exp(-18 * dt));
           fPhys.vy = 0;
           fPhys.grounded = true;
         }
-      } else {
-        fPhys.y = THREE.MathUtils.lerp(fPhys.y, groundY, 1 - Math.exp(-18 * dt));
-        fPhys.vy = 0;
-        fPhys.grounded = true;
-      }
 
-      fPhys.x = nextX;
-      fPhys.z = nextZ;
-      const forwardGrade = -Math.sin(fPhys.rotY) * footSlope.dhdx - Math.cos(fPhys.rotY) * footSlope.dhdz;
-      fPhys.lastSlopePercent = Math.round(forwardGrade * 1000) / 10;
-      fPhys.lastElevation = Math.round((footSlope.seaLevelMeters + fPhys.bridgeLift) * 10) / 10;
+        fPhys.x = nextX;
+        fPhys.z = nextZ;
+        const forwardGrade = -Math.sin(fPhys.rotY) * footSlope.dhdx - Math.cos(fPhys.rotY) * footSlope.dhdz;
+        fPhys.lastSlopePercent = Math.round(forwardGrade * 1000) / 10;
+        fPhys.lastElevation = Math.round((footSlope.seaLevelMeters + fPhys.bridgeLift) * 10) / 10;
 
-      // Stride animation & subtle footstep audio
-      if (fPhys.grounded && fPhys.moveSpeed > 0.25) {
-        const prevPhase = Math.floor(fPhys.walkCycle / Math.PI);
-        fPhys.walkCycle += dt * (fPhys.isSprinting ? 12.2 : 7.8);
-        const nextPhase = Math.floor(fPhys.walkCycle / Math.PI);
-        if (nextPhase !== prevPhase && nextPhase !== fPhys.lastFootstepPhase) {
-          fPhys.lastFootstepPhase = nextPhase;
-          playFootstepSound(fPhys.isSprinting, st.soundEnabled);
+        // Stride animation & subtle footstep audio
+        if (fPhys.grounded && fPhys.moveSpeed > 0.25) {
+          const prevPhase = Math.floor(fPhys.walkCycle / Math.PI);
+          fPhys.walkCycle += dt * (fPhys.isSprinting ? 12.2 : 7.8);
+          const nextPhase = Math.floor(fPhys.walkCycle / Math.PI);
+          if (nextPhase !== prevPhase && nextPhase !== fPhys.lastFootstepPhase) {
+            fPhys.lastFootstepPhase = nextPhase;
+            playFootstepSound(fPhys.isSprinting, st.soundEnabled);
+          }
         }
-      }
 
-      liveWorldRefs.avatarPos.x = fPhys.x;
-      liveWorldRefs.avatarPos.y = fPhys.y;
-      liveWorldRefs.avatarPos.z = fPhys.z;
-      liveWorldRefs.avatarRotY = fPhys.rotY;
-      liveWorldRefs.avatarWalkCycle = fPhys.walkCycle;
-      liveWorldRefs.avatarMoveSpeed = fPhys.moveSpeed;
-      liveWorldRefs.avatarGrounded = fPhys.grounded;
+        liveWorldRefs.avatarPos.x = fPhys.x;
+        liveWorldRefs.avatarPos.y = fPhys.y;
+        liveWorldRefs.avatarPos.z = fPhys.z;
+        liveWorldRefs.avatarRotY = fPhys.rotY;
+        liveWorldRefs.avatarWalkCycle = fPhys.walkCycle;
+        liveWorldRefs.avatarMoveSpeed = fPhys.moveSpeed;
+        liveWorldRefs.avatarGrounded = fPhys.grounded;
+      }
     }
 
     // Visual vehicle tilt, wheels, steering wheel, blinkers, headlights, and parked-car beacon!
@@ -1588,13 +1718,35 @@ export const PlayerController: React.FC = () => {
 
         if (store.onFootCameraMode === 'first_person') {
           const headBob =
-            fPhys.grounded && fPhys.moveSpeed > 0.25
+            !store.ridingTrainId && fPhys.grounded && fPhys.moveSpeed > 0.25
               ? Math.sin(fPhys.walkCycle * 2) * (fPhys.isSprinting ? 0.048 : 0.025)
               : 0;
-          camera.position.set(fPhys.x, fPhys.y + 1.62 + headBob, fPhys.z);
+          camera.position.set(fPhys.x, fPhys.y + (store.ridingTrainId ? 1.56 : 1.62) + headBob, fPhys.z);
           tmpEuler.set(-orbitPitch * 0.9, orbitYaw, 0, 'YXZ');
           camera.quaternion.setFromEuler(tmpEuler);
           vPhys.snapCameraNextFrame = false;
+        } else if (store.ridingTrainId) {
+          // Scenic GTA elevated SkyTrain follow camera showing the full 3-car train & lit passenger cabin!
+          const dist = 14.4;
+          const horizDist = Math.cos(orbitPitch) * dist;
+          const vertOff = Math.sin(orbitPitch) * 9.5 + 4.8;
+          tmpCamPos.set(
+            fPhys.x + Math.sin(orbitYaw) * horizDist,
+            fPhys.y + Math.max(2.6, vertOff),
+            fPhys.z + Math.cos(orbitYaw) * horizDist
+          );
+          tmpLookAt.set(fPhys.x, fPhys.y + 1.55, fPhys.z);
+          if (vPhys.snapCameraNextFrame) {
+            camSmoothPos.copy(tmpCamPos);
+            camSmoothLook.copy(tmpLookAt);
+            vPhys.snapCameraNextFrame = false;
+          } else {
+            const camAlpha = 1 - Math.exp(-12 * dt);
+            camSmoothPos.lerp(tmpCamPos, camAlpha);
+            camSmoothLook.lerp(tmpLookAt, camAlpha);
+          }
+          camera.position.copy(camSmoothPos);
+          camera.lookAt(camSmoothLook);
         } else {
           const dist = 4.35;
           const horizDist = Math.cos(orbitPitch) * dist;
@@ -1652,6 +1804,7 @@ export const PlayerController: React.FC = () => {
         );
         const gps = metersToLatLng({ x: activeX, z: activeZ }, store.activeMap.origin);
         const parkName = findVancouverParkAtLatLng(gps.lat, gps.lng);
+        const zoningHere = queryZoningAt(activeX, activeZ, store.activeMap.origin);
         const distToVehicle =
           store.controlMode === 'driving'
             ? 0
@@ -1661,7 +1814,30 @@ export const PlayerController: React.FC = () => {
         // Sync stamina bar smoothly
         store.setStamina(fPhys.stamina, fPhys.staminaExhausted);
 
-        // Compute current contextual F-key interaction target (SkyTrain CVM / Fare Gate / Boarding / Carjacking / Own Car!)
+        // Sync live SkyTrain ride HUD status cleanly when aboard a live 3D train
+        if (store.ridingTrainId) {
+          const tr = liveWorldRefs.skytrainTrains.find((item) => item.id === store.ridingTrainId);
+          if (tr) {
+            const doorsOpen = Boolean(tr.stoppedStationId && tr.doorOpenRatio >= 0.45);
+            const dwellSec = Math.ceil(tr.dwellRemainingSec);
+            const sig = `${tr.id}_${tr.nextStationId}_${tr.stoppedStationId || ''}_${doorsOpen}_${dwellSec}`;
+            if (sig !== fPhys.lastRidingStatusSig) {
+              fPhys.lastRidingStatusSig = sig;
+              store.updateRidingTrainStatus({
+                trainId: tr.id,
+                lineNameZh: tr.lineNameZh,
+                lineColor: tr.lineColor,
+                terminusNameEn: tr.terminusNameEn,
+                nextStationNameZh: tr.nextStationNameZh,
+                stoppedStationNameZh: tr.stoppedStationId ? tr.stoppedStationNameZh : null,
+                doorsOpen,
+                dwellRemainingSec: dwellSec,
+              });
+            }
+          }
+        }
+
+        // Compute current contextual F-key interaction target (Live Train / SkyTrain CVM / Fare Gate / Carjacking / Own Car!)
         let nextInteract: ActiveInteractionPrompt | null = null;
         if (store.controlMode === 'driving') {
           nextInteract = {
@@ -1670,10 +1846,23 @@ export const PlayerController: React.FC = () => {
             keyHint: 'F',
             labelZh: '下車探索',
           };
+        } else if (store.ridingTrainId) {
+          const tr = liveWorldRefs.skytrainTrains.find((item) => item.id === store.ridingTrainId);
+          if (tr && tr.stoppedStationId && tr.doorOpenRatio >= 0.35) {
+            nextInteract = {
+              id: `exit_live_${tr.stoppedStationId}`,
+              kind: 'skytrain_exit_live',
+              keyHint: 'F',
+              labelZh: `下車（${tr.stoppedStationNameZh}）`,
+            };
+          }
         } else {
+          const slopeMultNow = store.settings.enableHills ? store.settings.slopeIntensity : 0;
+          const activeRelY = activeY - getTerrainHeight(activeX, activeZ, slopeMultNow);
           const sky = querySkyTrainWalkSurface(
             activeX,
             activeZ,
+            activeRelY,
             store.activeMap.origin,
             store.unlockedGateStationId
           );
@@ -1696,13 +1885,29 @@ export const PlayerController: React.FC = () => {
               targetId: sky.station.id,
             };
           } else if (sky.onBoardingZone && sky.station) {
-            nextInteract = {
-              id: `board_${sky.station.id}`,
-              kind: 'skytrain_board',
-              keyHint: 'F',
-              labelZh: `乘搭天車（${sky.station.nameZh}）`,
-              targetId: sky.station.id,
-            };
+            const stoppedOpenTrain = liveWorldRefs.skytrainTrains.find(
+              (tr) =>
+                tr.stoppedStationId === sky.station!.id &&
+                tr.doorOpenRatio >= 0.35 &&
+                Math.hypot(tr.x - activeX, tr.z - activeZ) < 26
+            );
+            if (stoppedOpenTrain) {
+              nextInteract = {
+                id: `board_live_${stoppedOpenTrain.id}`,
+                kind: 'skytrain_board_live',
+                keyHint: 'F',
+                labelZh: `登上列車（往 ${stoppedOpenTrain.terminusNameEn} · 開門中）`,
+                targetId: stoppedOpenTrain.id,
+              };
+            } else {
+              nextInteract = {
+                id: `board_${sky.station.id}`,
+                kind: 'skytrain_board',
+                keyHint: 'F',
+                labelZh: `查看班次／快速乘車（${sky.station.nameZh}）`,
+                targetId: sky.station.id,
+              };
+            }
           } else {
             // Check nearby hijackable vehicles (BC Ambulances at hospital parking lots + street-parked cars!)
             let bestSteal = null as (typeof liveWorldRefs.stealableVehicles)[0] | null;
@@ -1776,6 +1981,8 @@ export const PlayerController: React.FC = () => {
           currentSpeedLimitKmh: sem.road?.speedLimitKmh ?? 50,
           nearestIntersectionName: sem.nearestIntersection?.name ?? null,
           currentAreaName: parkName,
+          currentZoningDistrict: zoningHere?.district ?? null,
+          currentZoningNameZh: zoningHere?.meta.nameZh ?? null,
         });
       }
     }

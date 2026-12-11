@@ -17,16 +17,21 @@ import {
   getCrosswalkTexture,
   getGpsRibbonTexture,
   getIntersectionAsphaltTexture,
+  getNeutralGroundGrainTexture,
   getRoadTexture,
   getSidewalkTexture,
   getSpeedLimitSignTexture,
   getStopLineTexture,
   getStopPavementTextTexture,
-  getTerrainGroundTexture,
   getTurnArrowTexture,
   getVancouverStreetSignTexture,
   getWaterTexture,
 } from './roadTextures';
+import {
+  ensureVancouverZoningLoaded,
+  queryZoningAt,
+  subscribeZoningUpdates,
+} from '../data/vancouverZoning';
 import {
   projectGeoPolygons,
   VANCOUVER_BEACHES,
@@ -77,6 +82,12 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     z: mapData.spawn.z,
   }));
   const chunkRef = useRef<Vec2>({ x: mapData.spawn.x, z: mapData.spawn.z });
+  const [zoningVersion, setZoningVersion] = useState(0);
+
+  useEffect(() => {
+    void ensureVancouverZoningLoaded();
+    return subscribeZoningUpdates(() => setZoningVersion((v) => v + 1));
+  }, []);
 
   useEffect(() => {
     const start = {
@@ -112,21 +123,30 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     };
   }, [mapData, isStreamingCity, chunkCenter]);
 
-  // Terrain ground lowered -0.48m underneath solid road skirts (-0.72m) so grass NEVER pokes through!
+  // Terrain ground lowered -0.48m underneath solid road skirts (-0.72m) with per-vertex Vancouver Zoning land-use colors!
+  // Downtown = urban granite plaza, Commercial = warm stone, Historic = vintage cobble, Industrial = asphalt yard, Residential = lush lawn!
   const terrainGeom = useMemo(() => {
     const segs = isStreamingCity ? 112 : 90;
     const geom = new THREE.PlaneGeometry(terrainBounds.w, terrainBounds.h, segs, segs);
     geom.rotateX(-Math.PI / 2);
     const pos = geom.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
     for (let i = 0; i < pos.count; i++) {
       const vx = pos.getX(i) + terrainBounds.cx;
       const vz = pos.getZ(i) + terrainBounds.cz;
       const h = getTerrainHeight(vx, vz, slopeMult);
       pos.setY(i, h - 0.48);
+
+      const zone = queryZoningAt(vx, vz, mapData.origin);
+      const rgb = zone ? zone.meta.groundRgb : ([0.42, 0.59, 0.37] as const);
+      colors[i * 3] = rgb[0];
+      colors[i * 3 + 1] = rgb[1];
+      colors[i * 3 + 2] = rgb[2];
     }
+    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geom.computeVertexNormals();
     return geom;
-  }, [terrainBounds, slopeMult, isStreamingCity]);
+  }, [terrainBounds, slopeMult, isStreamingCity, mapData.origin, zoningVersion]);
 
   // Real City of Vancouver Water, Parks & Beaches Polygons projected into 3D meters
   const envPolys = useMemo(() => {
@@ -755,7 +775,7 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     };
   }, [mapData, slopeMult, showSemanticOverlay, isStreamingCity, chunkCenter]);
 
-  const terrainTex = useMemo(() => getTerrainGroundTexture(), []);
+  const terrainTex = useMemo(() => getNeutralGroundGrainTexture(), []);
   const sidewalkTex = useMemo(() => getSidewalkTexture(), []);
   const waterTex = useMemo(() => getWaterTexture(), []);
   const gpsRibbonTex = useMemo(() => getGpsRibbonTexture(routeColor), [routeColor]);
@@ -943,7 +963,7 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
   return (
     <group name="vancouver-road-network">
       <mesh geometry={terrainGeom} position={[terrainBounds.cx, 0, terrainBounds.cz]} receiveShadow>
-        <meshStandardMaterial map={terrainTex} roughness={0.94} />
+        <meshStandardMaterial map={terrainTex} vertexColors roughness={0.94} />
       </mesh>
 
       {parkGeom.attributes.position && (
