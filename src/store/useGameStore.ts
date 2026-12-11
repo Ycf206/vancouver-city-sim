@@ -10,7 +10,9 @@ import {
 import { RoadMapData, SignalPhaseState, Vec2 } from '../types/map';
 import {
   ActiveInteractionPrompt,
+  BackpackItem,
   ControlMode,
+  DataOverlayLayers,
   DrivingCameraMode,
   GameSettings,
   GearValue,
@@ -18,6 +20,7 @@ import {
   OnFootCameraMode,
   PlayerTelemetry,
   PlayerVitals,
+  RideHistoryEntry,
   SeatConfig,
   TransmissionMode,
   TurnSignalState,
@@ -108,6 +111,67 @@ const DEFAULT_VITALS: PlayerVitals = {
   staminaExhausted: false,
   money: 500, // Foundational starting cash ($500 CAD)
 };
+
+const DEFAULT_DATA_OVERLAY_LAYERS: DataOverlayLayers = {
+  speedLimits: false,
+  turnRestrictions: false,
+  trafficSignals: false,
+  stopSigns: false,
+  oneway: false,
+  bikeways: false,
+  crosswalks: false,
+  schools: false,
+  bridges: false,
+};
+
+const INITIAL_BACKPACK_ITEMS: BackpackItem[] = [
+  {
+    id: 'car_key_fob',
+    nameZh: '個人座駕晶片鑰匙',
+    category: 'key',
+    quantity: 1,
+    weightKg: 0.1,
+    descriptionZh: '可隨時靠近載具按 [F] 駕駛，或透過手機／[G] 呼叫座駕。',
+  },
+  {
+    id: 'compass_card',
+    nameZh: 'TransLink Compass Card',
+    category: 'card',
+    quantity: 1,
+    weightKg: 0.02,
+    descriptionZh: '大溫哥華交通智慧卡（未來將開放搭乘 SkyTrain 與巴士）。',
+  },
+  {
+    id: 'bc_id_card',
+    nameZh: 'BC 省駕照與身分證',
+    category: 'card',
+    quantity: 1,
+    weightKg: 0.02,
+    descriptionZh: '溫哥華合法駕駛執照與居民證件。',
+  },
+  {
+    id: 'medkit_small',
+    nameZh: '隨身急救包',
+    category: 'supply',
+    quantity: 2,
+    weightKg: 0.6,
+    descriptionZh: '緊急醫療敷料，使用後立即恢復 +35 生命值。',
+    usable: true,
+    effectKind: 'heal',
+    effectAmount: 35,
+  },
+  {
+    id: 'energy_drink',
+    nameZh: '溫哥華機能飲品',
+    category: 'supply',
+    quantity: 3,
+    weightKg: 0.35,
+    descriptionZh: '快速補充體力，使用後立即回滿 100 體力值。',
+    usable: true,
+    effectKind: 'stamina',
+    effectAmount: 100,
+  },
+];
 
 function loadSettings(): GameSettings {
   try {
@@ -262,6 +326,7 @@ export const liveWorldRefs = {
     alsoMovePlayer?: boolean;
   } | null,
   pendingOnFootSpawn: null as { x: number; z: number; rotationY: number; bridgeLift: number } | null,
+  pendingStaminaRefill: false,
 };
 
 const initialSettings = loadSettings();
@@ -281,9 +346,14 @@ export interface GameStore {
   showTrafficDataPanel: boolean;
   showSettingsModal: boolean;
   showWorldMapModal: boolean;
+  showPhoneModal: boolean;
+  showBackpackModal: boolean;
+  dataOverlayLayers: DataOverlayLayers;
 
   settings: GameSettings;
   vitals: PlayerVitals;
+  backpackItems: BackpackItem[];
+  rideHistory: RideHistoryEntry[];
   dayNight: DayNightLighting;
   activeInteraction: ActiveInteractionPrompt | null;
 
@@ -322,13 +392,23 @@ export interface GameStore {
   setOnFootCameraMode: (cam: OnFootCameraMode) => void;
   cycleActiveCameraMode: () => void;
 
-  // Settings & UI Panels
+  // Settings, Phone, Backpack, Data Inspector & UI Panels
   updateSettings: (patch: Partial<GameSettings>) => void;
   resetSettings: () => void;
   toggleSemanticOverlay: () => void;
   toggleTrafficDataPanel: () => void;
+  setShowTrafficDataPanel: (show: boolean) => void;
   setShowSettingsModal: (show: boolean) => void;
   setShowWorldMapModal: (show: boolean) => void;
+  setShowPhoneModal: (show: boolean) => void;
+  togglePhoneModal: () => void;
+  setShowBackpackModal: (show: boolean) => void;
+  toggleBackpackModal: () => void;
+  closeAllModals: () => void;
+  toggleDataOverlayLayer: (key: keyof DataOverlayLayers) => void;
+  setAllDataOverlayLayers: (enabled: boolean) => void;
+  useBackpackItem: (itemId: string) => void;
+  bookRideHail: (target: Vec2, destinationName: string, fareCad: number, distanceMeters: number) => boolean;
 
   // GPS Navigation & Teleport
   setRouteDestination: (target: Vec2, destinationName?: string) => void;
@@ -370,9 +450,14 @@ export const useGameStore = create<GameStore>((set, get) => ({
   showTrafficDataPanel: false,
   showSettingsModal: false,
   showWorldMapModal: false,
+  showPhoneModal: false,
+  showBackpackModal: false,
+  dataOverlayLayers: { ...DEFAULT_DATA_OVERLAY_LAYERS },
 
   settings: initialSettings,
   vitals: loadVitals(),
+  backpackItems: INITIAL_BACKPACK_ITEMS,
+  rideHistory: [],
   dayNight: initialLighting,
   activeInteraction: {
     id: 'vehicle_exit',
@@ -673,7 +758,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
         const rc = map.sourceMeta?.recordCounts;
         get().setVancouverMap(
           map,
-          `已載入全溫哥華市 1:1 靜態地圖（${rc?.streets ?? map.roads.length} 條道路 · ${(rc?.buildings ?? 0).toLocaleString()} 建築 · 16 大公園與海域）`
+          `已載入全溫哥華市 1:1 靜態地圖（${rc?.streets ?? map.roads.length} 條道路 · ${(rc?.buildings ?? 0).toLocaleString()} 建築 · 5 大海域）`
         );
         set({ mapLoading: { active: true, progress: 100, stage: '溫哥華開放世界就緒！' } });
         window.setTimeout(() => {
@@ -737,10 +822,149 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   toggleSemanticOverlay: () => set((s) => ({ showSemanticOverlay: !s.showSemanticOverlay })),
   toggleTrafficDataPanel: () =>
-    set((s) => ({ showTrafficDataPanel: !s.showTrafficDataPanel })),
+    set((s) => ({
+      showTrafficDataPanel: !s.showTrafficDataPanel,
+      showSettingsModal: false,
+    })),
+  setShowTrafficDataPanel: (show) => set({ showTrafficDataPanel: show }),
   setShowSettingsModal: (show) =>
-    set({ showSettingsModal: show, showTrafficDataPanel: false }),
-  setShowWorldMapModal: (show) => set({ showWorldMapModal: show }),
+    set({
+      showSettingsModal: show,
+      showTrafficDataPanel: false,
+      showPhoneModal: false,
+      showBackpackModal: false,
+    }),
+  setShowWorldMapModal: (show) =>
+    set((s) => ({
+      showWorldMapModal: show,
+      showPhoneModal: show ? false : s.showPhoneModal,
+      showBackpackModal: show ? false : s.showBackpackModal,
+    })),
+  setShowPhoneModal: (show) =>
+    set((s) => ({
+      showPhoneModal: show,
+      showBackpackModal: show ? false : s.showBackpackModal,
+      showSettingsModal: show ? false : s.showSettingsModal,
+    })),
+  togglePhoneModal: () => {
+    const cur = get().showPhoneModal;
+    get().setShowPhoneModal(!cur);
+  },
+  setShowBackpackModal: (show) =>
+    set((s) => ({
+      showBackpackModal: show,
+      showPhoneModal: show ? false : s.showPhoneModal,
+      showSettingsModal: show ? false : s.showSettingsModal,
+    })),
+  toggleBackpackModal: () => {
+    const cur = get().showBackpackModal;
+    get().setShowBackpackModal(!cur);
+  },
+  closeAllModals: () =>
+    set({
+      showWorldMapModal: false,
+      showPhoneModal: false,
+      showBackpackModal: false,
+      showSettingsModal: false,
+      showTrafficDataPanel: false,
+    }),
+  toggleDataOverlayLayer: (key) =>
+    set((s) => ({
+      dataOverlayLayers: {
+        ...s.dataOverlayLayers,
+        [key]: !s.dataOverlayLayers[key],
+      },
+    })),
+  setAllDataOverlayLayers: (enabled) =>
+    set({
+      dataOverlayLayers: {
+        speedLimits: enabled,
+        turnRestrictions: enabled,
+        trafficSignals: enabled,
+        stopSigns: enabled,
+        oneway: enabled,
+        bikeways: enabled,
+        crosswalks: enabled,
+        schools: enabled,
+        bridges: enabled,
+      },
+    }),
+
+  useBackpackItem: (itemId) => {
+    const s = get();
+    const item = s.backpackItems.find((it) => it.id === itemId);
+    if (!item || !item.usable || item.quantity <= 0) return;
+
+    if (item.effectKind === 'heal') {
+      if (s.vitals.health >= s.vitals.maxHealth) {
+        set({ worldToast: '生命值已滿，無需使用急救包' });
+        return;
+      }
+      s.healPlayer(item.effectAmount ?? 35);
+      set((prev) => ({
+        backpackItems: prev.backpackItems
+          .map((it) => (it.id === itemId ? { ...it, quantity: it.quantity - 1 } : it))
+          .filter((it) => it.quantity > 0),
+        worldToast: `已使用「${item.nameZh}」，生命值恢復 +${item.effectAmount ?? 35}`,
+      }));
+    } else if (item.effectKind === 'stamina') {
+      liveWorldRefs.pendingStaminaRefill = true;
+      s.setStamina(s.vitals.maxStamina, false);
+      set((prev) => ({
+        backpackItems: prev.backpackItems
+          .map((it) => (it.id === itemId ? { ...it, quantity: it.quantity - 1 } : it))
+          .filter((it) => it.quantity > 0),
+        worldToast: `已飲用「${item.nameZh}」，體力已完全恢復！`,
+      }));
+    }
+  },
+
+  bookRideHail: (target, destinationName, fareCad, distanceMeters) => {
+    const s = get();
+    if (!s.spendMoney(fareCad)) {
+      set({ worldToast: `現金不足（需要 $${fareCad} CAD，目前餘額 $${s.vitals.money}）` });
+      return false;
+    }
+
+    const snapped = snapToNearestRoadLane(target.x, target.z, s.activeMap);
+    // Drop player cleanly onto the curb beside the destination road while leaving personal vehicle untouched!
+    const curbX = snapped.x + Math.cos(snapped.rotationY) * 2.1;
+    const curbZ = snapped.z - Math.sin(snapped.rotationY) * 2.1;
+    liveWorldRefs.lastTeleportAt = Date.now();
+    liveWorldRefs.pendingOnFootSpawn = {
+      x: curbX,
+      z: curbZ,
+      rotationY: snapped.rotationY,
+      bridgeLift: 0,
+    };
+
+    const entry: RideHistoryEntry = {
+      id: `ride_${Date.now()}`,
+      destinationName,
+      distanceMeters: Math.round(distanceMeters),
+      fareCad,
+      timestampText: s.dayNight.clockText,
+    };
+
+    set((prev) => ({
+      controlMode: 'on_foot',
+      activeRoute: null,
+      showPhoneModal: false,
+      rideHistory: [entry, ...prev.rideHistory].slice(0, 12),
+      worldToast: `專車已抵達「${destinationName}」（已扣除 $${fareCad} CAD）`,
+      telemetry: {
+        ...prev.telemetry,
+        x: curbX,
+        z: curbZ,
+        rotationY: snapped.rotationY,
+        headingYaw: snapped.rotationY,
+        speedKmh: 0,
+        speedMs: 0,
+        handbrake: true,
+      },
+    }));
+    return true;
+  },
 
   setRouteDestination: (target, destinationName) => {
     const s = get();

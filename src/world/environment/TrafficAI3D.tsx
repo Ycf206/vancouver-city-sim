@@ -4,10 +4,22 @@ import { useFrame } from '@react-three/fiber';
 import { CuboidCollider, RapierRigidBody, RigidBody } from '@react-three/rapier';
 import { RoadMapData, RoadSegment, Vec2 } from '../../types/map';
 import { liveWorldRefs, useGameStore } from '../../store/useGameStore';
-import { StaticCarMesh } from '../road/RoadNetwork3D';
 import { getTerrainSlope } from '../utils/terrain';
 import { getMapSpatialIndex, MapSpatialIndex } from '../utils/spatialIndex';
 import { getRoadWidth } from '../road/roadGeometry';
+
+const StaticCarMesh: React.FC<{ color: string }> = ({ color }) => (
+  <group>
+    <mesh position={[0, -0.08, 0]} castShadow receiveShadow>
+      <boxGeometry args={[1.82, 0.62, 4.3]} />
+      <meshStandardMaterial color={color} metalness={0.45} roughness={0.35} />
+    </mesh>
+    <mesh position={[0, 0.44, 0.15]} castShadow>
+      <boxGeometry args={[1.54, 0.52, 2.25]} />
+      <meshStandardMaterial color="#1e293b" metalness={0.55} roughness={0.2} />
+    </mesh>
+  </group>
+);
 
 interface TrafficAI3DProps {
   mapData: RoadMapData;

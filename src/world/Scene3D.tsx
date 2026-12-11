@@ -7,31 +7,30 @@ import { liveWorldRefs, useGameStore } from '../store/useGameStore';
 import { RoadNetwork3D } from './road/RoadNetwork3D';
 import { Buildings3D } from './environment/Buildings3D';
 import { TrafficSignals3D } from './environment/TrafficSignals3D';
-import { TrafficAI3D } from './environment/TrafficAI3D';
-import { PedestriansCyclists3D } from './environment/PedestriansCyclists3D';
 import { PlayerController } from '../player/PlayerController';
 
 /** Scenic Snow-Capped North Shore Mountain Range (Grouse, Crown, The Lions, Seymour) across Burrard Inlet */
 const NorthShoreMountains: React.FC<{ nightFactor: number }> = ({ nightFactor }) => {
-  const snowTint = nightFactor > 0.65 ? '#516582' : nightFactor > 0.3 ? '#d8b4a0' : '#e6f0f8';
+  const baseTint = nightFactor > 0.65 ? '#26354a' : nightFactor > 0.3 ? '#5a6073' : '#58748b';
+  const snowTint = nightFactor > 0.65 ? '#5b7294' : nightFactor > 0.3 ? '#e6c0aa' : '#edf5fc';
   return (
     <group position={[2200, -15, -9400]}>
       {[
-        { x: -5600, z: 400, r: 1700, h: 980, base: '#49647a', snow: true },
-        { x: -3400, z: -200, r: 1900, h: 1280, base: '#3f5a70', snow: true },
-        { x: -1100, z: 150, r: 2100, h: 1460, base: '#446179', snow: true },
-        { x: 1350, z: -150, r: 1850, h: 1320, base: '#4a6880', snow: true },
-        { x: 3700, z: 250, r: 1950, h: 1180, base: '#516f87', snow: true },
-        { x: 6100, z: 450, r: 1750, h: 960, base: '#58768e', snow: false },
+        { x: -5600, z: 400, r: 1700, h: 980, snow: true },
+        { x: -3400, z: -200, r: 1900, h: 1280, snow: true },
+        { x: -1100, z: 150, r: 2100, h: 1460, snow: true },
+        { x: 1350, z: -150, r: 1850, h: 1320, snow: true },
+        { x: 3700, z: 250, r: 1950, h: 1180, snow: true },
+        { x: 6100, z: 450, r: 1750, h: 960, snow: false },
       ].map((m, i) => (
         <group key={i} position={[m.x, 0, m.z]}>
           <mesh position={[0, m.h / 2, 0]}>
-            <coneGeometry args={[m.r, m.h, 7]} />
-            <meshStandardMaterial color={m.base} roughness={0.95} flatShading fog={false} />
+            <coneGeometry args={[m.r, m.h, 8]} />
+            <meshStandardMaterial color={baseTint} roughness={0.95} flatShading fog={false} />
           </mesh>
           {m.snow && (
             <mesh position={[0, m.h * 0.835, 0]}>
-              <coneGeometry args={[m.r * 0.34, m.h * 0.34, 7]} />
+              <coneGeometry args={[m.r * 0.34, m.h * 0.34, 8]} />
               <meshStandardMaterial color={snowTint} roughness={0.85} flatShading fog={false} />
             </mesh>
           )}
@@ -124,10 +123,15 @@ export const Scene3D: React.FC = () => {
         shadows
         dpr={[1, 1.5]}
         camera={{ fov: cameraFov, near: 0.12, far: 2000 }}
-        gl={{ antialias: true, powerPreference: 'high-performance' }}
+        gl={{
+          antialias: true,
+          powerPreference: 'high-performance',
+          toneMapping: THREE.ACESFilmicToneMapping,
+          toneMappingExposure: 1.08,
+        }}
       >
         <color attach="background" args={[dayNight.skyColor]} />
-        <fog attach="fog" args={[dayNight.fogColor, 220, 840]} />
+        <fog attach="fog" args={[dayNight.fogColor, 260, 920]} />
 
         {dayNight.showSkyDome && (
           <Sky
@@ -175,8 +179,6 @@ export const Scene3D: React.FC = () => {
             <RoadNetwork3D mapData={activeMap} />
             <Buildings3D mapData={activeMap} />
             <TrafficSignals3D mapData={activeMap} />
-            <TrafficAI3D mapData={activeMap} />
-            <PedestriansCyclists3D mapData={activeMap} />
             <PlayerController />
           </Physics>
         </Suspense>

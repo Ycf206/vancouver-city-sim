@@ -202,6 +202,8 @@ export const PlayerController: React.FC = () => {
     dragging: false,
     lastX: 0,
     lastY: 0,
+    lastManualLookAt: 0,
+    reverseBasisYaw: null as number | null,
     driveTargetYaw: 0,
     driveTargetPitch: 0,
     driveCurrentYaw: 0,
@@ -335,11 +337,22 @@ export const PlayerController: React.FC = () => {
       const store = useGameStore.getState();
       const t = store.telemetry;
 
-      if (code === 'Space') {
+      if (code === 'Escape') {
+        store.closeAllModals();
+        return;
+      } else if (code === 'Space') {
         e.preventDefault();
       } else if (code === 'Tab') {
         e.preventDefault();
         store.setShowWorldMapModal(!store.showWorldMapModal);
+        return;
+      } else if (code === 'KeyM') {
+        e.preventDefault();
+        store.togglePhoneModal();
+        return;
+      } else if (code === 'KeyB') {
+        e.preventDefault();
+        store.toggleBackpackModal();
         return;
       } else if (code === 'KeyF') {
         // Universal F Interaction Key (Enter/Exit Vehicle now; future ATM / Shop / Pharmacy / Pool!)
@@ -360,18 +373,18 @@ export const PlayerController: React.FC = () => {
         return;
       }
 
-      // Driving-specific hotkeys (preserved 100%!)
+      // Driving-specific hotkeys (M = Phone, B = Backpack globally; P = Handbrake, L = Mirrors!)
       if (code === 'KeyQ' || code === 'BracketLeft') {
         store.setTurnSignal('left');
       } else if (code === 'KeyE' || code === 'BracketRight') {
         store.setTurnSignal('right');
       } else if (code === 'KeyH') {
         store.setTurnSignal('hazard');
-      } else if (code === 'KeyB') {
+      } else if (code === 'KeyP') {
         store.toggleHandbrake();
       } else if (code === 'KeyK') {
         store.restartEngine();
-      } else if (code === 'KeyM') {
+      } else if (code === 'KeyL') {
         store.toggleMirrorsEnabled();
       }
 
@@ -436,6 +449,7 @@ export const PlayerController: React.FC = () => {
       mouseLookRef.current.lastY = e.clientY;
 
       if (store.controlMode === 'on_foot') {
+        mouseLookRef.current.lastManualLookAt = performance.now();
         mouseLookRef.current.footOrbitYaw -= dx * 0.0062 * sens;
         mouseLookRef.current.footOrbitPitch = THREE.MathUtils.clamp(
           mouseLookRef.current.footOrbitPitch + dy * 0.0045 * sens,
@@ -506,9 +520,16 @@ export const PlayerController: React.FC = () => {
     const slopeMult = st.enableHills ? st.slopeIntensity : 0;
     const spatial = getMapSpatialIndex(store.activeMap);
 
-    // Apply any queued touch camera drag delta
+    // Apply any queued touch camera drag delta or stamina refill from backpack
+    if (liveWorldRefs.pendingStaminaRefill) {
+      fPhys.stamina = 100;
+      fPhys.staminaExhausted = false;
+      liveWorldRefs.pendingStaminaRefill = false;
+    }
+
     if (liveTouchInput.cameraDeltaYaw !== 0 || liveTouchInput.cameraDeltaPitch !== 0) {
       if (store.controlMode === 'on_foot') {
+        mouseLookRef.current.lastManualLookAt = performance.now();
         mouseLookRef.current.footOrbitYaw += liveTouchInput.cameraDeltaYaw;
         mouseLookRef.current.footOrbitPitch = THREE.MathUtils.clamp(
           mouseLookRef.current.footOrbitPitch + liveTouchInput.cameraDeltaPitch,
@@ -1047,25 +1068,42 @@ export const PlayerController: React.FC = () => {
       rb.setLinvel({ x: 0, y: carVy, z: 0 }, true);
       rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
 
-      // ─── GTA ON-FOOT FREE EXPLORATION (Desktop WASD + Mobile Analog Joystick + Shift Sprint w/ Stamina!) ───
+      // ─── GTA ON-FOOT FREE EXPLORATION (Auto-Align Forward Camera + WASD + Mobile Joystick + Stamina!) ───
       const camTurnKeys = (keys['KeyQ'] ? 1 : 0) - (keys['KeyE'] ? 1 : 0);
       if (camTurnKeys !== 0) {
+        mouseLookRef.current.lastManualLookAt = performance.now();
         mouseLookRef.current.footOrbitYaw += camTurnKeys * 2.0 * dt;
       }
 
-      const orbitYaw = mouseLookRef.current.footOrbitYaw;
-      const kbFwd = (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
-      const kbRight = (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0) - (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0);
-      const moveFwd = THREE.MathUtils.clamp(kbFwd + liveTouchInput.moveY, -1, 1);
-      const moveRight = THREE.MathUtils.clamp(kbRight + liveTouchInput.moveX, -1, 1);
+      const modalBlocksMove =
+        store.showWorldMapModal || store.showSettingsModal || store.showBackpackModal;
+      const kbFwd = modalBlocksMove
+        ? 0
+        : (keys['KeyW'] || keys['ArrowUp'] ? 1 : 0) - (keys['KeyS'] || keys['ArrowDown'] ? 1 : 0);
+      const kbRight = modalBlocksMove
+        ? 0
+        : (keys['KeyD'] || keys['ArrowRight'] ? 1 : 0) - (keys['KeyA'] || keys['ArrowLeft'] ? 1 : 0);
+      const moveFwd = THREE.MathUtils.clamp(kbFwd + (modalBlocksMove ? 0 : liveTouchInput.moveY), -1, 1);
+      const moveRight = THREE.MathUtils.clamp(kbRight + (modalBlocksMove ? 0 : liveTouchInput.moveX), -1, 1);
+
+      // Freeze movement basis while holding S so camera smoothly swings behind the character without spinning!
+      if (moveFwd < -0.15) {
+        if (mouseLookRef.current.reverseBasisYaw === null) {
+          mouseLookRef.current.reverseBasisYaw = mouseLookRef.current.footOrbitYaw;
+        }
+      } else {
+        mouseLookRef.current.reverseBasisYaw = null;
+      }
+
+      const moveBasisYaw = mouseLookRef.current.reverseBasisYaw ?? mouseLookRef.current.footOrbitYaw;
 
       const jumpDown = Boolean(keys['Space']) || liveTouchInput.jumpQueued;
       if (liveTouchInput.jumpQueued) liveTouchInput.jumpQueued = false;
 
-      const camFwdX = -Math.sin(orbitYaw);
-      const camFwdZ = -Math.cos(orbitYaw);
-      const camRightX = Math.cos(orbitYaw);
-      const camRightZ = -Math.sin(orbitYaw);
+      const camFwdX = -Math.sin(moveBasisYaw);
+      const camFwdZ = -Math.cos(moveBasisYaw);
+      const camRightX = Math.cos(moveBasisYaw);
+      const camRightZ = -Math.sin(moveBasisYaw);
 
       let wishX = camFwdX * moveFwd + camRightX * moveRight;
       let wishZ = camFwdZ * moveFwd + camRightZ * moveRight;
@@ -1102,8 +1140,29 @@ export const PlayerController: React.FC = () => {
         wishZ /= rawWishMag;
         const desiredRotY = Math.atan2(-wishX, -wishZ);
         fPhys.rotY = lerpAngle(fPhys.rotY, desiredRotY, 1 - Math.exp(-14 * dt));
+
+        // Automatically turn camera smoothly toward the character's forward facing direction while walking!
+        if (
+          store.onFootCameraMode === 'third_person' &&
+          !mouseLookRef.current.dragging &&
+          camTurnKeys === 0 &&
+          performance.now() - mouseLookRef.current.lastManualLookAt > 120
+        ) {
+          const isPureSideways = Math.abs(moveRight) > 0.15 && Math.abs(moveFwd) < 0.25;
+          const alignRate = moveFwd < -0.15 ? 4.4 : isPureSideways ? 2.6 : 4.8;
+          mouseLookRef.current.footOrbitYaw = lerpAngle(
+            mouseLookRef.current.footOrbitYaw,
+            fPhys.rotY,
+            1 - Math.exp(-alignRate * dt)
+          );
+          mouseLookRef.current.footOrbitPitch = THREE.MathUtils.lerp(
+            mouseLookRef.current.footOrbitPitch,
+            0.17,
+            1 - Math.exp(-0.9 * dt)
+          );
+        }
       } else if (store.onFootCameraMode === 'first_person') {
-        fPhys.rotY = orbitYaw;
+        fPhys.rotY = mouseLookRef.current.footOrbitYaw;
       }
 
       fPhys.moveSpeed = THREE.MathUtils.lerp(fPhys.moveSpeed, targetSpeed, 1 - Math.exp(-16 * dt));
@@ -1630,7 +1689,7 @@ export const PlayerController: React.FC = () => {
       const sideH = Math.round(sideW * 0.54);
       const centerW = Math.min(248, Math.round(w * 0.19));
       const centerH = Math.round(centerW * 0.42);
-      const topPx = 68;
+      const topPx = 16;
 
       const placeQuad = (mesh: THREE.Mesh, pxLeft: number, pxTop: number, pw: number, ph: number) => {
         const ndcW = (pw / w) * 2;

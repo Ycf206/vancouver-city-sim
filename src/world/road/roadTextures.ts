@@ -38,7 +38,7 @@ function drawAsphaltNoise(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
-  baseColor = '#2d323a'
+  baseColor = '#464e5a'
 ) {
   ctx.fillStyle = baseColor;
   ctx.fillRect(0, 0, w, h);
@@ -47,13 +47,13 @@ function drawAsphaltNoise(
   for (let i = 0; i < 16000; i++) {
     const x = rand() * w;
     const y = rand() * h;
-    const v = Math.floor(34 + rand() * 34);
-    ctx.fillStyle = `rgba(${v}, ${v + 2}, ${v + 6}, ${0.22 + rand() * 0.25})`;
+    const v = Math.floor(62 + rand() * 44);
+    ctx.fillStyle = `rgba(${v}, ${v + 3}, ${v + 8}, ${0.2 + rand() * 0.22})`;
     const sz = 1 + rand() * 2.2;
     ctx.fillRect(x, y, sz, sz);
   }
   // Subtle tire wear tracks
-  ctx.fillStyle = 'rgba(18, 20, 24, 0.14)';
+  ctx.fillStyle = 'rgba(26, 30, 38, 0.14)';
   ctx.fillRect(w * 0.2, 0, w * 0.12, h);
   ctx.fillRect(w * 0.68, 0, w * 0.12, h);
 }
@@ -86,7 +86,7 @@ export function getRoadTexture(params: RoadTextureParams): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  drawAsphaltNoise(ctx, size, size, params.highway === 'residential' ? '#363b44' : '#2b3038');
+  drawAsphaltNoise(ctx, size, size, params.highway === 'residential' ? '#515a67' : '#434b57');
 
   const hasBike = params.cycleway === 'lane' || params.cycleway === 'protected';
   const bikeSideMeters = hasBike ? (params.oneway ? 1.5 : 1.3) : 0;
@@ -235,7 +235,7 @@ export function getIntersectionAsphaltTexture(): THREE.CanvasTexture {
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
-  drawAsphaltNoise(ctx, size, size, '#2b3038');
+  drawAsphaltNoise(ctx, size, size, '#454d59');
   const tex = finalizeTexture(canvas, true, 8);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -847,7 +847,7 @@ export function getTerrainGroundTexture(): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#476646';
+  ctx.fillStyle = '#567852';
   ctx.fillRect(0, 0, size, size);
 
   const rand = seededRandom(9137);
@@ -856,8 +856,8 @@ export function getTerrainGroundTexture(): THREE.CanvasTexture {
     const x = rand() * size;
     const y = rand() * size;
     const r = 8 + rand() * 26;
-    const g = Math.floor(82 + rand() * 34);
-    ctx.fillStyle = `rgba(${Math.floor(g * 0.68)}, ${g}, ${Math.floor(g * 0.64)}, 0.14)`;
+    const g = Math.floor(104 + rand() * 36);
+    ctx.fillStyle = `rgba(${Math.floor(g * 0.72)}, ${g}, ${Math.floor(g * 0.66)}, 0.16)`;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
@@ -867,7 +867,7 @@ export function getTerrainGroundTexture(): THREE.CanvasTexture {
     const x = rand() * size;
     const y = rand() * size;
     const bright = rand() > 0.5;
-    ctx.fillStyle = bright ? 'rgba(134, 178, 120, 0.16)' : 'rgba(38, 60, 40, 0.18)';
+    ctx.fillStyle = bright ? 'rgba(156, 204, 142, 0.18)' : 'rgba(54, 82, 54, 0.16)';
     ctx.fillRect(x, y, 2, 2);
   }
 
@@ -954,6 +954,51 @@ export function getWaterTexture(): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(0.025, 0.025);
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/** Crisp glowing road-hugging neon purple GPS ribbon texture with directional chevrons */
+export function getGpsRibbonTexture(hexColor = '#d946ef'): THREE.CanvasTexture {
+  const key = `gps_neon_ribbon_${hexColor}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const w = 128;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Smooth neon purple outer glow tapering cleanly to transparent edges (zero jagged aliasing!)
+  const grad = ctx.createLinearGradient(0, 0, w, 0);
+  grad.addColorStop(0.0, 'rgba(217, 70, 239, 0.0)');
+  grad.addColorStop(0.18, 'rgba(217, 70, 239, 0.42)');
+  grad.addColorStop(0.36, 'rgba(232, 121, 249, 0.92)');
+  grad.addColorStop(0.5, 'rgba(253, 244, 255, 1.0)');
+  grad.addColorStop(0.64, 'rgba(232, 121, 249, 0.92)');
+  grad.addColorStop(0.82, 'rgba(217, 70, 239, 0.42)');
+  grad.addColorStop(1.0, 'rgba(217, 70, 239, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle forward-pointing luminous guidance chevrons along the ribbon
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let cy = 54; cy < h; cy += 128) {
+    ctx.beginPath();
+    ctx.moveTo(w * 0.34, cy + 22);
+    ctx.lineTo(w * 0.5, cy - 16);
+    ctx.lineTo(w * 0.66, cy + 22);
+    ctx.stroke();
+  }
+
+  const tex = finalizeTexture(canvas, true, 8);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
   textureCache.set(key, tex);
   return tex;
 }

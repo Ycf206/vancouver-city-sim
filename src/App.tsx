@@ -5,6 +5,8 @@ import { MapLoadingOverlay } from './ui/MapLoadingOverlay';
 import { TrafficDataPanel } from './ui/TrafficDataPanel';
 import { SettingsModal } from './ui/SettingsModal';
 import { WorldMapModal } from './ui/WorldMapModal';
+import { PhoneModal } from './ui/PhoneModal';
+import { BackpackModal } from './ui/BackpackModal';
 import { useGameStore } from './store/useGameStore';
 
 export const App: React.FC = () => {
@@ -18,6 +20,8 @@ export const App: React.FC = () => {
     <main className="relative w-screen h-screen overflow-hidden bg-slate-950 select-none">
       <Scene3D />
       <GameHUD />
+      <PhoneModal />
+      <BackpackModal />
       <TrafficDataPanel />
       <SettingsModal />
       <WorldMapModal />

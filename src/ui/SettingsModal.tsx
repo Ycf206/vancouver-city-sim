@@ -418,7 +418,7 @@ export const SettingsModal: React.FC = () => {
                       onClick={toggleMirrorsEnabled}
                       className="text-[11px] px-2 py-0.5 rounded bg-slate-800 border border-slate-600"
                     >
-                      {mirrors.enabled ? '鏡面已開 (M)' : '鏡面已關 (M)'}
+                      {mirrors.enabled ? '鏡面已開 (L)' : '鏡面已關 (L)'}
                     </button>
                     <button onClick={resetMirrors} className="text-[11px] text-slate-400 hover:text-white">
                       重設
@@ -484,6 +484,8 @@ export const SettingsModal: React.FC = () => {
                 <span className="font-mono text-white">滑鼠／單指拖曳畫面 或 Q / E</span>
                 <span className="text-slate-400">呼叫個人座駕到附近路面</span>
                 <span className="font-mono text-sky-300 font-bold">G</span>
+                <span className="text-slate-400">手機（含 BC Geocoder 召車）／個人背包</span>
+                <span className="font-mono text-amber-300 font-bold">M (手機) · B (背包)</span>
                 <span className="text-slate-400">切換視角 / 全城大地圖 / 重設起點</span>
                 <span className="font-mono text-fuchsia-300 font-bold">V (視角) · Tab (地圖) · R (起點)</span>
               </div>
@@ -495,11 +497,11 @@ export const SettingsModal: React.FC = () => {
                 <span className="text-slate-400">油門 / 腳掣煞車</span>
                 <span className="font-mono text-emerald-300 font-bold">Shift 油門 · Space 煞車</span>
                 <span className="text-slate-400">左右轉向 / 手掣</span>
-                <span className="font-mono text-white font-semibold">A / D 轉向 · B 手掣</span>
+                <span className="font-mono text-white font-semibold">A / D 轉向 · P 手掣</span>
                 <span className="text-slate-400">指揮燈 / 死火燈</span>
                 <span className="font-mono text-amber-300 font-bold">Q (左) · E (右) · H (死火燈)</span>
                 <span className="text-slate-400">快速轉波 / 鏡面開關</span>
-                <span className="font-mono text-white">1-4 (P/R/N/D) · M (開關鏡)</span>
+                <span className="font-mono text-white">1-4 (P/R/N/D) · L (開關鏡)</span>
               </div>
             </div>
           )}

@@ -83,6 +83,38 @@ export interface PlayerVitals {
   money: number; // CAD cash foundation
 }
 
+export interface BackpackItem {
+  id: string;
+  nameZh: string;
+  category: 'key' | 'supply' | 'card' | 'tool';
+  quantity: number;
+  weightKg: number;
+  descriptionZh: string;
+  usable?: boolean;
+  effectKind?: 'heal' | 'stamina';
+  effectAmount?: number;
+}
+
+export interface RideHistoryEntry {
+  id: string;
+  destinationName: string;
+  distanceMeters: number;
+  fareCad: number;
+  timestampText: string;
+}
+
+export interface DataOverlayLayers {
+  speedLimits: boolean;
+  turnRestrictions: boolean;
+  trafficSignals: boolean;
+  stopSigns: boolean;
+  oneway: boolean;
+  bikeways: boolean;
+  crosswalks: boolean;
+  schools: boolean;
+  bridges: boolean;
+}
+
 export interface PlayerTelemetry {
   /** Active player position (vehicle when driving, character avatar when on foot) */
   x: number;

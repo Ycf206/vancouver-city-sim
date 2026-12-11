@@ -109,18 +109,18 @@ interface Keyframe {
   night: number;
 }
 
-// Smooth 24-hour Pacific Northwest (Vancouver) lighting keyframes
+// Smooth 24-hour Pacific Northwest (Vancouver) lighting keyframes (balanced fill so roads & buildings stay legible)
 const KEYFRAMES: Keyframe[] = [
-  { h: 0.0, sky: '#070e1c', fog: '#0b1629', ambColor: '#2c4166', ambInt: 0.42, hemiSky: '#243b66', hemiGnd: '#121824', hemiInt: 0.42, dirColor: '#8fb4e8', dirInt: 0.46, night: 1.0 },
-  { h: 5.0, sky: '#0b1529', fog: '#112038', ambColor: '#374c72', ambInt: 0.45, hemiSky: '#304975', hemiGnd: '#18202c', hemiInt: 0.44, dirColor: '#9ab9e6', dirInt: 0.48, night: 0.92 },
-  { h: 6.5, sky: '#e6997a', fog: '#d99e86', ambColor: '#f5ccb0', ambInt: 0.56, hemiSky: '#f5b895', hemiGnd: '#3c4a40', hemiInt: 0.54, dirColor: '#ffbe8a', dirInt: 1.05, night: 0.35 },
-  { h: 8.5, sky: '#9ecae8', fog: '#b8d7ee', ambColor: '#e2effa', ambInt: 0.65, hemiSky: '#bfe2ff', hemiGnd: '#485c4a', hemiInt: 0.65, dirColor: '#fff6e0', dirInt: 1.42, night: 0.0 },
-  { h: 13.0, sky: '#b8d8ee', fog: '#cde3f4', ambColor: '#e8f3fc', ambInt: 0.72, hemiSky: '#c7e7ff', hemiGnd: '#4b5e4c', hemiInt: 0.70, dirColor: '#fffbeb', dirInt: 1.60, night: 0.0 },
-  { h: 16.5, sky: '#a9cce6', fog: '#c6dceb', ambColor: '#f0e8dc', ambInt: 0.66, hemiSky: '#d4e4f7', hemiGnd: '#4c5746', hemiInt: 0.64, dirColor: '#ffe9c2', dirInt: 1.45, night: 0.05 },
-  { h: 18.2, sky: '#cf7466', fog: '#b06e6e', ambColor: '#eba888', ambInt: 0.54, hemiSky: '#e8967c', hemiGnd: '#34363c', hemiInt: 0.52, dirColor: '#ff9966', dirInt: 1.02, night: 0.42 },
-  { h: 19.6, sky: '#232e4d', fog: '#1f2a45', ambColor: '#4e5d85', ambInt: 0.46, hemiSky: '#3b4e7a', hemiGnd: '#1b2230', hemiInt: 0.46, dirColor: '#a2b8e0', dirInt: 0.58, night: 0.85 },
-  { h: 21.0, sky: '#091224', fog: '#0d192e', ambColor: '#30456b', ambInt: 0.43, hemiSky: '#263e69', hemiGnd: '#131a26', hemiInt: 0.42, dirColor: '#8fb4e8', dirInt: 0.48, night: 1.0 },
-  { h: 24.0, sky: '#070e1c', fog: '#0b1629', ambColor: '#2c4166', ambInt: 0.42, hemiSky: '#243b66', hemiGnd: '#121824', hemiInt: 0.42, dirColor: '#8fb4e8', dirInt: 0.46, night: 1.0 },
+  { h: 0.0, sky: '#0a1428', fog: '#101f38', ambColor: '#3a537d', ambInt: 0.56, hemiSky: '#324d80', hemiGnd: '#1b2433', hemiInt: 0.54, dirColor: '#9bc0f0', dirInt: 0.58, night: 1.0 },
+  { h: 5.0, sky: '#0f1c36', fog: '#162845', ambColor: '#475f8a', ambInt: 0.58, hemiSky: '#3d588a', hemiGnd: '#202a38', hemiInt: 0.56, dirColor: '#a8c6f0', dirInt: 0.62, night: 0.90 },
+  { h: 6.5, sky: '#eba688', fog: '#dfaa94', ambColor: '#f7d5bc', ambInt: 0.72, hemiSky: '#f7c4a3', hemiGnd: '#485a4d', hemiInt: 0.68, dirColor: '#ffc696', dirInt: 1.25, night: 0.30 },
+  { h: 8.5, sky: '#a2d0f0', fog: '#c0ddf2', ambColor: '#e8f3fc', ambInt: 0.78, hemiSky: '#c7e8ff', hemiGnd: '#536b55', hemiInt: 0.76, dirColor: '#fff8e6', dirInt: 1.58, night: 0.0 },
+  { h: 13.0, sky: '#bce0f6', fog: '#d4e8f7', ambColor: '#edf6fd', ambInt: 0.85, hemiSky: '#d2ecff', hemiGnd: '#586e58', hemiInt: 0.82, dirColor: '#fffdf2', dirInt: 1.75, night: 0.0 },
+  { h: 16.5, sky: '#b2d4ec', fog: '#cce0ef', ambColor: '#f4ece2', ambInt: 0.78, hemiSky: '#dceaf9', hemiGnd: '#566452', hemiInt: 0.76, dirColor: '#ffedc9', dirInt: 1.60, night: 0.05 },
+  { h: 18.2, sky: '#d98574', fog: '#be7d7b', ambColor: '#f0b698', ambInt: 0.68, hemiSky: '#eda48a', hemiGnd: '#41464d', hemiInt: 0.64, dirColor: '#ffa675', dirInt: 1.22, night: 0.36 },
+  { h: 19.6, sky: '#283659', fog: '#243252', ambColor: '#5c6f9c', ambInt: 0.60, hemiSky: '#495f91', hemiGnd: '#232c3d', hemiInt: 0.58, dirColor: '#adc4eb', dirInt: 0.72, night: 0.80 },
+  { h: 21.0, sky: '#0c182e', fog: '#12223d', ambColor: '#3f5782', ambInt: 0.56, hemiSky: '#345082', hemiGnd: '#1c2536', hemiInt: 0.54, dirColor: '#9bc0f0', dirInt: 0.60, night: 1.0 },
+  { h: 24.0, sky: '#0a1428', fog: '#101f38', ambColor: '#3a537d', ambInt: 0.56, hemiSky: '#324d80', hemiGnd: '#1b2433', hemiInt: 0.54, dirColor: '#9bc0f0', dirInt: 0.58, night: 1.0 },
 ];
 
 export function computeDayNightLighting(timeMode: TimeMode, customHour = 14): DayNightLighting {

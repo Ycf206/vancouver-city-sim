@@ -1,4 +1,4 @@
-import { RoadMapData, Vec2 } from '../../types/map';
+import { RoadMapData, RoadSegment, Vec2 } from '../../types/map';
 import { getMapSpatialIndex } from './spatialIndex';
 
 export interface RouteResult {
@@ -22,9 +22,18 @@ interface CachedGraph {
   edges: GraphEdge[][];
   gridCells: Map<string, number[]>;
   cellSize: number;
+  roadEndpoints: Map<string, { fromIdx: number; toIdx: number }>;
 }
 
 const graphCache = new WeakMap<RoadMapData, CachedGraph>();
+
+function polylineLength(pts: Vec2[]): number {
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) {
+    len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+  }
+  return len;
+}
 
 function getOrBuildGraph(mapData: RoadMapData): CachedGraph {
   const cached = graphCache.get(mapData);
@@ -34,6 +43,7 @@ function getOrBuildGraph(mapData: RoadMapData): CachedGraph {
   const zs: number[] = [];
   const edges: GraphEdge[][] = [];
   const interIdToIdx = new Map<string, number>();
+  const roadEndpoints = new Map<string, { fromIdx: number; toIdx: number }>();
 
   const cellSize = 25;
   const gridCells = new Map<string, number[]>();
@@ -93,14 +103,9 @@ function getOrBuildGraph(mapData: RoadMapData): CachedGraph {
         : getOrCreateEndpoint(pEnd.x, pEnd.z);
     if (fromIdx === toIdx) continue;
 
-    let len = 0;
-    for (let i = 1; i < road.points.length; i++) {
-      len += Math.hypot(
-        road.points[i].x - road.points[i - 1].x,
-        road.points[i].z - road.points[i - 1].z
-      );
-    }
-    // Slight preference for arterials/collectors on long Vancouver routes
+    roadEndpoints.set(road.id, { fromIdx, toIdx });
+
+    const len = polylineLength(road.points);
     const weight =
       road.highway === 'primary' || road.highway === 'secondary'
         ? len * 0.92
@@ -130,6 +135,7 @@ function getOrBuildGraph(mapData: RoadMapData): CachedGraph {
     edges,
     gridCells,
     cellSize,
+    roadEndpoints,
   };
   graphCache.set(mapData, built);
   return built;
@@ -160,7 +166,6 @@ function findNearestGraphNode(graph: CachedGraph, pt: Vec2): number {
     if (bestIdx >= 0) return bestIdx;
   }
 
-  // Fallback full scan if far outside street network
   for (let i = 0; i < graph.nodeX.length; i++) {
     if (graph.edges[i].length === 0) continue;
     const d = Math.hypot(graph.nodeX[i] - pt.x, graph.nodeZ[i] - pt.z);
@@ -172,9 +177,77 @@ function findNearestGraphNode(graph: CachedGraph, pt: Vec2): number {
   return bestIdx;
 }
 
+interface RoadSnap {
+  snapped: Vec2;
+  road: RoadSegment;
+  segIdx: number;
+  segT: number;
+  fromIdx: number;
+  toIdx: number;
+  /** Exact road centerline from snapped -> start of road (fromIdx) */
+  toStartPts: Vec2[];
+  distToStart: number;
+  /** Exact road centerline from snapped -> end of road (toIdx) */
+  toEndPts: Vec2[];
+  distToEnd: number;
+}
+
+function appendCleanPoint(out: Vec2[], p: Vec2, minGap = 0.65) {
+  if (out.length === 0) {
+    out.push({ x: p.x, z: p.z });
+    return;
+  }
+  const last = out[out.length - 1];
+  if (Math.hypot(p.x - last.x, p.z - last.z) >= minGap) {
+    out.push({ x: p.x, z: p.z });
+  }
+}
+
 /**
- * Ultra-fast cached A* (Binary Min-Heap) city-wide router (< 6ms across all 16,671 Vancouver streets!)
- * respecting one-way street directions for the GTA-style GPS navigation overlay.
+ * Removes microscopic hairpin spikes at segment junctions so the 3D neon ribbon never twists or shoots sideways.
+ */
+function sanitizeRoutePolyline(raw: Vec2[]): Vec2[] {
+  if (raw.length <= 2) return raw;
+  const pts: Vec2[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    appendCleanPoint(pts, raw[i], 0.8);
+  }
+  if (pts.length <= 2) return pts;
+
+  // Strip sharp 180° micro-backtracks (< 8m spur) that can occur right at rounded intersection hubs
+  let changed = true;
+  let passes = 0;
+  while (changed && passes++ < 4 && pts.length >= 3) {
+    changed = false;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      const c = pts[i + 1];
+      const abx = b.x - a.x;
+      const abz = b.z - a.z;
+      const bcx = c.x - b.x;
+      const bcz = c.z - b.z;
+      const lenAB = Math.hypot(abx, abz);
+      const lenBC = Math.hypot(bcx, bcz);
+      if (lenAB < 0.1 || lenBC < 0.1) {
+        pts.splice(i, 1);
+        changed = true;
+        break;
+      }
+      const dot = (abx * bcx + abz * bcz) / (lenAB * lenBC);
+      if (dot < -0.92 && Math.min(lenAB, lenBC) < 12) {
+        pts.splice(i, 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return pts;
+}
+
+/**
+ * Ultra-fast cached A* (Binary Min-Heap) city-wide router (< 6ms across all 17,858 Vancouver streets!)
+ * Starts and terminates strictly on the exact snapped road centerline segments (zero off-road diagonal jumps or U-turn spikes!).
  */
 export function computeRoadRoute(
   start: Vec2,
@@ -187,16 +260,20 @@ export function computeRoadRoute(
   const graph = getOrBuildGraph(mapData);
   const spatial = getMapSpatialIndex(mapData);
 
-  const snapToRoad = (pt: Vec2): { snapped: Vec2; nearestNodeIdx: number; roadName: string } => {
+  const snapToRoad = (pt: Vec2): RoadSnap | null => {
     let bestDist = Infinity;
     let bestPt = pt;
-    let bestRoadName = destinationName;
+    let bestRoad: RoadSegment | null = null;
+    let bestSegIdx = 0;
+    let bestSegT = 0;
+
     let candidates = spatial.queryRoadsInRadius(pt.x, pt.z, 180);
-    if (candidates.length === 0) candidates = spatial.queryRoadsInRadius(pt.x, pt.z, 600);
+    if (candidates.length === 0) candidates = spatial.queryRoadsInRadius(pt.x, pt.z, 650);
     if (candidates.length === 0) candidates = mapData.roads;
 
     for (let rIdx = 0; rIdx < candidates.length; rIdx++) {
       const road = candidates[rIdx];
+      if (road.points.length < 2) continue;
       for (let i = 0; i < road.points.length - 1; i++) {
         const a = road.points[i];
         const b = road.points[i + 1];
@@ -211,18 +288,79 @@ export function computeRoadRoute(
         if (d < bestDist) {
           bestDist = d;
           bestPt = { x: px, z: pz };
-          bestRoadName = road.name;
+          bestRoad = road;
+          bestSegIdx = i;
+          bestSegT = t;
         }
       }
     }
 
-    const nearestNodeIdx = findNearestGraphNode(graph, bestPt);
-    return { snapped: bestPt, nearestNodeIdx, roadName: bestRoadName };
+    if (!bestRoad) return null;
+
+    const ep = graph.roadEndpoints.get(bestRoad.id);
+    const fallbackNode = findNearestGraphNode(graph, bestPt);
+    const fromIdx = ep ? ep.fromIdx : fallbackNode;
+    const toIdx = ep ? ep.toIdx : fallbackNode;
+    if (fromIdx < 0 || toIdx < 0) return null;
+
+    // Exact centerline trace from snapped point back to road.points[0] (fromIdx)
+    const toStartPts: Vec2[] = [bestPt];
+    for (let i = bestSegIdx; i >= 0; i--) {
+      appendCleanPoint(toStartPts, bestRoad.points[i], 0.3);
+    }
+
+    // Exact centerline trace from snapped point forward to road.points[last] (toIdx)
+    const toEndPts: Vec2[] = [bestPt];
+    for (let i = bestSegIdx + 1; i < bestRoad.points.length; i++) {
+      appendCleanPoint(toEndPts, bestRoad.points[i], 0.3);
+    }
+
+    return {
+      snapped: bestPt,
+      road: bestRoad,
+      segIdx: bestSegIdx,
+      segT: bestSegT,
+      fromIdx,
+      toIdx,
+      toStartPts,
+      distToStart: polylineLength(toStartPts),
+      toEndPts,
+      distToEnd: polylineLength(toEndPts),
+    };
   };
 
   const sSnap = snapToRoad(start);
   const tSnap = snapToRoad(target);
-  if (sSnap.nearestNodeIdx < 0 || tSnap.nearestNodeIdx < 0) return null;
+  if (!sSnap || !tSnap) return null;
+
+  // Special Case: Both start and destination lie on the EXACT same road segment!
+  if (sSnap.road.id === tSnap.road.id) {
+    const sParam = sSnap.segIdx + sSnap.segT;
+    const tParam = tSnap.segIdx + tSnap.segT;
+    if (sParam <= tParam || !sSnap.road.oneway) {
+      const direct: Vec2[] = [sSnap.snapped];
+      if (sParam <= tParam) {
+        for (let i = sSnap.segIdx + 1; i <= tSnap.segIdx; i++) {
+          appendCleanPoint(direct, sSnap.road.points[i], 0.4);
+        }
+      } else {
+        for (let i = sSnap.segIdx; i >= tSnap.segIdx + 1; i--) {
+          appendCleanPoint(direct, sSnap.road.points[i], 0.4);
+        }
+      }
+      appendCleanPoint(direct, tSnap.snapped, 0.2);
+      const cleanDirect = sanitizeRoutePolyline(direct);
+      if (cleanDirect.length >= 2) {
+        return {
+          points: cleanDirect,
+          totalDistanceMeters: Math.round(polylineLength(cleanDirect)),
+          destination: tSnap.snapped,
+          destinationName,
+          nextTurnHint: `沿 ${tSnap.road.name} 前行`,
+        };
+      }
+    }
+  }
 
   const nCount = graph.nodeX.length;
   const gScore = new Float32Array(nCount);
@@ -230,10 +368,11 @@ export function computeRoadRoute(
   const prevNode = new Int32Array(nCount);
   prevNode.fill(-1);
   const prevEdge = new Array<GraphEdge | null>(nCount).fill(null);
+  const startPrefix = new Map<number, Vec2[]>();
   const closed = new Uint8Array(nCount);
 
-  const tx = graph.nodeX[tSnap.nearestNodeIdx];
-  const tz = graph.nodeZ[tSnap.nearestNodeIdx];
+  const tx = tSnap.snapped.x;
+  const tz = tSnap.snapped.z;
 
   // Lightweight Binary Min-Heap of (nodeIdx, fScore)
   const heapNodes: number[] = [];
@@ -276,19 +415,54 @@ export function computeRoadRoute(
     return top;
   };
 
-  gScore[sSnap.nearestNodeIdx] = 0;
-  pushHeap(
-    sSnap.nearestNodeIdx,
-    Math.hypot(graph.nodeX[sSnap.nearestNodeIdx] - tx, graph.nodeZ[sSnap.nearestNodeIdx] - tz)
-  );
+  // Multi-source seed: launch cleanly from exact endpoints of the start road segment!
+  const seedNode = (nodeIdx: number, initCost: number, prefix: Vec2[]) => {
+    if (nodeIdx < 0 || initCost >= gScore[nodeIdx]) return;
+    gScore[nodeIdx] = initCost;
+    startPrefix.set(nodeIdx, prefix);
+    const h = Math.hypot(graph.nodeX[nodeIdx] - tx, graph.nodeZ[nodeIdx] - tz) * 0.9;
+    pushHeap(nodeIdx, initCost + h);
+  };
 
+  seedNode(sSnap.toIdx, sSnap.distToEnd, sSnap.toEndPts);
+  if (!sSnap.road.oneway || graph.edges[sSnap.toIdx].length === 0) {
+    seedNode(sSnap.fromIdx, sSnap.distToStart, sSnap.toStartPts);
+  }
+
+  // Allowed goal arrival nodes along the destination road segment
+  const goalTargets = new Map<number, { extraCost: number; suffix: Vec2[] }>();
+  goalTargets.set(tSnap.fromIdx, {
+    extraCost: tSnap.distToStart,
+    suffix: [...tSnap.toStartPts].reverse(),
+  });
+  if (!tSnap.road.oneway) {
+    goalTargets.set(tSnap.toIdx, {
+      extraCost: tSnap.distToEnd,
+      suffix: [...tSnap.toEndPts].reverse(),
+    });
+  }
+
+  let bestGoalNode = -1;
+  let bestTotalCost = Infinity;
   let expanded = 0;
-  while (heapNodes.length > 0 && expanded < 14000) {
+
+  while (heapNodes.length > 0 && expanded < 16000) {
     const u = popHeap();
     if (closed[u]) continue;
     closed[u] = 1;
     expanded++;
-    if (u === tSnap.nearestNodeIdx) break;
+
+    const goalHit = goalTargets.get(u);
+    if (goalHit) {
+      const total = gScore[u] + goalHit.extraCost;
+      if (total < bestTotalCost) {
+        bestTotalCost = total;
+        bestGoalNode = u;
+      }
+      // Once all goal nodes are settled or current g exceeds best total, stop early!
+      if (gScore[u] >= bestTotalCost || goalTargets.size === 1) break;
+    }
+    if (bestGoalNode >= 0 && gScore[u] > bestTotalCost) break;
 
     const uEdges = graph.edges[u];
     const gu = gScore[u];
@@ -307,58 +481,72 @@ export function computeRoadRoute(
     }
   }
 
-  // Reconstruct route polyline
-  const pathPoints: Vec2[] = [sSnap.snapped];
-  const segments: Array<{ waypoints: Vec2[]; roadName: string }> = [];
-  let cur = tSnap.nearestNodeIdx;
-  let guard = 0;
-  while (cur !== sSnap.nearestNodeIdx && prevNode[cur] >= 0 && guard++ < 450) {
-    const edge = prevEdge[cur];
-    if (edge) segments.unshift({ waypoints: edge.waypoints, roadName: edge.roadName });
-    cur = prevNode[cur];
-  }
+  // Reconstruct route polyline strictly along exact road centerlines!
+  const rawPath: Vec2[] = [];
+  if (bestGoalNode >= 0) {
+    const segments: Array<{ waypoints: Vec2[]; roadName: string }> = [];
+    let cur = bestGoalNode;
+    let guard = 0;
+    while (prevNode[cur] >= 0 && guard++ < 520) {
+      const edge = prevEdge[cur];
+      if (edge) segments.unshift({ waypoints: edge.waypoints, roadName: edge.roadName });
+      cur = prevNode[cur];
+    }
 
-  if (segments.length === 0 && sSnap.nearestNodeIdx !== tSnap.nearestNodeIdx) {
-    pathPoints.push(tSnap.snapped);
-  } else {
+    const prefix = startPrefix.get(cur) || [sSnap.snapped];
+    for (const p of prefix) appendCleanPoint(rawPath, p, 0.5);
+
     for (const seg of segments) {
       for (const wp of seg.waypoints) {
-        const last = pathPoints[pathPoints.length - 1];
-        if (Math.hypot(wp.x - last.x, wp.z - last.z) > 1.2) {
-          pathPoints.push(wp);
-        }
+        appendCleanPoint(rawPath, wp, 0.7);
       }
     }
-    const last = pathPoints[pathPoints.length - 1];
-    if (Math.hypot(tSnap.snapped.x - last.x, tSnap.snapped.z - last.z) > 1.5) {
-      pathPoints.push(tSnap.snapped);
+
+    const goalInfo = goalTargets.get(bestGoalNode);
+    if (goalInfo) {
+      for (const p of goalInfo.suffix) {
+        appendCleanPoint(rawPath, p, 0.5);
+      }
     }
+  } else {
+    // Disconnected fallback (only if destination is isolated across unlinked island)
+    rawPath.push(sSnap.snapped, tSnap.snapped);
   }
 
-  let totalDistanceMeters = 0;
-  for (let i = 1; i < pathPoints.length; i++) {
-    totalDistanceMeters += Math.hypot(
-      pathPoints[i].x - pathPoints[i - 1].x,
-      pathPoints[i].z - pathPoints[i - 1].z
-    );
-  }
+  const pathPoints = sanitizeRoutePolyline(rawPath);
+  if (pathPoints.length < 2) return null;
 
-  let nextTurnHint = `沿路前往 ${tSnap.roadName}`;
+  const totalDistanceMeters = polylineLength(pathPoints);
+
+  let nextTurnHint = `沿路前往 ${tSnap.road.name}`;
   if (pathPoints.length >= 3) {
-    const a = pathPoints[0];
-    const b = pathPoints[1];
-    const c = pathPoints[2];
+    // Look ~20m ahead for the first meaningful turn direction
+    let idx = 1;
+    let acc = 0;
+    while (idx < pathPoints.length - 1 && acc < 12) {
+      acc += Math.hypot(
+        pathPoints[idx].x - pathPoints[idx - 1].x,
+        pathPoints[idx].z - pathPoints[idx - 1].z
+      );
+      if (acc < 12) idx++;
+    }
+    const a = pathPoints[Math.max(0, idx - 1)];
+    const b = pathPoints[idx];
+    const c = pathPoints[Math.min(pathPoints.length - 1, idx + 1)];
     const v1x = b.x - a.x;
     const v1z = b.z - a.z;
     const v2x = c.x - b.x;
     const v2z = c.z - b.z;
-    const cross = v1x * v2z - v1z * v2x;
-    const d1 = Math.round(Math.hypot(v1x, v1z));
-    if (Math.abs(cross) > 30) {
-      const turnDir = cross > 0 ? '右轉' : '左轉';
-      nextTurnHint = `前方 ${d1}m ${turnDir} (${segments[1]?.roadName || tSnap.roadName})`;
+    const len1 = Math.hypot(v1x, v1z) || 1;
+    const len2 = Math.hypot(v2x, v2z) || 1;
+    const cross = (v1x * v2z - v1z * v2x) / (len1 * len2);
+    const dot = (v1x * v2x + v1z * v2z) / (len1 * len2);
+    if (dot < 0.78) {
+      if (cross > 0.25) nextTurnHint = `前方右轉 · ${tSnap.road.name}`;
+      else if (cross < -0.25) nextTurnHint = `前方左轉 · ${tSnap.road.name}`;
+      else nextTurnHint = `沿路直行 · ${tSnap.road.name}`;
     } else {
-      nextTurnHint = `直行 ${Math.round(totalDistanceMeters)}m 至 ${tSnap.roadName}`;
+      nextTurnHint = `直行前往 ${tSnap.road.name}`;
     }
   }
 
@@ -366,7 +554,7 @@ export function computeRoadRoute(
     points: pathPoints,
     totalDistanceMeters: Math.round(totalDistanceMeters),
     destination: tSnap.snapped,
-    destinationName: destinationName === '導航目的地' ? tSnap.roadName : destinationName,
+    destinationName,
     nextTurnHint,
   };
 }

@@ -58,11 +58,11 @@ export const STATIC_MAP_CATALOG: StaticMapDatasetEntry[] = [
   {
     id: 'vancouver-water-parks',
     category: 'environment',
-    nameZh: '溫哥華海域水道、大型公園與海灘多邊形',
+    nameZh: '溫哥華海域水道與海灘多邊形（公園待導入全城資料）',
     path: 'src/world/data/vancouverWaterParks.ts',
     format: 'TypeScript WGS84 Polygons',
-    recordSummary: '5 大海域水道 · 16 大公園綠地（含 3D 綠地與常綠樹林）· 5 處沙灘海濱',
-    sizeLabel: '9.8 KB',
+    recordSummary: '5 大海域水道 · 5 處沙灘海濱（預設公園已清除，待接入全溫哥華官方公園資料）',
+    sizeLabel: '4.5 KB',
     role: 'embedded',
   },
   {

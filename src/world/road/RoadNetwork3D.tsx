@@ -16,6 +16,7 @@ import {
 import {
   getBCRoadSignTexture,
   getCrosswalkTexture,
+  getGpsRibbonTexture,
   getIntersectionAsphaltTexture,
   getRoadTexture,
   getSidewalkTexture,
@@ -930,12 +931,14 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
   const terrainTex = useMemo(() => getTerrainGroundTexture(), []);
   const sidewalkTex = useMemo(() => getSidewalkTexture(), []);
   const waterTex = useMemo(() => getWaterTexture(), []);
+  const gpsRibbonTex = useMemo(() => getGpsRibbonTexture(routeColor), [routeColor]);
 
   useFrame((_state, rawDelta) => {
-    // Gentle Pacific Northwest water ripple shimmer drift on False Creek / English Bay / Burrard Inlet
+    // Gentle Pacific Northwest water ripple shimmer drift & flowing GPS neon chevrons
     const dt = Math.min(rawDelta, 0.05);
     waterTex.offset.x = (waterTex.offset.x + dt * 0.014) % 1;
     waterTex.offset.y = (waterTex.offset.y + dt * 0.008) % 1;
+    gpsRibbonTex.offset.y = (gpsRibbonTex.offset.y - dt * 0.65) % 1;
 
     const px = liveWorldRefs.playerPos.x;
     const pz = liveWorldRefs.playerPos.z;
@@ -962,41 +965,153 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
     setNearbyProps(near.slice(0, 24).map((x) => x.p));
   });
 
-  // Build 3D Glowing GPS Navigation Route Ribbon (automatically rides OVER Vancouver bridges!)
+  // Build flat, road-hugging glowing GPS Navigation Ribbon over contiguous visible runs
+  // (ZERO diagonal shortcuts across culled chunks, ZERO spline overshoot, ZERO tube twist!)
   const routeRibbon = useMemo(() => {
     if (!activeRoute || activeRoute.points.length < 2) return null;
     const hFn = (x: number, z: number) => getTerrainHeight(x, z, slopeMult);
-    const pts3D: THREE.Vector3[] = [];
-    let curLift = 0;
+    const maxDist = isStreamingCity ? STREAM_RADIUS + 95 : 100000;
+
+    // 1. Split route into contiguous visible polyline runs without ever bridging culled gaps
+    const runs: Array<Array<{ x: number; z: number }>> = [];
+    let currentRun: Array<{ x: number; z: number }> = [];
+
     for (let i = 0; i < activeRoute.points.length - 1; i++) {
       const a = activeRoute.points[i];
       const b = activeRoute.points[i + 1];
-      if (
-        isStreamingCity &&
-        Math.hypot((a.x + b.x) / 2 - chunkCenter.x, (a.z + b.z) / 2 - chunkCenter.z) > 680
-      ) {
-        continue;
-      }
-      const segLen = Math.hypot(b.x - a.x, b.z - a.z);
-      const steps = Math.max(2, Math.ceil(segLen / 5));
-      for (let s = 0; s < steps; s++) {
-        const t = s / steps;
-        const px = a.x + (b.x - a.x) * t;
-        const pz = a.z + (b.z - a.z) * t;
-        const br = queryBridgeDeckSurface(px, pz, curLift, mapData);
-        curLift = br.onBridge ? br.lift : 0;
-        pts3D.push(new THREE.Vector3(px, hFn(px, pz) + curLift + 0.22, pz));
+      const aIn = Math.hypot(a.x - chunkCenter.x, a.z - chunkCenter.z) <= maxDist;
+      const bIn = Math.hypot(b.x - chunkCenter.x, b.z - chunkCenter.z) <= maxDist;
+      const midIn =
+        Math.hypot((a.x + b.x) * 0.5 - chunkCenter.x, (a.z + b.z) * 0.5 - chunkCenter.z) <= maxDist;
+
+      if (aIn || bIn || midIn) {
+        if (currentRun.length === 0) currentRun.push(a);
+        currentRun.push(b);
+      } else if (currentRun.length >= 2) {
+        runs.push(currentRun);
+        currentRun = [];
+      } else {
+        currentRun = [];
       }
     }
-    const last = activeRoute.points[activeRoute.points.length - 1];
-    const lastBr = queryBridgeDeckSurface(last.x, last.z, curLift, mapData);
-    const lastY = hFn(last.x, last.z) + (lastBr.onBridge ? lastBr.lift : 0);
-    if (pts3D.length < 2) return { tube: null, destX: last.x, destY: lastY, destZ: last.z };
-    pts3D.push(new THREE.Vector3(last.x, lastY + 0.22, last.z));
+    if (currentRun.length >= 2) runs.push(currentRun);
 
-    const curve = new THREE.CatmullRomCurve3(pts3D);
-    const tube = new THREE.TubeGeometry(curve, Math.min(280, Math.max(24, pts3D.length * 2)), 0.36, 6, false);
-    return { tube, destX: last.x, destY: lastY, destZ: last.z };
+    // 2. Resample each run every <= 4m and build a flat miter-clamped horizontal ribbon mesh
+    const ribbonGeoms: THREE.BufferGeometry[] = [];
+    const HALF_W = 0.64;
+
+    for (const run of runs) {
+      const sampled: Array<{ x: number; y: number; z: number; dist: number }> = [];
+      let curLift = 0;
+      let accDist = 0;
+
+      for (let i = 0; i < run.length - 1; i++) {
+        const a = run[i];
+        const b = run[i + 1];
+        const segLen = Math.hypot(b.x - a.x, b.z - a.z);
+        if (segLen < 0.05) continue;
+        const steps = Math.max(1, Math.ceil(segLen / 4.0));
+        const startS = i === 0 ? 0 : 1;
+        for (let s = startS; s <= steps; s++) {
+          const t = s / steps;
+          const px = a.x + (b.x - a.x) * t;
+          const pz = a.z + (b.z - a.z) * t;
+          if (sampled.length > 0) {
+            const prev = sampled[sampled.length - 1];
+            const dStep = Math.hypot(px - prev.x, pz - prev.z);
+            if (dStep < 0.15) continue;
+            accDist += dStep;
+          }
+          const br = queryBridgeDeckSurface(px, pz, curLift, mapData);
+          curLift = br.onBridge ? br.lift : 0;
+          const py = hFn(px, pz) + curLift + 0.135;
+          sampled.push({ x: px, y: py, z: pz, dist: accDist });
+        }
+      }
+
+      if (sampled.length < 2) continue;
+
+      const positions: number[] = [];
+      const uvs: number[] = [];
+      const indices: number[] = [];
+
+      for (let k = 0; k < sampled.length; k++) {
+        const curr = sampled[k];
+        const prev = sampled[Math.max(0, k - 1)];
+        const next = sampled[Math.min(sampled.length - 1, k + 1)];
+
+        let nx = 0;
+        let nz = 0;
+        let scale = 1;
+
+        if (k === 0) {
+          const dx = next.x - curr.x;
+          const dz = next.z - curr.z;
+          const l = Math.hypot(dx, dz) || 1;
+          nx = -dz / l;
+          nz = dx / l;
+        } else if (k === sampled.length - 1) {
+          const dx = curr.x - prev.x;
+          const dz = curr.z - prev.z;
+          const l = Math.hypot(dx, dz) || 1;
+          nx = -dz / l;
+          nz = dx / l;
+        } else {
+          const d1x = curr.x - prev.x;
+          const d1z = curr.z - prev.z;
+          const l1 = Math.hypot(d1x, d1z) || 1;
+          const n1x = -d1z / l1;
+          const n1z = d1x / l1;
+
+          const d2x = next.x - curr.x;
+          const d2z = next.z - curr.z;
+          const l2 = Math.hypot(d2x, d2z) || 1;
+          const n2x = -d2z / l2;
+          const n2z = d2x / l2;
+
+          const mx = n1x + n2x;
+          const mz = n1z + n2z;
+          const ml = Math.hypot(mx, mz);
+          if (ml < 0.08) {
+            nx = n1x;
+            nz = n1z;
+          } else {
+            nx = mx / ml;
+            nz = mz / ml;
+            const dot = nx * n1x + nz * n1z;
+            scale = Math.min(1.48, 1 / Math.max(0.55, dot));
+          }
+        }
+
+        const ox = nx * HALF_W * scale;
+        const oz = nz * HALF_W * scale;
+        positions.push(curr.x - ox, curr.y, curr.z - oz);
+        positions.push(curr.x + ox, curr.y, curr.z + oz);
+
+        const vCoord = curr.dist / 6.5;
+        uvs.push(0, vCoord, 1, vCoord);
+
+        if (k < sampled.length - 1) {
+          const base = k * 2;
+          indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+        }
+      }
+
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      g.setIndex(indices);
+      g.computeVertexNormals();
+      ribbonGeoms.push(g);
+    }
+
+    const mergedRibbon = ribbonGeoms.length > 0 ? mergeBufferGeometries(ribbonGeoms) : null;
+    ribbonGeoms.forEach((g) => g.dispose());
+
+    const last = activeRoute.points[activeRoute.points.length - 1];
+    const lastBr = queryBridgeDeckSurface(last.x, last.z, 0, mapData);
+    const lastY = hFn(last.x, last.z) + (lastBr.onBridge ? lastBr.lift : 0);
+    return { ribbonGeom: mergedRibbon, destX: last.x, destY: lastY, destZ: last.z };
   }, [activeRoute, slopeMult, isStreamingCity, chunkCenter, mapData]);
 
   const interAsphaltTex = useMemo(() => getIntersectionAsphaltTexture(), []);
@@ -1036,9 +1151,9 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
         <mesh geometry={waterGeom} receiveShadow>
           <meshStandardMaterial
             map={waterTex}
-            color="#38bdf8"
-            roughness={0.22}
-            metalness={0.35}
+            color="#2997c9"
+            roughness={0.16}
+            metalness={0.42}
           />
         </mesh>
       )}
@@ -1266,47 +1381,35 @@ export const RoadNetwork3D: React.FC<RoadNetwork3DProps> = ({ mapData }) => {
         </RigidBody>
       ))}
 
-      {mapData.parkedCars.map((pc) => {
-        const y = getTerrainHeight(pc.x, pc.z, slopeMult) + 0.65;
-        return (
-          <RigidBody
-            key={pc.id}
-            type="fixed"
-            position={[pc.x, y, pc.z]}
-            rotation={[0, pc.rotationY, 0]}
-            onCollisionEnter={() => registerCollision('路邊停泊車輛')}
-          >
-            <CuboidCollider args={[0.92, 0.65, 2.18]} />
-            <StaticCarMesh color={pc.color} />
-          </RigidBody>
-        );
-      })}
-
       {routeRibbon && (
         <group name="gps-route-3d">
-          {routeRibbon.tube && (
-            <mesh geometry={routeRibbon.tube} renderOrder={4}>
-              <meshStandardMaterial
-                color={routeColor}
-                emissive={routeColor}
-                emissiveIntensity={1.6}
+          {routeRibbon.ribbonGeom && routeRibbon.ribbonGeom.attributes.position && (
+            <mesh geometry={routeRibbon.ribbonGeom} renderOrder={5}>
+              <meshBasicMaterial
+                map={gpsRibbonTex}
+                color="#ffffff"
                 transparent
-                opacity={0.8}
-                roughness={0.2}
+                opacity={0.94}
+                depthWrite={false}
+                side={THREE.DoubleSide}
+                polygonOffset
+                polygonOffsetFactor={-4}
+                polygonOffsetUnits={-4}
+                toneMapped={false}
               />
             </mesh>
           )}
           <group position={[routeRibbon.destX, routeRibbon.destY + 0.15, routeRibbon.destZ]}>
             <mesh rotation={[-Math.PI / 2, 0, 0]}>
-              <ringGeometry args={[1.8, 2.6, 32]} />
+              <ringGeometry args={[1.6, 2.35, 32]} />
               <meshBasicMaterial color={routeColor} transparent opacity={0.9} side={THREE.DoubleSide} />
             </mesh>
-            <mesh position={[0, 16, 0]}>
-              <cylinderGeometry args={[0.4, 1.4, 32, 16, 1, true]} />
+            <mesh position={[0, 14, 0]}>
+              <cylinderGeometry args={[0.25, 1.15, 28, 16, 1, true]} />
               <meshBasicMaterial
                 color={routeColor}
                 transparent
-                opacity={0.28}
+                opacity={0.24}
                 side={THREE.DoubleSide}
                 depthWrite={false}
               />
@@ -1352,13 +1455,13 @@ const InstancedTrees: React.FC<{ trees: Array<{ x: number; y: number; z: number;
       crownRef.current?.setMatrixAt(i, dummy.matrix);
     });
     evergreens.forEach((t, i) => {
-      dummy.position.set(t.x, t.y + 3.15 * t.scale, t.z);
-      dummy.scale.setScalar(t.scale);
+      dummy.position.set(t.x, t.y + 2.85 * t.scale, t.z);
+      dummy.scale.set(t.scale * 0.88, t.scale * 0.92, t.scale * 0.88);
       dummy.updateMatrix();
       pineLowRef.current?.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(t.x, t.y + 4.95 * t.scale, t.z);
-      dummy.scale.setScalar(t.scale * 0.72);
+      dummy.position.set(t.x, t.y + 4.6 * t.scale, t.z);
+      dummy.scale.set(t.scale * 0.64, t.scale * 0.84, t.scale * 0.64);
       dummy.updateMatrix();
       pineHighRef.current?.setMatrixAt(i, dummy.matrix);
     });
@@ -1384,12 +1487,12 @@ const InstancedTrees: React.FC<{ trees: Array<{ x: number; y: number; z: number;
       {evergreens.length > 0 && (
         <>
           <instancedMesh ref={pineLowRef} args={[undefined, undefined, evergreens.length]} castShadow>
-            <coneGeometry args={[1.65, 3.6, 7]} />
-            <meshStandardMaterial color="#1f5138" roughness={0.88} flatShading />
+            <coneGeometry args={[1.45, 3.2, 8]} />
+            <meshStandardMaterial color="#2a6244" roughness={0.86} flatShading />
           </instancedMesh>
           <instancedMesh ref={pineHighRef} args={[undefined, undefined, evergreens.length]} castShadow>
-            <coneGeometry args={[1.45, 3.3, 7]} />
-            <meshStandardMaterial color="#276345" roughness={0.86} flatShading />
+            <coneGeometry args={[1.25, 2.9, 8]} />
+            <meshStandardMaterial color="#347652" roughness={0.84} flatShading />
           </instancedMesh>
         </>
       )}
@@ -1490,43 +1593,4 @@ const VancouverStreetSignPost: React.FC<{
   );
 };
 
-export const StaticCarMesh: React.FC<{ color: string }> = ({ color }) => (
-  <group>
-    <mesh position={[0, -0.08, 0]} castShadow receiveShadow>
-      <boxGeometry args={[1.82, 0.62, 4.3]} />
-      <meshStandardMaterial color={color} metalness={0.45} roughness={0.35} />
-    </mesh>
-    <mesh position={[0, 0.44, 0.15]} castShadow>
-      <boxGeometry args={[1.54, 0.52, 2.25]} />
-      <meshStandardMaterial color="#1e293b" metalness={0.55} roughness={0.2} />
-    </mesh>
-    {[-0.86, 0.86].map((wx, wi) =>
-      [-1.35, 1.35].map((wz, zi) => (
-        <mesh
-          key={`${wi}_${zi}`}
-          position={[wx, -0.35, wz]}
-          rotation={[0, 0, Math.PI / 2]}
-        >
-          <cylinderGeometry args={[0.32, 0.32, 0.24, 10]} />
-          <meshStandardMaterial color="#111827" roughness={0.9} />
-        </mesh>
-      ))
-    )}
-    <mesh position={[-0.58, -0.05, -2.16]}>
-      <boxGeometry args={[0.36, 0.16, 0.04]} />
-      <meshStandardMaterial color="#fef9c3" emissive="#fef08a" emissiveIntensity={0.8} />
-    </mesh>
-    <mesh position={[0.58, -0.05, -2.16]}>
-      <boxGeometry args={[0.36, 0.16, 0.04]} />
-      <meshStandardMaterial color="#fef9c3" emissive="#fef08a" emissiveIntensity={0.8} />
-    </mesh>
-    <mesh position={[-0.58, -0.05, 2.16]}>
-      <boxGeometry args={[0.38, 0.16, 0.04]} />
-      <meshStandardMaterial color="#ef4444" emissive="#dc2626" emissiveIntensity={0.7} />
-    </mesh>
-    <mesh position={[0.58, -0.05, 2.16]}>
-      <boxGeometry args={[0.38, 0.16, 0.04]} />
-      <meshStandardMaterial color="#ef4444" emissive="#dc2626" emissiveIntensity={0.7} />
-    </mesh>
-  </group>
-);
+export {};
